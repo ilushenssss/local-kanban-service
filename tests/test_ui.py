@@ -1179,6 +1179,8 @@ class UITest(unittest.TestCase):
         bug = dict(updated['42'], assigned_to='anna@example.test', status='Открыто', cf_time_limit='2027-01-03')
         edited = {'cf_event_1': 'Выпуск ТИ', 'deadline': '2026-12-31',
                   'cf_cr_num': 'ТИ-123', 'assigned_to': 'COLLEAGUE@example.test'}
+        without_deadline = {field: value for field, value in edited.items() if field != 'deadline'}
+        from kanban.bugzilla import BugzillaFieldPermissionError
         choices = (['Событие', 'Выпуск ТИ'], {'COLLEAGUE@example.test': 'Борис Петров'}, [])
 
         def edit(dialog):
@@ -1194,6 +1196,12 @@ class UITest(unittest.TestCase):
             next(button for button in dialog.findChildren(QPushButton) if button.text() == 'Открыть в Bugzilla').click()
             draft = '  Описание исправления  '
             dialog.comment.setPlainText(draft)
+            dialog.save_button.click()
+            wait_for(lambda: not dialog.undo_deadline_button.isHidden())
+            self.assertEqual(dialog.changes(), edited)
+            dialog.undo_deadline_button.click()
+            self.assertEqual(dialog.changes(), without_deadline)
+            self.assertTrue(dialog.undo_deadline_button.isHidden())
             dialog.save_button.click()
             wait_for(lambda: not dialog.pending)
             self.assertEqual(dialog.comment.toPlainText(), draft)
@@ -1212,13 +1220,15 @@ class UITest(unittest.TestCase):
         with patch.object(QDialog, 'exec_', new=edit), \
              patch.object(QDesktopServices, 'openUrl', return_value=True) as open_url, \
              patch('kanban.bugzilla.read_bug_details', side_effect=[
-                 bug, dict(bug, deadline=''), dict(bug, **edited, assigned_to_detail={'real_name': 'Борис Петров'})]), \
+                 bug, dict(bug, deadline=''), dict(bug, deadline=''),
+                 dict(bug, **without_deadline, deadline='', assigned_to_detail={'real_name': 'Борис Петров'})]), \
              patch('kanban.bugzilla.bug_edit_choices', return_value=choices), \
              patch('kanban.bugzilla.add_bug_comment', side_effect=[OSError('Таймаут'), 7]) as send, \
-             patch('kanban.bugzilla.update_bug_fields') as save:
+             patch('kanban.bugzilla.update_bug_fields', side_effect=[BugzillaFieldPermissionError('Код Bugzilla 115.'), {}]) as save:
             card_list.itemClicked.emit(card_list.item(0))
             self.assertEqual(open_url.call_args.args[0].toString(), url + '/show_bug.cgi?id=42')
-        save.assert_called_once_with(url, '42', edited, login='colleague@example.test', password='пример-пароля')
+        self.assertEqual([entry.args[2] for entry in save.call_args_list], [edited, without_deadline])
+        save.assert_called_with(url, '42', without_deadline, login='colleague@example.test', password='пример-пароля')
         shared = self.store.bugzilla_board_snapshot(board)['cards']['42']
         self.assertEqual((shared['cf_event_1'], shared['cf_cr_num']), ('Выпуск ТИ', 'ТИ-123'))
         group = reopened.bugzilla_page.mine.topLevelItem(0)

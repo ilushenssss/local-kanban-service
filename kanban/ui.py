@@ -2063,6 +2063,8 @@ class MainWindow(QMainWindow, Async):
                     return
                 if error:
                     handle_error(dialog, error)
+                    if isinstance(error, bugzilla.BugzillaFieldPermissionError) and 'deadline' in fields and len(fields) > 1:
+                        dialog.undo_deadline_button.show()
                     return
                 updated, snapshot = result
                 if same_session() and snapshot is not None:

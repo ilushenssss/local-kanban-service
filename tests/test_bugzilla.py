@@ -33,6 +33,17 @@ class BugzillaTest(unittest.TestCase):
         with self.assertRaisesRegex(bugzilla.BugzillaError, 'вернула другой срок'):
             bugzilla.require_deadline_confirmation(date, response, {'deadline': ''})
 
+    @patch('kanban.bugzilla.request')
+    def test_update_code_115_explains_combined_field_permissions(self, request):
+        request.return_value = client.dumps(client.Fault(115, 'private detail')).encode()
+        auth = {'login': 'user', 'password': 'secret'}
+        fields = {'deadline': '2026-12-30', 'cf_cr_num': 'ТИ-42'}
+        with self.assertRaisesRegex(bugzilla.BugzillaFieldPermissionError, 'одного из полей.*учёту времени.*115'):
+            bugzilla.update_bug_fields('https://bugs.test', 42, fields, **auth)
+        request.assert_called_once()
+        with self.assertRaisesRegex(bugzilla.BugzillaFieldPermissionError, 'одно из выбранных полей.*115'):
+            bugzilla.update_bug_fields('https://bugs.test', 42, {'assigned_to': 'anna@example.test'}, **auth)
+
     @patch('kanban.bugzilla.xml_request')
     def test_bug_edit_fields_are_scoped_and_choices_follow_bugzilla(self, request):
         url = 'https://bugs.example.test/bugzilla'

@@ -21,6 +21,10 @@ class BugzillaAuthError(BugzillaError):
     pass
 
 
+class BugzillaFieldPermissionError(BugzillaError):
+    pass
+
+
 class BugzillaFault(BugzillaError):
     def __init__(self, code):
         self.code = code
@@ -312,6 +316,15 @@ def update_bug_fields(url, bug_id, fields, *, login, password):
         result = xml_request(parse_url(url), 'Bug.update', dict(fields, ids=[int(number)]),
                              login, password, number)
     except BugzillaFault as error:
+        if error.code == 115:
+            if fields.keys() == {'deadline'}:
+                reason = 'У этой учётной записи нет права менять срок. Проверьте её доступ к учёту времени в Bugzilla.'
+            elif 'deadline' in fields:
+                reason = ('Bugzilla запретила изменение одного из полей. Для стандартного поля «Срок» '
+                          'нужен доступ к учёту времени в Bugzilla.')
+            else:
+                reason = 'У этой учётной записи нет права менять одно из выбранных полей в Bugzilla.'
+            raise BugzillaFieldPermissionError(f'{reason} Код Bugzilla 115.') from None
         if fields.keys() == {'deadline'}:
             reason = {
                 50: 'Поле срока нельзя оставить пустым.',
@@ -319,7 +332,6 @@ def update_bug_fields(url, bug_id, fields, *, login, password):
                 104: 'Сервер не принимает поле deadline.',
                 108: 'Сервер не распознал поле deadline.',
                 109: 'У этой учётной записи нет права редактировать баг.',
-                115: 'У этой учётной записи нет права менять срок. Проверьте её доступ к учёту времени в Bugzilla.',
             }.get(error.code)
             if reason:
                 raise BugzillaError(f'{reason} Код Bugzilla {error.code}.') from None

@@ -330,6 +330,11 @@ class BugEditDialog(QDialog):
         self.status.setWordWrap(True)
         self.status.setTextFormat(Qt.PlainText)
         layout.addWidget(self.status)
+        self.undo_deadline_button = QPushButton('Отменить изменение срока')
+        self.undo_deadline_button.setAutoDefault(False)
+        self.undo_deadline_button.clicked.connect(self.undo_deadline_change)
+        self.undo_deadline_button.hide()
+        layout.addWidget(self.undo_deadline_button, alignment=Qt.AlignLeft)
         self.comment_section = QWidget()
         comment_layout = QVBoxLayout(self.comment_section)
         comment_layout.setContentsMargins(0, 4, 0, 4)
@@ -417,11 +422,20 @@ class BugEditDialog(QDialog):
                 if field in self.editable and value != self.initial[field]}
 
     def update_save(self):
-        self.save_button.setEnabled(not self.pending and bool(self.changes()))
+        changes = self.changes()
+        self.save_button.setEnabled(not self.pending and bool(changes))
         self.send_button.setEnabled(self.can_comment and not self.pending and bool(self.comment.toPlainText().strip()))
+        if 'deadline' not in changes:
+            self.undo_deadline_button.hide()
+
+    def undo_deadline_change(self):
+        self.deadline.set_value(self.initial['deadline'])
+        self.status.setText('Изменение срока отменено. Нажмите «Сохранить», чтобы отправить остальные поля.')
 
     def set_pending(self, pending):
         self.pending = pending
+        if pending:
+            self.undo_deadline_button.hide()
         for field, widget in self.fields.items():
             widget.setEnabled(not pending and field in self.editable)
         self.comment.setReadOnly(pending)
