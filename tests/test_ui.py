@@ -66,6 +66,42 @@ def choose_option(combo, value, mouse=False):
 
 
 class UITest(unittest.TestCase):
+    def test_startup_and_template_icons_without_qtsvg(self):
+        import subprocess
+        import sys
+
+        startup = """
+import sys
+from importlib.abc import MetaPathFinder
+
+class MissingQtSvg(MetaPathFinder):
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname == 'PyQt5.QtSvg':
+            raise ModuleNotFoundError(fullname)
+
+sys.meta_path.insert(0, MissingQtSvg())
+from pathlib import Path
+from kanban.__main__ import QApplication, MainWindow, apply_theme
+from kanban.theme import symbol_icon
+
+app = QApplication([])
+window = MainWindow('')
+icons = list(Path('kanban/assets/controls/template').glob('*.png'))
+assert {'menu', 'bell', 'refresh', 'settings'} <= {path.stem for path in icons}
+for dark in (False, True):
+    apply_theme(app, dark)
+    for path in icons:
+        image = symbol_icon(path.stem).pixmap(24, 24).toImage()
+        assert not image.isNull(), path
+        assert any(image.pixelColor(x, y).alpha() for x in range(image.width()) for y in range(image.height())), path
+window.show()
+app.processEvents()
+assert window.isVisible()
+"""
+        root = Path(__file__).resolve().parent.parent
+        result = subprocess.run([sys.executable, '-c', startup], cwd=root, capture_output=True, text=True, timeout=20)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.store = Store(Path(self.tmp.name) / 'data', 'tester')

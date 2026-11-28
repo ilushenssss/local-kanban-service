@@ -4,8 +4,6 @@ from functools import lru_cache
 from pathlib import Path
 from PyQt5.QtCore import QPointF, QRect, QRectF, QSettings, Qt
 from PyQt5.QtGui import QColor, QPalette, QFontDatabase, QIcon, QPainter, QPen, QPixmap
-from PyQt5.QtSvg import QSvgRenderer
-from .template_icons import GLYPHS
 
 LIGHT = dict(background='#FFFFFF', canvas='#F0F3F5', sidebar='#14272E',
              text='#17262D', secondary='#344C57', muted='#536670',
@@ -97,19 +95,17 @@ def symbol_icon(name, *, color=None):
 
 @lru_cache(maxsize=100)
 def _symbol_icon(name, color, dark):
-    if name in GLYPHS:
-        svg = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">'
-               '<g fill="none" stroke="{}" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">{}</g>'
-               '</svg>').format(color, GLYPHS[name])
-        pixmap = QPixmap(48, 48)
-        pixmap.setDevicePixelRatio(2)
-        pixmap.fill(Qt.transparent)
+    controls = Path(__file__).parent / 'assets' / 'controls'
+    pixmap = QPixmap(str(controls / 'template' / (name + '.png')))
+    if not pixmap.isNull():
         painter = QPainter(pixmap)
-        QSvgRenderer(svg.encode('ascii')).render(painter, QRectF(0, 0, 24, 24))
+        painter.setCompositionMode(QPainter.CompositionMode_SourceIn)
+        painter.fillRect(pixmap.rect(), QColor(color))
         painter.end()
+        pixmap.setDevicePixelRatio(2)
         return QIcon(pixmap)
     theme = 'dark' if dark else 'light'
-    return QIcon(str(Path(__file__).parent / 'assets' / 'controls' / (name + '-' + theme + '.png')))
+    return QIcon(str(controls / (name + '-' + theme + '.png')))
 
 
 def set_symbol(control, name, color=None):
