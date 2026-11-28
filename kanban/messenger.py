@@ -1,7 +1,7 @@
 """Shared local team chat, separate from task discussions; no network services."""
 import uuid
 from PyQt5.QtCore import Qt, QTimer, QSize, QUrl, QByteArray, QBuffer, QIODevice, pyqtSignal
-from PyQt5.QtGui import QPainter, QColor, QFont, QImage, QPixmap, QTextDocument
+from PyQt5.QtGui import QImage, QPixmap, QTextDocument
 from PyQt5.QtWidgets import QApplication, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QTextEdit, QTextBrowser, QDialog, QDialogButtonBox
 from .theme import TOKENS, set_symbol
 from .widgets import MessageEdit
@@ -41,9 +41,10 @@ class ChatBubble(QPushButton):
         super().__init__(parent)
         self._unread = 0
         self.setObjectName('ChatLauncher')
-        self.setFixedSize(56, 56)
+        self.setMinimumWidth(34)
+        self.setFixedHeight(34)
         set_symbol(self, 'chat', '#FFFFFF')
-        self.setIconSize(QSize(24, 24))
+        self.setIconSize(QSize(18, 18))
         self.setCursor(Qt.PointingHandCursor)
         self.unread = 0
 
@@ -54,26 +55,9 @@ class ChatBubble(QPushButton):
     @unread.setter
     def unread(self, count):
         self._unread = count
-        self.setText('')
-        self.update()
+        self.setText('99+' if count > 99 else str(count) if count else '')
         self.setAccessibleName('Открыть чат доски. Непрочитанных: {}'.format(count))
         self.setToolTip('Чат доски. Непрочитанных: {}'.format(count))
-
-    def paintEvent(self, event):
-        super().paintEvent(event)
-        if self.unread:
-            painter = QPainter(self)
-            painter.setRenderHint(QPainter.Antialiasing)
-            painter.setPen(Qt.NoPen)
-            painter.setBrush(QColor('#206046'))
-            painter.drawEllipse(35, 0, 21, 21)
-            font = QFont(self.font())
-            font.setPixelSize(9)
-            font.setBold(True)
-            painter.setFont(font)
-            painter.setPen(Qt.white)
-            painter.drawText(35, 0, 21, 21, Qt.AlignCenter, str(self.unread) if self.unread < 100 else '99+')
-
 
 class Messenger(QWidget):
     def __init__(self, window, board_id=None, board_name=""):
@@ -97,7 +81,8 @@ class Messenger(QWidget):
         self.sticker = None
         self.sticker_retry = None
         self.preparing = False
-        self.bubble = ChatBubble(window)
+        self.bubble = ChatBubble(window.workspace_footer)
+        window.workspace_footer_layout.insertWidget(window.workspace_footer_layout.count() - 1, self.bubble)
         self.bubble.clicked.connect(self.open_chat)
         layout = QVBoxLayout(self)
         top = QHBoxLayout()
@@ -193,9 +178,8 @@ class Messenger(QWidget):
 
     def reposition(self):
         w = self.window
-        self.setGeometry(max(0, w.width()-392), 60, 376, max(260, w.height()-84))
-        self.bubble.move(max(0, w.width()-80), w.height()-100)
-        self.bubble.raise_()
+        self.setGeometry(max(0, w.width()-392), 60, 376,
+                         max(260, w.height() - w.workspace_footer.height() - 64))
         self.raise_()
 
     def open_chat(self):

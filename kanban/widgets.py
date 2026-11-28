@@ -4,9 +4,41 @@ import re
 from PyQt5.QtGui import QIcon, QTextCursor
 from PyQt5.QtCore import Qt, QDate, QLocale, pyqtSignal, QEvent, QPointF, QSize
 from PyQt5.QtWidgets import (QWidget, QComboBox, QHBoxLayout, QVBoxLayout, QCheckBox,
+    QStyle, QStyleOptionComboBox, QStylePainter, QToolTip,
     QDateEdit, QCalendarWidget, QListWidget, QListWidgetItem, QLineEdit, QPushButton, QLabel, QTextEdit, QRadioButton, QButtonGroup, QToolButton, QSizePolicy, QCompleter)
 
 from .spellcheck import SpellTextEdit, SpellLineEdit, SpellItemDelegate
+
+
+class FitComboBox(QComboBox):
+    """Use the native control while keeping its label within the edit field."""
+    def label_option(self):
+        option = QStyleOptionComboBox()
+        self.initStyleOption(option)
+        field = self.style().subControlRect(QStyle.CC_ComboBox, option, QStyle.SC_ComboBoxEditField, self)
+        icon_width = option.iconSize.width() + 4 if not option.currentIcon.isNull() else 0
+        # Qt reserves a small inset at both ends of the label.
+        width = max(0, field.width() - icon_width - 4)
+        option.currentText = option.fontMetrics.elidedText(option.currentText, Qt.ElideRight, width)
+        return option, field
+
+    def paintEvent(self, event):
+        if self.isEditable():
+            super().paintEvent(event)
+            return
+        option, field = self.label_option()
+        painter = QStylePainter(self)
+        painter.drawComplexControl(QStyle.CC_ComboBox, option)
+        painter.setClipRect(field)
+        painter.drawControl(QStyle.CE_ComboBoxLabel, option)
+
+    def event(self, event):
+        if event.type() == QEvent.ToolTip and not self.isEditable() and not self.toolTip():
+            option, _ = self.label_option()
+            if option.currentText != self.currentText():
+                QToolTip.showText(event.globalPos(), self.currentText(), self)
+                return True
+        return super().event(event)
 
 
 class MessageEdit(SpellTextEdit):
@@ -104,7 +136,7 @@ class RegistrySelection(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(6)
-        self.combo = QComboBox()
+        self.combo = FitComboBox()
         self.combo.setAccessibleName(placeholder)
         self.combo.activated[int].connect(self.add_current)
         layout.addWidget(self.combo)
@@ -461,7 +493,7 @@ class PrioritySelector(QWidget):
         return selected.text() if selected else 'Обычный'
 
 
-class PriorityCombo(QComboBox):
+class PriorityCombo(FitComboBox):
     """Compact priority filter for the board; task forms use PrioritySelector."""
     def __init__(self, parent=None):
         super().__init__(parent)

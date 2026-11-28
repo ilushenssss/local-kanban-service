@@ -23,6 +23,7 @@ CHIP_PITCH = CHIP_HEIGHT + CHIP_GAP
 CHIP_TEXT_INSET = 3
 REFERENCE_LABEL_HEIGHT = 22
 COMPACT_TI_HEIGHT = 38
+TASK_NUMBER_HEIGHT = 18
 
 
 def chip_rows(values, per_row):
@@ -68,7 +69,8 @@ def title_extra_height(metrics):
 
 
 def card_height(task, metrics):
-    return 124 + title_extra_height(metrics) + (24 if task.get('labels') else 0) + (18 if task.get('board_name') else 0)
+    return (124 + title_extra_height(metrics) + TASK_NUMBER_HEIGHT
+            + (24 if task.get('labels') else 0) + (18 if task.get('board_name') else 0))
 
 
 def details_document(task, width):
@@ -211,7 +213,8 @@ class CardDelegate(QStyledItemDelegate):
             p.setPen(QColor(TOKENS['on_accent']))
             font(10, True)
             p.drawText(badge_rect, Qt.AlignCenter, '99+' if notices > 99 else str(notices))
-        y += title_extra_height(metrics)
+        number_top = y + metrics.lineSpacing() + metrics.height() + 3
+        y += title_extra_height(metrics) + TASK_NUMBER_HEIGHT
         font(11)
         cursor = x+20
         names = t.get('assignee_names') or t.get('assignees', [])
@@ -252,7 +255,8 @@ class CardDelegate(QStyledItemDelegate):
             badge('Без срока', TOKENS['secondary'], TOKENS['hover'], kind='date')
         badge(priority, fg, bg, 'priority')
         p.setPen(QColor(TOKENS['muted']))
-        p.drawText(QRect(x+20, y+18, w-20, 18), Qt.AlignVCenter, '#{}'.format(t.get('number', '')))
+        p.drawText(QRect(x+20, number_top, w-20, TASK_NUMBER_HEIGHT), Qt.AlignVCenter,
+                   '#{}'.format(t.get('number', '')))
         avatars = t.get('avatars', {})
         logins = t.get('assignees', [])
         for i,name in enumerate(names[:2]):
@@ -298,17 +302,21 @@ class CardDelegate(QStyledItemDelegate):
         font(10)
         p.setPen(QColor(TOKENS['muted']))
         cursor = x
+        arrow = self.disclosure_rect(option.rect, height)
         for name, value in (('chat', t.get('comment_count', 0)), ('clip', t.get('attachment_count', 0)),
                             ('task', '{}/{}'.format(checked, total))):
-            symbol_icon(name).paint(p, QRect(cursor, footer+4, 13, 13))
             value = str(value)
-            span = p.fontMetrics().horizontalAdvance(value) + 2
+            span = min(p.fontMetrics().horizontalAdvance(value) + 2, arrow.left() - cursor - 19)
+            if span <= 0:
+                break
+            symbol_icon(name).paint(p, QRect(cursor, footer+4, 13, 13))
+            value = p.fontMetrics().elidedText(value, Qt.ElideRight, span)
             p.drawText(QRect(cursor+15, footer, span, 20), Qt.AlignVCenter, value)
             cursor += span+22
         if unread and x+w-cursor >= 76:
             p.setPen(QColor(TOKENS['selected_text']))
             p.drawText(QRect(cursor, footer, 52, 20), Qt.AlignVCenter, 'Новые')
-        arrow=self.disclosure_rect(option.rect,height);expanded=bool(index.data(EXPANDED_ROLE))
+        expanded=bool(index.data(EXPANDED_ROLE))
         p.setPen(QPen(QColor(TOKENS['muted']),1.5));p.setBrush(Qt.NoBrush)
         cx,cy=arrow.center().x(),arrow.center().y()
         p.drawPolyline(QPointF(cx-4,cy+(2 if expanded else -2)),QPointF(cx,cy+(-2 if expanded else 2)),QPointF(cx+4,cy+(2 if expanded else -2)))

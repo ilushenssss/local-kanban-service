@@ -1,10 +1,11 @@
 """Personal tasks across all accessible active boards."""
 from PyQt5.QtCore import Qt, pyqtSignal
-from PyQt5.QtWidgets import QWidget, QVBoxLayout, QLineEdit, QLabel, QTableWidget, QTableWidgetItem, QHeaderView, QHBoxLayout, QComboBox, QPushButton, QScrollArea
+from PyQt5.QtWidgets import QWidget, QVBoxLayout, QLineEdit, QLabel, QTableWidget, QTableWidgetItem, QHeaderView, QHBoxLayout, QPushButton, QScrollArea
 from PyQt5.QtGui import QFont
 from .presentation import date_text
 from .cards import Cards, set_card_notice, update_cards
 from .board_views import display_switch
+from .widgets import FitComboBox
 
 
 class MyTasksPage(QWidget):
@@ -30,11 +31,11 @@ class MyTasksPage(QWidget):
         search_row.addWidget(clear_search)
         layout.addLayout(search_row)
         filters = QHBoxLayout()
-        self.board_filter = QComboBox()
+        self.board_filter = FitComboBox()
         self.board_filter.addItem('Все доски', None)
-        self.state_filter = QComboBox()
+        self.state_filter = FitComboBox()
         self.state_filter.addItems(['Все состояния', 'Открытые', 'Завершённые'])
-        self.priority_filter = QComboBox()
+        self.priority_filter = FitComboBox()
         self.priority_filter.addItems(['Все приоритеты', 'Низкий', 'Обычный', 'Высокий', 'Срочный'])
         for combo in (self.board_filter, self.state_filter, self.priority_filter):
             filters.addWidget(combo)

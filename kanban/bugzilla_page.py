@@ -10,7 +10,7 @@ from .bugzilla import assignee_initials, deadline_value, is_assigned_to, is_clos
 from .board_views import ProjectList, display_switch, update_filter_choices
 from .identification import ProjectCardDelegate, project_card_column
 from .theme import STICKERS, TOKENS, symbol_icon
-from .widgets import DateField
+from .widgets import DateField, FitComboBox
 
 
 def field_text(value):
@@ -88,7 +88,10 @@ class BugzillaCard(ProjectCardDelegate):
         metrics = QFontMetrics(font)
         date = QDate.fromString(limit, Qt.ISODate)
         date_text = date.toString('dd.MM.yy') if date.isValid() else limit
-        left_width = max(number_width, min(metrics.horizontalAdvance(date_text), width * 2 // 5))
+        max_left_width = width * 2 // 5
+        if date.isValid() and metrics.horizontalAdvance(date_text) + 3 > max_left_width:
+            date_text = date.toString('dd.MM')
+        left_width = max(number_width, min(metrics.horizontalAdvance(date_text) + 3, max_left_width))
         if date_text:
             painter.setFont(font)
             painter.setPen(QColor(TOKENS['secondary']))
@@ -194,10 +197,10 @@ class BugzillaPage(QWidget):
         self.refresh_button.setCursor(Qt.PointingHandCursor)
         self.refresh_button.clicked.connect(refresh)
         actions.addWidget(self.refresh_button)
-        self.assignee_filter = QComboBox()
+        self.assignee_filter = FitComboBox()
         self.assignee_filter.setAccessibleName('Фильтр багов по исполнителю')
         actions.addWidget(self.assignee_filter)
-        self.action_filter = QComboBox()
+        self.action_filter = FitComboBox()
         self.action_filter.setAccessibleName('Фильтр багов по дальнейшему действию')
         actions.addWidget(self.action_filter)
         actions.addStretch()
@@ -367,10 +370,10 @@ class BugEditDialog(QDialog):
         layout.addLayout(self.edit_columns, 1)
         edit_panel = QWidget()
         form = QFormLayout(edit_panel)
-        self.action = QComboBox()
+        self.action = FitComboBox()
         self.deadline = DateField()
         self.ti = QLineEdit()
-        self.assignee = QComboBox()
+        self.assignee = FitComboBox()
         for combo in (self.action, self.assignee):
             combo.setMinimumContentsLength(18)
             combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)

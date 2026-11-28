@@ -2294,12 +2294,35 @@ assert window.isVisible()
             with patch.object(painter, 'drawText', wraps=painter.drawText) as draw_text:
                 delegate.paint(painter, option, index)
             first, second, notice, due = (call.args for call in draw_text.call_args_list[:4])
+            number = next(call.args for call in draw_text.call_args_list if call.args[2] == '#{}'.format(task['number']))
             self.assertTrue(task['title'].startswith(first[2]))
             self.assertTrue(second[2])
             self.assertEqual(notice[2], '2')
-            self.assertGreaterEqual(due[0].top() - second[0].bottom(), 7)
+            self.assertGreater(number[0].top(), second[0].bottom())
+            self.assertGreater(due[0].top(), number[0].bottom())
         finally:
             painter.end()
+
+    def test_combo_caption_fits_beside_arrow(self):
+        from PyQt5.QtWidgets import QStyle
+        from kanban.widgets import FitComboBox
+
+        combo = FitComboBox()
+        combo.setObjectName('ViewSwitch')
+        combo.addItems(['Мои задачи', 'Очень длинное название проектной доски с версией 2.0-218'])
+        self.windows.append(combo)
+        combo.resize(131, 37)
+        combo.show()
+        APP.processEvents()
+        option, field = combo.label_option()
+        arrow = combo.style().subControlRect(QStyle.CC_ComboBox, option, QStyle.SC_ComboBoxArrow, combo)
+        self.assertEqual(option.currentText, 'Мои задачи')
+        self.assertFalse(field.intersects(arrow))
+        combo.setCurrentIndex(1)
+        option, field = combo.label_option()
+        self.assertTrue(option.currentText.endswith('…'))
+        self.assertLessEqual(option.fontMetrics.horizontalAdvance(option.currentText), field.width())
+        self.assertEqual(combo.currentText(), combo.itemText(1))
 
     def test_card_reconciliation_and_narrow_themes(self):
         from kanban.cards import EXPANDED_ROLE, DETAILS_ROLE
@@ -2312,6 +2335,7 @@ assert window.isVisible()
         self.assertTrue(w.narrow_search_row.isVisible())
         self.assertGreater(w.search.width(), 240)
         self.assertLess(w.new_task_button.geometry().right(), w.settings_button.geometry().left())
+        self.assertIs(w.messenger.bubble.parentWidget(), w.workspace_footer)
         canvas, source, target = w.scroll.widget(), *w.card_lists[:2]
         item = source.item(0)
         source.setCurrentItem(item)

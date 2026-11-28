@@ -3,10 +3,11 @@ from collections import defaultdict, deque
 
 from PyQt5.QtCore import QRect, QRectF, QSize, Qt, pyqtSignal
 from PyQt5.QtGui import QColor, QFont, QFontMetrics, QPainterPath
-from PyQt5.QtWidgets import (QComboBox, QLabel, QListView, QListWidget, QListWidgetItem, QPushButton, QScrollArea,
+from PyQt5.QtWidgets import (QLabel, QListView, QListWidget, QListWidgetItem, QPushButton, QScrollArea,
                              QHBoxLayout, QStyle, QStyledItemDelegate, QVBoxLayout, QWidget)
 
 from .board_views import ProjectList, display_switch, update_filter_choices
+from .widgets import FitComboBox
 from .cards import basis_chip_layout, chip_font, CHIP_TEXT_INSET
 from .redmine import status_key
 from .theme import STICKERS, TOKENS, STAGE_COLORS, card_refresh_rect, paint_card_refresh, symbol_icon
@@ -172,7 +173,7 @@ def project_card_column(title, delegate, minimum_width=210, list_type=QListWidge
     heading = QLabel(title)
     heading.setObjectName('ColumnTitle')
     heading.setWordWrap(True)
-    heading.setFixedHeight(56)
+    heading.setMinimumHeight(56)
     header = QHBoxLayout()
     dot = QLabel()
     dot.setFixedSize(8, 8)
@@ -209,7 +210,7 @@ class IdentificationPage(QWidget):
         self.message.setWordWrap(True)
         self.message.setTextFormat(Qt.PlainText)
         controls.addWidget(self.message, 1)
-        self.status_filter = QComboBox()
+        self.status_filter = FitComboBox()
         self.status_filter.setAccessibleName('Фильтр ИД по статусу')
         controls.addWidget(self.status_filter)
         self.refresh_button = QPushButton(symbol_icon('refresh'), '')

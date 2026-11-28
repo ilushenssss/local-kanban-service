@@ -158,7 +158,7 @@ QRadioButton::indicator { width: 16px; height: 16px; border: 1px solid %(field_b
 QRadioButton::indicator:checked { border: 5px solid %(accent)s; width: 8px; height: 8px; border-radius: 9px; }
 QRadioButton:focus { color: %(accent)s; }
 QPushButton#NotificationLauncher { padding: 7px 4px; color: %(danger)s; font-weight: 600; }
-QPushButton#ChatLauncher { background: %(accent)s; color: %(on_accent)s; border: 1px solid %(accent)s; border-radius: 28px; padding: 0; }
+QPushButton#ChatLauncher { background: %(accent)s; color: %(on_accent)s; border: 1px solid %(accent)s; border-radius: 16px; padding: 3px 7px; }
 QPushButton#ChatLauncher:hover { background: %(accent_hover)s; }
 QPushButton#ChatLauncher:pressed { background: %(accent_pressed)s; }
 QPushButton#ChatLauncher:focus { border: 2px solid %(text)s; }
@@ -200,7 +200,8 @@ QLineEdit, QTextEdit, QPlainTextEdit, QComboBox, QDateEdit, QSpinBox, QListWidge
  background: %(background)s; border: 1px solid %(field_border)s; border-radius: 8px; padding: 7px 10px;
  selection-background-color: %(selection)s; selection-color: %(selected_text)s; }
 QLineEdit:focus, QTextEdit:focus, QPlainTextEdit:focus, QSpinBox:focus, QComboBox:focus, QDateEdit:focus, QListWidget:focus { border-color: %(accent)s; }
-QComboBox, QDateEdit { padding-right: 36px; }
+QComboBox { padding-right: 4px; }
+QDateEdit { padding-right: 36px; }
 QComboBox::drop-down, QDateEdit::drop-down {
  subcontrol-origin: border; subcontrol-position: top right; width: 32px;
  border: none; border-top-right-radius: 8px; border-bottom-right-radius: 8px;
@@ -252,7 +253,7 @@ QLabel#Eyebrow { font-size: 11px; color: %(muted)s; letter-spacing: 1px; }
 QPushButton#Profile { text-align: left; font-size: 12px; padding: 7px 8px; }
 QPushButton#PrivateChatLauncher { padding: 0; }
 QLabel#CountBadge { background: %(background)s; color: %(muted)s; border-radius: 6px; padding: 2px 6px; font-size: 11px; }
-QComboBox#ViewSwitch { background: %(hover)s; border: none; padding: 7px 36px 7px 10px; }
+QComboBox#ViewSwitch { background: %(hover)s; border: none; padding: 7px 4px 7px 10px; }
 QTextEdit#ChatTimeline { border: none; background: %(background)s; padding: 12px; }
 QFrame#PrivateChatSidebar { background: %(properties)s; border-right: 1px solid %(border)s; }
 QFrame#PrivateChatHeader { background: %(background)s; border-bottom: 1px solid %(border)s; }

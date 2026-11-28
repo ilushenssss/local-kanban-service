@@ -13,11 +13,11 @@ from PyQt5.QtCore import Qt, QTimer, QObject, QRunnable, QThreadPool, pyqtSignal
 from PyQt5.QtGui import QDesktopServices, QDrag, QIcon, QPixmap
 from PyQt5.QtWidgets import (QApplication, QMainWindow, QWidget, QHBoxLayout, QVBoxLayout,
     QListWidget, QListWidgetItem, QPushButton, QLabel, QLineEdit, QTextEdit, QTextBrowser, QPlainTextEdit, QComboBox,
-    QCheckBox, QDialog, QDialogButtonBox, QFormLayout, QMessageBox, QInputDialog,
+    QCheckBox, QDialog, QDialogButtonBox, QFormLayout, QGridLayout, QMessageBox, QInputDialog,
     QScrollArea, QFileDialog, QTabWidget, QTableWidget, QTableWidgetItem, QHeaderView, QMenu, QTabBar, QSplitter, QTreeWidget, QTreeWidgetItem, QSizePolicy)
 from .store import Store, Busy, Conflict, AccessRestricted, DatabaseTooNew
 from . import bugzilla, installation, redmine
-from .widgets import RegistrySelection, DateField, ChecklistEditor, PriorityCombo, PrioritySelector, MessageEdit
+from .widgets import RegistrySelection, DateField, ChecklistEditor, PriorityCombo, PrioritySelector, MessageEdit, FitComboBox
 from .presentation import history_html, date_text, comments_html
 from .cards import Cards, EXPANDED_ROLE, DETAILS_ROLE, set_card_notice, update_cards
 from .identification import IdentificationPage
@@ -46,11 +46,17 @@ class ElidedLabel(QLabel):
         self.render_text()
 
     def render_text(self):
-        super().setText(self.fontMetrics().elidedText(getattr(self, 'full_text', ''), Qt.ElideRight, max(20, self.width())))
+        super().setText(self.fontMetrics().elidedText(getattr(self, 'full_text', ''), Qt.ElideRight,
+                                                      max(0, self.contentsRect().width() - 2)))
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self.render_text()
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() in (QEvent.FontChange, QEvent.StyleChange):
+            self.render_text()
 
 
 class QuietStatus(QLabel):
@@ -63,7 +69,7 @@ class QuietStatus(QLabel):
         self.setText('')
 
 
-class KrisStatusCombo(QComboBox):
+class KrisStatusCombo(FitComboBox):
     options_requested = pyqtSignal()
 
     def showPopup(self):
@@ -450,7 +456,7 @@ class AccessDialog(QDialog, Async):
         root.addWidget(hint)
         self.list = QListWidget()
         root.addWidget(self.list, 1)
-        self.choice = QComboBox()
+        self.choice = FitComboBox()
         form = QFormLayout()
         form.addRow('Владелец доски' if board_id else 'Роль сотрудника', self.choice)
         root.addLayout(form)
@@ -604,7 +610,7 @@ class TaskDialog(QDialog, Async):
         self.priority = PrioritySelector()
         self.priority.setCurrentText(data.get('priority', 'Обычный'))
         self.due = DateField(data.get('due_date'))
-        self.column = QComboBox()
+        self.column = FitComboBox()
         for c in columns:
             self.column.addItem(c['name'], c['id'])
         self.column.setCurrentIndex(max(0, self.column.findData(data['column_id'])))
@@ -697,14 +703,14 @@ class TaskDialog(QDialog, Async):
             button('Исходная доска', open_source, actions)
         actions.addStretch()
         self.save_button = button('Сохранить задачу', self.save, actions, 'primary')
-        self.save_button.setFixedWidth(172)
+        self.save_button.setMinimumWidth(172)
         self.save_button.setAutoDefault(False)
         self.save_button.setDefault(False)
         self.subscribed = bool(data.get('subscribed'))
         self.subscribe_button = button('Подписаться', self.toggle_subscription, actions)
         self.subscribe_button.setVisible(bool(data.get('id')))
         self.update_subscription_label()
-        button('Закрыть', self.close, actions).setFixedWidth(100)
+        button('Закрыть', self.close, actions).setMinimumWidth(100)
         root.addLayout(actions)
         self.initial_scroll_timer = QTimer(self)
         self.initial_scroll_timer.setSingleShot(True)
@@ -1133,13 +1139,13 @@ class BoardCreateDialog(QDialog):
         self.setMinimumWidth(400)
         layout = QVBoxLayout(self)
         form = QFormLayout()
-        self.folder = QComboBox()
+        self.folder = FitComboBox()
         if can_create_shared:
             self.folder.addItem('Рабочие доски', 'work')
             self.folder.addItem('Проекты', 'projects')
         self.folder.addItem('Личное', 'personal')
         self.folder.setCurrentIndex(max(0, self.folder.findData(folder)))
-        self.project = QComboBox()
+        self.project = FitComboBox()
         self.project.setEditable(True)
         self.project.setInsertPolicy(QComboBox.NoInsert)
         self.project.addItems(projects)
@@ -1500,14 +1506,15 @@ class MainWindow(QMainWindow, Async):
         self.board_title.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         names = QVBoxLayout()
         names.setSpacing(2)
-        self.board_breadcrumb = QLabel('Рабочее пространство')
+        self.board_breadcrumb = ElidedLabel()
+        self.board_breadcrumb.setText('Рабочее пространство')
         self.board_breadcrumb.setObjectName('Breadcrumb')
         self.board_breadcrumb.setTextFormat(Qt.PlainText)
         self.board_breadcrumb.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         names.addWidget(self.board_breadcrumb)
         names.addWidget(self.board_title)
         top.addLayout(names, 2)
-        self.view_switch = QComboBox()
+        self.view_switch = FitComboBox()
         self.view_switch.setObjectName('ViewSwitch')
         self.view_switch.setAccessibleName('Вид рабочей области')
         self.search = QLineEdit()
@@ -1518,10 +1525,10 @@ class MainWindow(QMainWindow, Async):
         self._search_in_header = True
         top.addWidget(self.search, 2)
         self.clear_search_button = icon_button('clear', 'Очистить поиск', self.search.clear, top)
-        self.view_switch.setFixedWidth(150)
+        self.view_switch.setMinimumWidth(150)
         top.addWidget(self.view_switch)
         self.new_task_button = button('Добавить задачу', self.new_task, top, 'primary')
-        self.new_task_button.setFixedWidth(153)
+        self.new_task_button.setMinimumWidth(153)
         self.new_task_button.setIcon(symbol_icon('plus', color='#FFFFFF'))
         self.settings_button = icon_button('settings', 'Настройки доски', self.workspace_menu, top)
         self.notification_button = icon_button('bell', 'Уведомления', self.open_notifications, top)
@@ -1529,7 +1536,7 @@ class MainWindow(QMainWindow, Async):
         self.notification_button.setProperty('symbol', 'bell')
         self.notification_button.setIcon(symbol_icon('bell'))
         self.notification_button.setIconSize(QSize(22, 22))
-        self.notification_button.setFixedWidth(51)
+        self.notification_button.setMinimumWidth(51)
         self.update_notification_button(0)
         self.retry_button = button('Повторить', self.retry_mutation, top)
         self.retry_button.hide()
@@ -1609,10 +1616,10 @@ class MainWindow(QMainWindow, Async):
         filters = QHBoxLayout(toolbar)
         filters.setContentsMargins(0, 2, 0, 2)
         filters.setSpacing(8)
-        self.assignee_filter = QComboBox()
+        self.assignee_filter = FitComboBox()
         self.assignee_filter.addItem('Все исполнители', '')
         self.assignee_filter.setAccessibleName('Фильтр по исполнителю')
-        self.label_filter = QComboBox()
+        self.label_filter = FitComboBox()
         self.label_filter.addItem('Все стикеры', '')
         self.label_filter.setAccessibleName('Фильтр по стикеру')
         filters.addWidget(self.assignee_filter)
@@ -1635,7 +1642,7 @@ class MainWindow(QMainWindow, Async):
         advanced_layout = QVBoxLayout(self.advanced_filters)
         advanced_layout.setContentsMargins(0, 0, 0, 0)
         advanced = QHBoxLayout()
-        self.quick = QComboBox()
+        self.quick = FitComboBox()
         self.quick.addItems(['Все задачи', 'Мои задачи', 'Просроченные', 'Без исполнителя'])
         advanced.addWidget(self.quick)
         self.priority_filter = PriorityCombo()
@@ -1687,12 +1694,13 @@ class MainWindow(QMainWindow, Async):
         content.addWidget(self.sppi_log)
         self.sppi_progress.connect(self.show_sppi_progress, Qt.QueuedConnection)
         self.sppi_card_saved.connect(self.refresh_sppi_board, Qt.QueuedConnection)
-        statusbar = QWidget()
+        self.workspace_footer = statusbar = QWidget()
         statusbar.setObjectName('WorkspaceFooter')
         statusbar.setAttribute(Qt.WA_StyledBackground, True)
-        status_layout = QHBoxLayout(statusbar)
+        self.workspace_footer_layout = status_layout = QHBoxLayout(statusbar)
         status_layout.setContentsMargins(24, 1, 16, 1)
         status_layout.setSpacing(8)
+        statusbar.setMinimumHeight(38)
         self.workspace_status = QLabel('Подключение…')
         self.workspace_status.setObjectName('WorkspaceContext')
         status_layout.addWidget(self.workspace_status)
@@ -2017,9 +2025,9 @@ class MainWindow(QMainWindow, Async):
         self.profile_snapshot = (name, image)
         self.profile_role = role
         metrics = self.profile_button.fontMetrics()
-        available_width = self.profile_button.width() - (51 if image else 18)
-        display = '' if self.sidebar.width() < 100 else (
-            metrics.elidedText(name, Qt.ElideRight, max(0, available_width)) + '\n' + role)
+        available_width = max(0, self.profile_button.width() - self.profile_button.iconSize().width() - 24)
+        display = '' if self.sidebar.width() < 100 else '\n'.join(
+            metrics.elidedText(line, Qt.ElideRight, available_width) for line in (name, role))
         self.profile_button.setText(display.replace('&', '&&'))
         self.profile_button.setToolTip(name + '\nОткрыть настройки профиля')
         self.profile_button.setIcon(QIcon(QPixmap.fromImage(avatar_image(image))) if image
@@ -3292,6 +3300,7 @@ class MainWindow(QMainWindow, Async):
                 if project not in groups:
                     groups[project] = QTreeWidgetItem(projects, [project])
                     groups[project].setExpanded(True)
+                    groups[project].setToolTip(0, project)
                     groups[project].setIcon(0, symbol_icon('folder', color=NAVIGATION['nav_text']))
                 parent = groups[project]
             else:
@@ -3299,6 +3308,7 @@ class MainWindow(QMainWindow, Async):
             item = QTreeWidgetItem(parent, [title])
             item.setData(0, Qt.UserRole, board_id)
             item.setData(0, Qt.UserRole + 2, name)
+            item.setToolTip(0, name)
             item.setIcon(0, symbol_icon('board', color=NAVIGATION['nav_text']))
             self.board_items[board_id] = item
 
@@ -3338,7 +3348,7 @@ class MainWindow(QMainWindow, Async):
                 label.setTextFormat(Qt.PlainText)
                 label.setWordWrap(True)
                 label.setObjectName('ColumnTitle')
-                label.setFixedHeight(56)
+                label.setMinimumHeight(56)
                 header_row = QHBoxLayout()
                 dot = QLabel()
                 dot.setFixedSize(8, 8)
@@ -3618,6 +3628,7 @@ class MainWindow(QMainWindow, Async):
             reference = QLabel('{}  /  Redmine #{}'.format(label, current['issue_id']))
             reference.setTextFormat(Qt.PlainText)
             reference.setObjectName('Muted')
+            reference.setWordWrap(True)
             details.addWidget(reference)
             details.addWidget(heading)
             form = QFormLayout()
@@ -3651,31 +3662,37 @@ class MainWindow(QMainWindow, Async):
                     chip = QLabel(value)
                     chip.setTextFormat(Qt.PlainText)
                     chip.setObjectName('FactChip')
+                    chip.setWordWrap(True)
                     relations_layout.addWidget(chip)
                 relations_layout.setAlignment(chip, Qt.AlignLeft)
             if relations_layout.count():
                 form.addRow('Основание', relations)
-            bugs = QHBoxLayout()
+            bugs = QGridLayout()
             numbers = dict.fromkeys(number for raw in references.get('bugs', ()) for number in bugzilla.reference_ids(raw))
-            for number in numbers:
+            for index, number in enumerate(numbers):
                 def open_bug(_=False, entry=number):
                     dialog.accept()
                     self.follow_ti_relation('bug', entry, current)
-                chip = button('#' + number, open_bug, bugs, 'chip')
+                row, column = divmod(index, 3)
+                chip = QPushButton('#' + number)
+                chip.setProperty('variant', 'chip')
+                chip.setAutoDefault(False)
+                chip.clicked.connect(open_bug)
+                bugs.addWidget(chip, row, column)
                 chip.setToolTip('Баг #{} · Bugzilla'.format(number))
             if numbers:
-                bugs.addStretch()
+                bugs.setColumnStretch(3, 1)
                 form.addRow('Баги', bugs)
             if current['approvals']:
-                departments = QHBoxLayout()
-                for approval in current['approvals']:
+                departments = QGridLayout()
+                for index, approval in enumerate(current['approvals']):
                     name, status = approval['department'], approval['status']
                     chip = QLabel('{} · {}'.format(name, status))
                     chip.setTextFormat(Qt.PlainText)
                     chip.setObjectName('FactChip')
                     chip.setProperty('tone', redmine.APPROVAL_COLORS.get(redmine.status_key(status)))
-                    departments.addWidget(chip)
-                departments.addStretch()
+                    chip.setWordWrap(True)
+                    departments.addWidget(chip, index // 2, index % 2)
                 form.addRow(departments)
             dialog_open = True
             parent_id = (progress or {}).get('parent_id')
