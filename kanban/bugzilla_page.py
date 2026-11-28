@@ -1,11 +1,13 @@
 import json
+from html import escape
 
 from PyQt5.QtCore import QDate, QPointF, QRect, QSize, Qt, pyqtSignal
 from PyQt5.QtGui import QColor, QFontMetrics, QTextLayout, QTextOption
-from PyQt5.QtWidgets import (QComboBox, QDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit,
+from PyQt5.QtWidgets import (QBoxLayout, QComboBox, QDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit,
                              QListWidget, QListWidgetItem, QMenu, QPlainTextEdit, QPushButton,
-                             QScrollArea, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
+                             QScrollArea, QTextBrowser, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 from .bugzilla import assignee_initials, deadline_value, is_assigned_to, is_closed, xml_value_to_json
+from .board_views import ProjectList, display_switch, update_filter_choices
 from .identification import ProjectCardDelegate, project_card_column
 from .theme import STICKERS, TOKENS, symbol_icon
 from .widgets import DateField
@@ -25,7 +27,7 @@ def action_category(value):
 
 class BugzillaGrid(QListWidget):
     comment_requested = pyqtSignal(str)
-    card_height = 90
+    card_height = 114
     gap = 8
 
     def __init__(self):
@@ -68,7 +70,7 @@ class BugzillaCard(ProjectCardDelegate):
             return super().paint(painter, option, index)
         number, (title, ti, action), linked, initials, limit = card
         painter.save()
-        box = self.paint_surface(painter, option, linked)
+        box = self.paint_surface(painter, option, linked, show_stripe=False)
         left, top = box.x() + 8, box.y() + 9
         width = box.width() - 16
         if width < 32:
@@ -85,15 +87,15 @@ class BugzillaCard(ProjectCardDelegate):
         font = self.body_font(option)
         metrics = QFontMetrics(font)
         date = QDate.fromString(limit, Qt.ISODate)
-        date_text = date.toString('dd.MM.yyyy') if date.isValid() else limit
+        date_text = date.toString('dd.MM.yy') if date.isValid() else limit
         left_width = max(number_width, min(metrics.horizontalAdvance(date_text), width * 2 // 5))
-        if date.isValid() and metrics.horizontalAdvance(date_text) > left_width:
-            date_text = date.toString('dd.MM.yy')
         if date_text:
             painter.setFont(font)
             painter.setPen(QColor(TOKENS['secondary']))
             painter.drawText(QRect(left, top + 21, left_width, 18), Qt.AlignVCenter | Qt.AlignLeft,
                              metrics.elidedText(date_text, Qt.ElideRight, left_width))
+        painter.setPen(QColor(TOKENS['border']))
+        painter.drawLine(left + left_width + 3, top, left + left_width + 3, box.bottom() - 8)
         painter.setPen(QColor(TOKENS['text']))
         title_x = left + left_width + 8
         title_width = width - left_width - 8
@@ -104,7 +106,7 @@ class BugzillaCard(ProjectCardDelegate):
         layout.beginLayout()
         offset = 0
         y = top
-        for _ in range(2):
+        for _ in range(1):
             line = layout.createLine()
             if not line.isValid():
                 break
@@ -118,24 +120,24 @@ class BugzillaCard(ProjectCardDelegate):
         painter.drawText(QRect(title_x, y, title_width, metrics.height()), Qt.AlignTop | Qt.AlignLeft,
                          metrics.elidedText(title[offset:], Qt.ElideRight, title_width))
 
-        badge_y = box.bottom() - 25
-        badges_width = width
+        badges_width = title_width
         if initials:
             size = min(width // 3, max(22, metrics.horizontalAdvance(initials) + 8))
-            rect = QRect(left + width - size, badge_y, size, 20)
-            self.paint_badge_background(painter, rect, TOKENS['selection'])
+            rect = QRect(left + width - size, box.bottom() - 23, size, 19)
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(QColor(TOKENS['selection']))
+            painter.drawRoundedRect(rect, 9, 9)
             painter.setPen(QColor(TOKENS['selected_text']))
             painter.drawText(rect, Qt.AlignCenter, metrics.elidedText(initials, Qt.ElideRight, size))
             badges_width -= size + 5
-        ti_colors = STICKERS[0] if ti == '—' else STICKERS[1]
-        ti_width = min(metrics.horizontalAdvance(ti) + 12, badges_width // 2)
-        for value, x, available, (foreground, background), border in (
-            (ti, left, ti_width, ti_colors, None),
-            (action, left + ti_width + 5, badges_width - ti_width - 5,
-             (TOKENS['secondary'], TOKENS['properties']), TOKENS['field_border']),
+        ti_colors = (TOKENS['selected_text'], TOKENS['selection']) if linked else STICKERS[0] if ti != '—' else (
+            TOKENS['muted'], TOKENS['properties'])
+        for value, badge_y, available, (foreground, background), border in (
+            (ti, top+metrics.lineSpacing()*2+5, title_width, ti_colors, None),
+            (action, box.bottom()-23, badges_width, (TOKENS['secondary'], TOKENS['properties']), TOKENS['field_border']),
         ):
-            span = min(available, metrics.horizontalAdvance(value) + 12)
-            rect = QRect(x, badge_y, span, 20)
+            span = max(0, min(available, metrics.horizontalAdvance(value) + 12))
+            rect = QRect(title_x, badge_y, span, 19)
             self.paint_badge_background(painter, rect, background, border)
             painter.setPen(QColor(foreground))
             painter.drawText(rect, Qt.AlignCenter, metrics.elidedText(value, Qt.ElideRight, max(0, span - 10)))
@@ -179,6 +181,8 @@ class BugzillaPage(QWidget):
         self.snapshot = None
         self.linked = frozenset()
         self.login = ''
+        self.query = ''
+        self.filter_values = ()
         self.loading = False
         layout = QVBoxLayout(self)
         layout.setContentsMargins(20, 16, 20, 12)
@@ -190,6 +194,12 @@ class BugzillaPage(QWidget):
         self.refresh_button.setCursor(Qt.PointingHandCursor)
         self.refresh_button.clicked.connect(refresh)
         actions.addWidget(self.refresh_button)
+        self.assignee_filter = QComboBox()
+        self.assignee_filter.setAccessibleName('Фильтр багов по исполнителю')
+        actions.addWidget(self.assignee_filter)
+        self.action_filter = QComboBox()
+        self.action_filter.setAccessibleName('Фильтр багов по дальнейшему действию')
+        actions.addWidget(self.action_filter)
         actions.addStretch()
         layout.addLayout(actions)
         self.progress = QLabel('Запрос к Bugzilla…')
@@ -203,10 +213,10 @@ class BugzillaPage(QWidget):
         canvas.setObjectName('BoardCanvas')
         columns = QHBoxLayout(canvas)
         columns.setContentsMargins(0, 0, 0, 0)
-        columns.setSpacing(18)
+        columns.setSpacing(12)
         self.columns = []
-        for title in ('Не привязаны', 'Привязаны'):
-            panel, cards = project_card_column(title, BugzillaCard, minimum_width=150, list_type=BugzillaGrid)
+        for index, title in enumerate(('Не привязаны', 'Привязаны')):
+            panel, cards = project_card_column(title, BugzillaCard, minimum_width=180, list_type=BugzillaGrid, tone=index)
             cards.setSpacing(0)
             cards.itemClicked.connect(lambda item: self.open_bug(item.data(Qt.UserRole)[0]))
             cards.comment_requested.connect(self.comment_bug)
@@ -214,7 +224,7 @@ class BugzillaPage(QWidget):
             cards.customContextMenuRequested.connect(lambda point, cards=cards: self.bug_menu(cards, point))
             columns.addWidget(panel, 1)
             self.columns.append(cards)
-        panel, self.mine = project_card_column('Мои баги', BugzillaCard, minimum_width=150, list_type=BugzillaGroups)
+        panel, self.mine = project_card_column('Мои баги', BugzillaCard, minimum_width=180, list_type=BugzillaGroups, tone=4)
         self.mine.setObjectName('BugzillaGroups')
         self.mine.card_requested.connect(self.open_bug)
         self.mine.comment_requested.connect(self.comment_bug)
@@ -222,7 +232,12 @@ class BugzillaPage(QWidget):
         self.mine.customContextMenuRequested.connect(lambda point: self.bug_menu(self.mine, point))
         columns.addWidget(panel, 1)
         self.scroll.setWidget(canvas)
-        layout.addWidget(self.scroll, 1)
+        self.listing = ProjectList(('Номер', 'Срок', 'Баг', 'Дальнейшее действие', 'Исполнитель'), main_column=2)
+        self.listing.opened.connect(self.open_bug)
+        self.views = display_switch(actions, self.scroll, self.listing, layout)
+        for combo in (self.assignee_filter, self.action_filter):
+            combo.currentIndexChanged.connect(
+                lambda: self.show_cards(self.snapshot, self.linked, self.login, query=self.query))
         self.show_cards(())
 
     def set_loading(self, loading):
@@ -242,20 +257,38 @@ class BugzillaPage(QWidget):
             menu.addAction('Написать комментарий…', lambda: self.comment_bug(number))
         menu.exec_(cards.viewport().mapToGlobal(point))
 
-    def show_cards(self, cards, linked=(), login=''):
+    def show_cards(self, cards, linked=(), login='', *, query=''):
         snapshot = tuple(card for card in cards if not is_closed(card))
         linked = frozenset(linked)
-        if snapshot == self.snapshot and linked == self.linked and login == self.login:
+        update_filter_choices(self.assignee_filter, 'Все исполнители', (
+            (card.get('assigned_to_name') or card['assigned_to'], card['assigned_to'])
+            for card in snapshot if card.get('assigned_to')))
+        update_filter_choices(self.action_filter, 'Все действия', (
+            (action_category(card['cf_event_1']), action_category(card['cf_event_1'])) for card in snapshot))
+        assignee_filter, action_filter = self.assignee_filter.currentData(), self.action_filter.currentData()
+        if (snapshot == self.snapshot and linked == self.linked and login == self.login and query == self.query
+                and (assignee_filter, action_filter) == self.filter_values):
             return
         self.snapshot = snapshot
         self.linked = linked
         self.login = login
+        self.query = query
+        self.filter_values = assignee_filter, action_filter
         views = [*self.columns, self.mine]
         scroll_positions = [column.verticalScrollBar().value() for column in views]
         for column in views:
             column.clear()
         groups = {}
+        listing = []
+        query = query.casefold().strip().lstrip('#')
         for bug in snapshot:
+            if assignee_filter and bug.get('assigned_to') != assignee_filter:
+                continue
+            if action_filter and action_category(bug['cf_event_1']) != action_filter:
+                continue
+            if query and not any(query in field_text(value).casefold() for value in
+                                 (bug['id'], bug['summary'], bug['cf_cr_num'], bug['cf_event_1'])):
+                continue
             is_linked = str(bug['id']).lstrip('0') in linked
             number = str(bug['id'])
             title = ' '.join(field_text(bug['summary']).split())
@@ -270,6 +303,8 @@ class BugzillaPage(QWidget):
             if limit:
                 summary += '\nСрок: ' + limit
             assignee = bug.get('assigned_to_name') or bug.get('assigned_to')
+            listing.append((number, (number, limit or '—', field_text(bug['summary']),
+                                     field_text(bug['cf_event_1']), assignee or '—')))
             description = f'Исполнитель: {assignee}. ' if assignee else ''
             tooltip = summary + '\n' + description + 'Нажмите, чтобы открыть карточку. Действия доступны в контекстном меню.'
             accessibility = description + 'Enter — открыть карточку. Действия доступны в контекстном меню.'
@@ -294,25 +329,44 @@ class BugzillaPage(QWidget):
             heading.setExpanded(True)
         for column, position in zip(views, scroll_positions):
             column.verticalScrollBar().setValue(position)
+        for column in self.columns:
+            column.counter.setText(str(column.count()))
+        self.mine.counter.setText(str(sum(map(len, groups.values()))))
+        self.listing.set_entries(listing)
 
 
 class BugEditDialog(QDialog):
-    def __init__(self, number, open_in_browser, save, send_comment, parent):
+    def __init__(self, number, open_in_browser, save, send_comment, parent, read_comments=None, open_ti=None):
         super().__init__(parent)
         self.setWindowTitle(f'Баг #{number} · Bugzilla')
-        self.setMinimumWidth(460)
+        self.setMinimumWidth(470)
+        self.resize(850, 640)
         self.pending = True
         self.can_comment = False
         self.editable = set()
         self.original = {}
         self.initial = {}
+        self.comment_entries = {}
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(20, 17, 20, 15)
+        subtitle = QLabel(f'Bugzilla  /  #{number}')
+        subtitle.setObjectName('Muted')
+        layout.addWidget(subtitle)
         self.title = QLabel()
         self.title.setTextFormat(Qt.PlainText)
         self.title.setWordWrap(True)
-        self.title.setObjectName('SectionTitle')
+        self.title.setObjectName('Heading')
         layout.addWidget(self.title)
-        form = QFormLayout()
+        self.description = QLabel()
+        self.description.setTextFormat(Qt.PlainText)
+        self.description.setWordWrap(True)
+        self.description.hide()
+        layout.addWidget(self.description)
+        self.edit_columns = QBoxLayout(QBoxLayout.LeftToRight)
+        self.edit_columns.setSpacing(14)
+        layout.addLayout(self.edit_columns, 1)
+        edit_panel = QWidget()
+        form = QFormLayout(edit_panel)
         self.action = QComboBox()
         self.deadline = DateField()
         self.ti = QLineEdit()
@@ -325,7 +379,31 @@ class BugEditDialog(QDialog):
         for label, widget in zip(('Дальнейшее действие', 'Срок', 'ТИ', 'Исполнитель'), self.fields.values()):
             widget.setAccessibleName(label)
             form.addRow(label, widget)
-        layout.addLayout(form)
+        self.edit_columns.addWidget(edit_panel, 1)
+        self.discussion = QWidget()
+        discussion_layout = QVBoxLayout(self.discussion)
+        discussion_layout.setContentsMargins(0, 0, 0, 0)
+        discussion_title = QLabel('Комментарии')
+        discussion_title.setObjectName('SectionTitle')
+        discussion_layout.addWidget(discussion_title)
+        self.older_comments = QPushButton()
+        self.older_comments.setCheckable(True)
+        self.older_comments.setAutoDefault(False)
+        self.older_comments.toggled.connect(self.render_comment_history)
+        self.older_comments.hide()
+        discussion_layout.addWidget(self.older_comments)
+        self.comment_history = QTextBrowser()
+        self.comment_history.setAccessibleName('Комментарии Bugzilla')
+        self.comment_history.setOpenLinks(False)
+        self.comment_history.setMinimumHeight(104)
+        self.comment_history.hide()
+        discussion_layout.addWidget(self.comment_history, 1)
+        self.read_comments_button = QPushButton('Загрузить комментарии')
+        self.read_comments_button.setAutoDefault(False)
+        self.read_comments_button.clicked.connect(lambda: read_comments(self) if read_comments else None)
+        self.read_comments_button.setVisible(read_comments is not None)
+        self.read_comments_button.setEnabled(False)
+        discussion_layout.addWidget(self.read_comments_button, alignment=Qt.AlignLeft)
         self.status = QLabel('Загрузка из Bugzilla…')
         self.status.setWordWrap(True)
         self.status.setTextFormat(Qt.PlainText)
@@ -338,8 +416,8 @@ class BugEditDialog(QDialog):
         self.comment_section = QWidget()
         comment_layout = QVBoxLayout(self.comment_section)
         comment_layout.setContentsMargins(0, 4, 0, 4)
-        label = QLabel('Комментарий')
-        label.setObjectName('SectionTitle')
+        label = QLabel('Новый комментарий')
+        label.setObjectName('fieldLabel')
         self.comment = QPlainTextEdit()
         self.comment.setAccessibleName('Комментарий к багу')
         self.comment.setPlaceholderText('Напишите комментарий…')
@@ -357,12 +435,18 @@ class BugEditDialog(QDialog):
         self.send_button.clicked.connect(lambda: send_comment(self))
         comment_actions.addWidget(self.send_button)
         comment_layout.addLayout(comment_actions)
-        layout.addWidget(self.comment_section)
+        discussion_layout.addWidget(self.comment_section)
+        self.edit_columns.addWidget(self.discussion, 1)
         self.comment_section.hide()
         buttons = QHBoxLayout()
         page = QPushButton('Открыть в Bugzilla')
         page.clicked.connect(open_in_browser)
         buttons.addWidget(page)
+        if open_ti:
+            related = QPushButton('Связанные ТИ')
+            related.setAutoDefault(False)
+            related.clicked.connect(open_ti)
+            buttons.addWidget(related)
         buttons.addStretch()
         close = QPushButton('Закрыть')
         close.clicked.connect(self.reject)
@@ -382,6 +466,9 @@ class BugEditDialog(QDialog):
     def load(self, bug, choices, editable, *, can_comment=False):
         self.original = bug
         self.title.setText(str(bug.get('summary') or ''))
+        description = bug.get('description') or ''
+        self.description.setText(str(description))
+        self.description.setVisible(bool(description))
         actions, assignees, warnings = choices
         original_action = bug.get('cf_event_1')
         multiple = isinstance(original_action, list)
@@ -411,7 +498,38 @@ class BugEditDialog(QDialog):
         self.save_button.setVisible(editable)
         self.can_comment = can_comment
         self.comment_section.setVisible(self.can_comment)
+        self.read_comments_button.setEnabled(True)
         self.set_pending(False)
+
+    def show_comment_history(self, comments):
+        for comment in comments:
+            if comment.get('count') == 0:
+                description = str(comment.get('text') or '')
+                if description and not self.description.text():
+                    self.description.setText(description)
+                    self.description.show()
+            elif comment.get('id') is not None:
+                self.comment_entries[comment['id']] = comment
+        self.comment_history.show()
+        self.render_comment_history()
+
+    def render_comment_history(self):
+        entries = sorted(self.comment_entries.values(), key=lambda entry: int(entry['id']))
+        older = max(0, len(entries)-3)
+        show_older = self.older_comments.isChecked()
+        self.older_comments.setVisible(bool(older))
+        self.older_comments.setText('Скрыть ранние комментарии' if show_older else f'Более ранние комментарии ({older})')
+        blocks = []
+        for entry in entries if show_older else entries[-3:]:
+            author = escape(str(entry.get('creator') or ''))
+            body = escape(str(entry.get('text') or '')).replace('\n', '<br>')
+            blocks.append(f'<p><b>{author}</b><br>{body}</p>')
+        self.comment_history.setHtml(''.join(blocks) or '<p>Комментариев пока нет.</p>')
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if hasattr(self, 'edit_columns'):
+            self.edit_columns.setDirection(QBoxLayout.LeftToRight if event.size().width() >= 730 else QBoxLayout.TopToBottom)
 
     def values(self):
         return {'cf_event_1': self.action.currentData(), 'deadline': self.deadline.text(),

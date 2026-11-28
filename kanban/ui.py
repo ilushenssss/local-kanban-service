@@ -1,7 +1,9 @@
 import copy
+import csv
 import datetime as dt
 import getpass
 import hashlib
+from io import StringIO
 import json
 import sqlite3
 from pathlib import Path
@@ -22,7 +24,7 @@ from .identification import IdentificationPage
 from .bugzilla_page import BugEditDialog, BugzillaPage
 from .statistics import StatisticsPage
 from .my_tasks import MyTasksPage
-from .board_views import BoardView
+from .board_views import BoardView, display_switch
 from .messenger import Messenger
 from .people import EmployeeList, open_employee_profile
 from .private_chat import PrivateChatLauncher, PrivateChats
@@ -33,7 +35,7 @@ from .credentials import PasswordStore
 from .spellcheck import SpellTextEdit, SpellLineEdit, spell_engine
 from .stickers import MAX_SOURCE
 from .sticker_pack import StickerPackDialog
-from .theme import apply_theme, theme_settings, symbol_icon
+from .theme import apply_theme, theme_settings, symbol_icon, set_symbol, NAVIGATION, STAGE_COLORS
 
 
 class ElidedLabel(QLabel):
@@ -143,6 +145,15 @@ def button(text, fn, parent_layout, variant=None):
             b.setObjectName('primary')
     parent_layout.addWidget(b)
     return b
+
+
+def icon_button(name, label, fn, layout, *, color=None):
+    control = button('', fn, layout, 'icon')
+    control.setToolTip(label)
+    control.setAccessibleName(label)
+    control.setIconSize(QSize(18, 18))
+    set_symbol(control, name, color)
+    return control
 
 
 def style_form(form):
@@ -605,9 +616,11 @@ class TaskDialog(QDialog, Async):
         properties.addRow('Метки', self.labels)
         properties.addRow('Приоритет', self.priority)
         properties.addRow('Срок', self.due)
-        self.column.hide()
         if data.get('id'):
+            properties.addRow('Статус', self.column)
             properties.addRow('Архивирование', self.archived)
+        else:
+            self.column.hide()
         self.checklist = ChecklistEditor(data.get('checklist', []))
         form.addRow('Чек-лист', self.checklist)
         self.checklist.list.setMinimumHeight(64)
@@ -676,6 +689,12 @@ class TaskDialog(QDialog, Async):
         self.rebase_button.hide()
         root.addLayout(conflict_bar)
         actions = QHBoxLayout()
+        if data.get('id') and getattr(parent, 'my_tasks', None) is not None and parent.pages.currentWidget() is parent.my_tasks:
+            def open_source():
+                source = parent.board_items.get(data['board_id'])
+                if source is not None and self.close():
+                    parent.select_tree_board(source, 0)
+            button('Исходная доска', open_source, actions)
         actions.addStretch()
         self.save_button = button('Сохранить задачу', self.save, actions, 'primary')
         self.save_button.setFixedWidth(172)
@@ -855,7 +874,6 @@ class TaskDialog(QDialog, Async):
                     self.column.addItem(column['name'], column['id'])
                 if self.column.findData(selected) < 0:
                     self.column.addItem(caption + ' (удалена — выберите другую)', selected)
-                    self.column.hide()
                 self.column.setCurrentIndex(self.column.findData(selected))
                 self.column.blockSignals(False)
             users = sorted(data['users'], key=lambda u: u['display_name'].casefold())
@@ -1346,7 +1364,7 @@ class MainWindow(QMainWindow, Async):
         self.refresh_deferred = False
         self.last_snapshot = None
         self.expanded_task_ids = set()
-        self.compact_ti_ids = set()
+        self.expanded_ti_ids = set()
         self.board_counts = {}
         self.task_notice_counts = {}
         self.timezone = 'UTC'
@@ -1366,37 +1384,39 @@ class MainWindow(QMainWindow, Async):
         side.setContentsMargins(16, 14, 16, 16)
         side.setSpacing(6)
         brand_row = QHBoxLayout()
+        self.brand_row = brand_row
         brand = QLabel('TeamSync')
+        self.brand_name = brand
         brand.setObjectName('appName')
         logo = QLabel()
         logo.setObjectName('SystemLogo')
-        logo.setFixedSize(32, 32)
-        logo.setPixmap(QPixmap(str(Path(__file__).parent / 'assets' / 'teamsync-logo.png')).scaled(32, 32, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+        logo.setFixedSize(35, 35)
+        logo.setAlignment(Qt.AlignCenter)
+        logo_path = Path(__file__).parent / 'assets' / 'teamsync-logo.png'
+        logo.setPixmap(QPixmap(str(logo_path)).scaled(32, 32, Qt.KeepAspectRatio, Qt.SmoothTransformation))
         brand_row.addWidget(logo)
         brand_row.addWidget(brand, 1)
         self.collapse_button = button('', self.collapse_sidebar, brand_row, 'quiet')
         self.collapse_button.setToolTip('Свернуть навигацию')
         self.collapse_button.setAccessibleName('Свернуть навигацию')
-        self.collapse_button.setProperty('symbol', 'menu')
-        self.collapse_button.setIcon(symbol_icon('menu'))
+        set_symbol(self.collapse_button, 'menu', NAVIGATION['nav_text'])
         self.collapse_button.setIconSize(QSize(22, 22))
         self.collapse_button.setFixedSize(36, 36)
         side.addLayout(brand_row)
-        side.addSpacing(22)
-        caption = QLabel('ПРОЕКТЫ И ДОСКИ')
-        caption.setObjectName('Eyebrow')
-        side.addWidget(caption)
+        side.addSpacing(14)
         self.boards_list = QListWidget()
         self.boards_list.hide()
         self.boards_list.currentItemChanged.connect(self.select_board)
         self.board_tree = QTreeWidget()
+        self.board_tree.setObjectName('WorkspaceTree')
+        self.board_tree.setIconSize(QSize(16, 16))
         self.board_tree.setColumnCount(2)
         self.board_tree.setHeaderLabels(['Доска', 'Уведомления'])
         self.board_tree.setHeaderHidden(True)
         self.board_tree.header().setStretchLastSection(False)
         self.board_tree.header().setSectionResizeMode(0, QHeaderView.Stretch)
         self.board_tree.header().setSectionResizeMode(1, QHeaderView.Fixed)
-        self.board_tree.setColumnWidth(1, 42)
+        self.board_tree.setColumnWidth(1, 33)
         self.board_tree.setItemDelegate(BoardBadgeDelegate(self.board_tree))
         self.board_tree.setIndentation(14)
         self.board_tree.setAccessibleName('Рабочие доски, проекты и личное')
@@ -1409,14 +1429,19 @@ class MainWindow(QMainWindow, Async):
         self.create_board_button = button('Создать доску', lambda: self.create_board(), side, 'quiet')
         self.create_board_button.setToolTip('Создать доску в доступной папке')
         self.create_board_button.setEnabled(False)
-        side.addSpacing(18)
+        side.addSpacing(7)
         self.report_nav = button('Отчёты', lambda: self.pages.setCurrentWidget(self.statistics), side, 'quiet')
+        set_symbol(self.report_nav, 'list', NAVIGATION['nav_text'])
         self.report_nav.setCheckable(True)
         self.users_button = button('Сотрудники', lambda: self.open_catalog('users'), side, 'quiet')
+        set_symbol(self.users_button, 'users', NAVIGATION['nav_text'])
+        set_symbol(self.create_board_button, 'plus', NAVIGATION['nav_text'])
+        self.work_archive_button = button('Архив задач', self.show_task_archive, side, 'quiet')
+        set_symbol(self.work_archive_button, 'archive', NAVIGATION['nav_text'])
         self.theme_button = button('Тёмная тема', self.toggle_theme, side, 'quiet')
         self.theme_button.setCheckable(True)
         self.theme_button.setChecked(theme_settings().value('dark', False, type=bool))
-        self.theme_button.setText('Светлая тема' if self.theme_button.isChecked() else 'Тёмная тема')
+        self.theme_button.hide()
         self.profile_button = QPushButton(getpass.getuser())
         self.profile_button.setObjectName('Profile')
         self.profile_button.setCursor(Qt.PointingHandCursor)
@@ -1432,11 +1457,24 @@ class MainWindow(QMainWindow, Async):
         self.private_chats.unread_changed.connect(self.private_chat_button.set_unread)
         self.profile_snapshot = None
         footer = QWidget()
+        footer.setObjectName('SidebarFooter')
+        footer.setAttribute(Qt.WA_StyledBackground, True)
         footer_layout = QHBoxLayout(footer)
-        footer_layout.setContentsMargins(0, 0, 0, 0)
+        footer_layout.setContentsMargins(0, 8, 0, 0)
         footer_layout.setSpacing(6)
         footer_layout.addWidget(self.profile_button, 1)
         footer_layout.addWidget(self.private_chat_button)
+        set_symbol(self.private_chat_button, 'private_chat', NAVIGATION['nav_text'])
+        self.sidebar_footer, self.sidebar_footer_layout = footer, footer_layout
+        self.sidebar_rail = QWidget()
+        rail = QVBoxLayout(self.sidebar_rail)
+        rail.setContentsMargins(0, 0, 0, 0)
+        rail.setAlignment(Qt.AlignTop | Qt.AlignHCenter)
+        icon_button('board', 'Доски и проекты', self.show_sidebar_boards, rail, color=NAVIGATION['nav_text'])
+        icon_button('task', 'Мои задачи', lambda: self.pages.setCurrentWidget(self.my_tasks), rail, color=NAVIGATION['nav_text'])
+        icon_button('users', 'Сотрудники', self.users_button.click, rail, color=NAVIGATION['nav_text'])
+        side.addWidget(self.sidebar_rail, 1)
+        self.sidebar_rail.hide()
         side.addSpacing(14)
         side.addWidget(footer)
         root.addWidget(sidebar)
@@ -1449,43 +1487,49 @@ class MainWindow(QMainWindow, Async):
         header = QWidget()
         header.setObjectName('Header')
         header.setAttribute(Qt.WA_StyledBackground, True)
-        header.setFixedHeight(56)
+        header.setMinimumHeight(88)
         self.header_layout = top = QHBoxLayout(header)
-        top.setContentsMargins(20, 8, 16, 8)
+        top.setContentsMargins(24, 13, 20, 13)
         top.setSpacing(12)
         self.board_title = ElidedLabel()
         self.board_title.setText('Выберите доску')
         self.board_title.setTextFormat(Qt.PlainText)
         self.board_title.setObjectName('BoardName')
         self.board_title.setMinimumWidth(90)
-        self.board_title.setMaximumWidth(220)
+        self.board_title.setMinimumHeight(35)
         self.board_title.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-        top.addWidget(self.board_title, 1)
+        names = QVBoxLayout()
+        names.setSpacing(2)
+        self.board_breadcrumb = QLabel('Рабочее пространство')
+        self.board_breadcrumb.setObjectName('Breadcrumb')
+        self.board_breadcrumb.setTextFormat(Qt.PlainText)
+        self.board_breadcrumb.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        names.addWidget(self.board_breadcrumb)
+        names.addWidget(self.board_title)
+        top.addLayout(names, 2)
         self.view_switch = QComboBox()
         self.view_switch.setObjectName('ViewSwitch')
         self.view_switch.setAccessibleName('Вид рабочей области')
         self.search = QLineEdit()
-        self.search.setPlaceholderText('Поиск задач…')
+        self.search.setPlaceholderText('Номер или заголовок')
         self.search.setAccessibleName('Поиск задач')
-        self.search.setClearButtonEnabled(False)
+        self.search.addAction(symbol_icon('search', color='#718B96'), QLineEdit.LeadingPosition)
         self.search.setMaximumWidth(360)
         self._search_in_header = True
         top.addWidget(self.search, 2)
-        self.clear_search_button = button('Очистить поиск', self.search.clear, top)
-        self.view_switch.setFixedWidth(164)
+        self.clear_search_button = icon_button('clear', 'Очистить поиск', self.search.clear, top)
+        self.view_switch.setFixedWidth(150)
         top.addWidget(self.view_switch)
         self.new_task_button = button('Добавить задачу', self.new_task, top, 'primary')
-        self.new_task_button.setFixedWidth(176)
-        self.settings_button = settings_button = button('Настройки', self.workspace_menu, top)
-        settings_button.setMinimumWidth(112)
-        settings_button.setToolTip('Настройки доски и обслуживание')
-        settings_button.setAccessibleName('Настройки доски')
-        self.notification_button = button('', self.open_notifications, top)
+        self.new_task_button.setFixedWidth(153)
+        self.new_task_button.setIcon(symbol_icon('plus', color='#FFFFFF'))
+        self.settings_button = icon_button('settings', 'Настройки доски', self.workspace_menu, top)
+        self.notification_button = icon_button('bell', 'Уведомления', self.open_notifications, top)
         self.notification_button.setObjectName('NotificationLauncher')
         self.notification_button.setProperty('symbol', 'bell')
         self.notification_button.setIcon(symbol_icon('bell'))
         self.notification_button.setIconSize(QSize(22, 22))
-        self.notification_button.setFixedWidth(66)
+        self.notification_button.setFixedWidth(51)
         self.update_notification_button(0)
         self.retry_button = button('Повторить', self.retry_mutation, top)
         self.retry_button.hide()
@@ -1535,30 +1579,35 @@ class MainWindow(QMainWindow, Async):
         board_layout.addWidget(self.project_sections)
         current_work = QWidget()
         self.project_sections.addTab(current_work, 'Текущие работы')
-        self.identification_page = IdentificationPage(self.refresh_identification, self.refresh_identification_card)
+        self.identification_page = IdentificationPage(self.refresh_identification, self.refresh_identification_card,
+                                                      self.open_identification_card, self.open_identification_ti)
         self.project_sections.addTab(self.identification_page, 'ИД')
         self.bugzilla_page = BugzillaPage(lambda: self.export_bugzilla_bug(mode='bulk'), self.open_bugzilla_card,
                                          self.open_bugzilla_page, self.comment_bugzilla_bug, self.can_comment_bug)
         self.project_sections.addTab(self.bugzilla_page, 'Баги')
+        for index, name in enumerate(('board', 'doc', 'bug')):
+            self.project_sections.setTabIcon(index, symbol_icon(name, color='#718B96'))
         self.project_sections.currentChanged.connect(self.project_section_changed)
         content = QVBoxLayout(current_work)
-        content.setContentsMargins(20, 16, 20, 12)
-        content.setSpacing(14)
+        content.setContentsMargins(20, 11, 20, 12)
+        content.setSpacing(10)
         self.ti_actions = QWidget()
         ti_actions = QHBoxLayout(self.ti_actions)
         ti_actions.setContentsMargins(0, 0, 0, 0)
         ti_actions.setSpacing(8)
-        self.refresh_ti_button = button('', self.refresh_workspace, ti_actions)
-        self.refresh_ti_button.setProperty('symbol', 'refresh')
-        self.refresh_ti_button.setIcon(symbol_icon('refresh'))
+        self.refresh_ti_button = icon_button('refresh', 'Обновить добавленные ТИ по ID', self.refresh_workspace, ti_actions)
         self.refresh_ti_button.setToolTip('Обновить уже добавленные ТИ по их ID в Redmine')
         self.refresh_ti_button.setAccessibleName(self.refresh_ti_button.toolTip())
         self.import_sppi_button = button('Выгрузить', self.import_sppi_ti, ti_actions)
+        set_symbol(self.import_sppi_button, 'download')
         self.import_sppi_button.setToolTip('Проверить проект СППИ, добавить новые ТИ и обновить загруженные')
-        ti_actions.addStretch()
         self.ti_actions.hide()
-        content.addWidget(self.ti_actions)
-        filters = QHBoxLayout()
+        top.insertWidget(top.indexOf(self.settings_button), self.ti_actions)
+        toolbar = QWidget()
+        toolbar.setObjectName('WorkspaceToolbar')
+        toolbar.setAttribute(Qt.WA_StyledBackground, True)
+        filters = QHBoxLayout(toolbar)
+        filters.setContentsMargins(0, 2, 0, 2)
         filters.setSpacing(8)
         self.assignee_filter = QComboBox()
         self.assignee_filter.addItem('Все исполнители', '')
@@ -1569,9 +1618,14 @@ class MainWindow(QMainWindow, Async):
         filters.addWidget(self.assignee_filter)
         filters.addWidget(self.label_filter)
         self.filter_toggle = button('Фильтры', lambda: self.advanced_filters.setVisible(not self.advanced_filters.isVisible()), filters)
+        set_symbol(self.filter_toggle, 'filter')
         self.saved_filter_button = button('Наборы фильтров', self.saved_filter_menu, filters)
+        set_symbol(self.saved_filter_button, 'bookmark')
         filters.addStretch()
-        content.addLayout(filters)
+        self.archive_ti_button = icon_button('archive', 'Показать архив ТИ', lambda: self.archive_filter.toggle(), filters)
+        self.archive_ti_button.setCheckable(True)
+        self.board_chat_button = icon_button('chat', 'Чат доски', lambda: self.show_board_chat(self.board_id), filters)
+        content.addWidget(toolbar)
         self.filter_message = QLabel()
         self.filter_message.setWordWrap(True)
         self.filter_message.setTextFormat(Qt.PlainText)
@@ -1590,6 +1644,7 @@ class MainWindow(QMainWindow, Async):
         advanced.addWidget(self.priority_filter)
         self.archive_filter = QCheckBox('Архив')
         advanced.addWidget(self.archive_filter)
+        self.archive_filter.toggled.connect(self.archive_ti_button.setChecked)
         advanced.addStretch()
         advanced_layout.addLayout(advanced)
         deadlines = QHBoxLayout()
@@ -1603,7 +1658,11 @@ class MainWindow(QMainWindow, Async):
         content.addWidget(self.advanced_filters)
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
-        content.addWidget(self.scroll, 1)
+        self.ti_list_view = BoardView()
+        self.ti_list_view.opened.connect(self.open_task)
+        self.ti_listing_data = ([], [])
+        self.project_work_views = display_switch(filters, self.scroll, self.ti_list_view, content)
+        self.project_work_views.currentChanged.connect(self.render_ti_list)
         self.sppi_log_board = None
         self.sppi_log_lines = [ElidedLabel() for _ in range(4)]
         self.sppi_log = QWidget()
@@ -1611,6 +1670,13 @@ class MainWindow(QMainWindow, Async):
         log_layout = QVBoxLayout(self.sppi_log)
         log_layout.setContentsMargins(0, 0, 0, 0)
         log_layout.setSpacing(2)
+        log_header = QHBoxLayout()
+        heading = QLabel('Последние строки выгрузки')
+        heading.setObjectName('SectionTitle')
+        log_header.addWidget(heading, 1)
+        download = button('Скачать CSV', self.export_sppi_log, log_header)
+        set_symbol(download, 'download')
+        log_layout.addLayout(log_header)
         for line in self.sppi_log_lines:
             line.setObjectName('Muted')
             line.setTextFormat(Qt.PlainText)
@@ -1621,11 +1687,25 @@ class MainWindow(QMainWindow, Async):
         content.addWidget(self.sppi_log)
         self.sppi_progress.connect(self.show_sppi_progress, Qt.QueuedConnection)
         self.sppi_card_saved.connect(self.refresh_sppi_board, Qt.QueuedConnection)
-        self.status = QuietStatus('Подключение…')
-        self.status.setObjectName('Status')
+        statusbar = QWidget()
+        statusbar.setObjectName('WorkspaceFooter')
+        statusbar.setAttribute(Qt.WA_StyledBackground, True)
+        status_layout = QHBoxLayout(statusbar)
+        status_layout.setContentsMargins(24, 1, 16, 1)
+        status_layout.setSpacing(8)
+        self.workspace_status = QLabel('Подключение…')
+        self.workspace_status.setObjectName('WorkspaceContext')
+        status_layout.addWidget(self.workspace_status)
+        self.status = QuietStatus()
+        self.status.setObjectName('WorkspaceFooterStatus')
         self.status.setTextFormat(Qt.PlainText)
         self.status.setWordWrap(True)
-        workspace.addWidget(self.status)
+        status_layout.addWidget(self.status, 1)
+        self.workspace_status.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Preferred)
+        status_layout.addStretch()
+        self.theme_icon = icon_button('sun' if self.theme_button.isChecked() else 'moon',
+                                      'Переключить тему', self.theme_button.click, status_layout)
+        workspace.addWidget(statusbar)
         self.debounce = QTimer(self)
         self.debounce.setSingleShot(True)
         self.debounce.timeout.connect(self.refresh)
@@ -1665,23 +1745,32 @@ class MainWindow(QMainWindow, Async):
                 self.narrow_search_layout.addWidget(self.retry_button)
             self.search.setMaximumWidth(360 if wide else 16777215)
             self.header_layout.setSpacing(12 if wide else 8)
-            self.new_task_button.setFixedWidth(176 if wide else 156)
-            self.settings_button.setMinimumWidth(112 if wide else 90)
             self.label_filter.setMaximumWidth(16777215 if wide else 148)
-            self.narrow_search_row.setVisible(not wide)
+            self.narrow_search_row.setVisible(not wide and self.pages.currentWidget() is not self.my_tasks)
 
     def update_navigation(self, index=None):
         personal = self.pages.currentWidget() is self.my_tasks
+        self.search.setVisible(not personal)
+        self.clear_search_button.setVisible(not personal)
+        self.narrow_search_row.setVisible(not self._search_in_header and not personal)
         self.report_nav.setChecked(self.pages.currentWidget() is self.statistics)
         current = self.boards_list.currentItem()
         title = 'Мои задачи' if personal else current.text() if current else 'Выберите доску'
-        self.board_title.setText(title)
-        self.board_title.setToolTip(title)
         node = self.my_tasks_item if personal else self.board_items.get(self.board_id)
         if node is not None and self.board_tree.currentItem() is not node:
             self.board_tree.setCurrentItem(node)
         board_node = self.board_items.get(self.board_id)
         project_board = self.board_id if board_node is not None and board_node.parent().parent() is not None else None
+        if not personal and project_board:
+            self.board_breadcrumb.setText('Проекты  ›  ' + board_node.parent().text(0))
+            self.board_title.setText(board_node.text(0))
+        else:
+            self.board_breadcrumb.setText('Личное' if personal or
+                                          (board_node is not None and board_node.parent().indexOfChild(self.my_tasks_item) >= 0)
+                                          else 'Рабочие доски')
+            self.board_title.setText(title)
+        context = 'Redmine и Bugzilla' if project_board and not personal else 'Рабочее пространство'
+        self.workspace_status.setText(context if self.store else 'Подключение…')
         if project_board != self.project_sections_board:
             self.project_sections_board = project_board
             self.sppi_log.setVisible(project_board is not None and project_board == self.sppi_log_board)
@@ -1698,13 +1787,19 @@ class MainWindow(QMainWindow, Async):
 
     def update_board_controls(self):
         empty_section = self.pages.currentIndex() == 0 and self.project_sections.currentIndex() != 0
-        self.search.setEnabled(not empty_section)
-        self.clear_search_button.setEnabled(not empty_section)
+        self.view_switch.setVisible(not (self.pages.currentIndex() == 0 and
+                                         self.project_sections_board == self.board_id and self.board_id is not None))
         can_create = getattr(self, 'permissions', {}).get('create', False)
         project = self.project_sections_board == self.board_id and self.board_id is not None
         current_work = self.pages.currentIndex() == 0 and not empty_section
+        self.new_task_button.setVisible(not empty_section and self.pages.currentWidget() is not self.my_tasks)
         self.new_task_button.setEnabled(can_create and bool(self.board_id) and (current_work or not project))
         self.ti_actions.setVisible(project and current_work)
+        self.archive_ti_button.setVisible(project and current_work)
+        self.archive_ti_button.setChecked(self.archive_filter.isChecked())
+        self.board_chat_button.setEnabled(bool(self.board_id))
+        for control in self.project_work_views.view_controls:
+            control.setVisible(project and current_work)
         ready = not self.mutating and not self.pending_action
         self.refresh_ti_button.setEnabled(ready)
         self.import_sppi_button.setEnabled(ready and can_create)
@@ -1756,10 +1851,57 @@ class MainWindow(QMainWindow, Async):
         menu.addAction('Часовой пояс…', self.change_timezone)
         menu.addAction('Резервная копия', self.backup)
         self.apply_menu_permissions(menu)
+
+        dialog = QDialog(self)
+        dialog.setWindowTitle('Настройки')
+        dialog.resize(510, min(690, self.screen().availableGeometry().height() - 40))
+        layout = QVBoxLayout(dialog)
+        layout.setContentsMargins(20, 16, 20, 16)
+        context = QLabel('Рабочее пространство')
+        context.setObjectName('Muted')
+        layout.addWidget(context)
+        heading = QLabel('Настройки')
+        heading.setObjectName('Heading')
+        layout.addWidget(heading)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        content = QWidget()
+        content.setObjectName('scrollBody')
+        actions = QVBoxLayout(content)
+        actions.setContentsMargins(0, 5, 8, 5)
+        theme = QCheckBox('Тёмная тема')
+        theme.setChecked(self.theme_button.isChecked())
+        theme.toggled.connect(lambda dark: self.theme_button.click() if dark != self.theme_button.isChecked() else None)
+        actions.addWidget(theme)
+        selected = None
+
+        def choose(action):
+            nonlocal selected
+            selected = action
+            dialog.accept()
+
         for action in menu.actions():
-            if not action.isSeparator() and not action.isEnabled():
-                action.setVisible(False)
-        menu.exec_(self.mapToGlobal(self.rect().topRight()) - QPoint(240, -56))
+            if action.isSeparator() or not action.isEnabled():
+                continue
+            if action.isCheckable():
+                control = QCheckBox(action.text())
+                control.setChecked(action.isChecked())
+                control.toggled.connect(action.setChecked)
+                actions.addWidget(control)
+            else:
+                button(action.text(), lambda _=False, item=action: choose(item), actions, 'settings')
+        actions.addStretch()
+        scroll.setWidget(content)
+        layout.addWidget(scroll, 1)
+        close = QHBoxLayout()
+        close.addStretch()
+        button('Закрыть', dialog.reject, close)
+        layout.addLayout(close)
+        dialog.exec_()
+        dialog.deleteLater()
+        if selected is not None:
+            selected.trigger()
+        menu.deleteLater()
 
     def open_sticker_pack(self):
         if not self.store or self.access_restricted or not self.permissions.get('admin', False):
@@ -1867,15 +2009,21 @@ class MainWindow(QMainWindow, Async):
         dialog.deleteLater()
 
     def update_profile_button(self, name, image):
-        if (name, image) == self.profile_snapshot:
+        permissions = getattr(self, 'permissions', {})
+        role = ('Администратор' if permissions.get('admin') else
+                'Менеджер' if permissions.get('create_board') else 'Сотрудник')
+        if (name, image) == self.profile_snapshot and role == getattr(self, 'profile_role', None):
             return
         self.profile_snapshot = (name, image)
+        self.profile_role = role
         metrics = self.profile_button.fontMetrics()
         available_width = self.profile_button.width() - (51 if image else 18)
-        display = metrics.elidedText(name, Qt.ElideRight, max(0, available_width))
+        display = '' if self.sidebar.width() < 100 else (
+            metrics.elidedText(name, Qt.ElideRight, max(0, available_width)) + '\n' + role)
         self.profile_button.setText(display.replace('&', '&&'))
         self.profile_button.setToolTip(name + '\nОткрыть настройки профиля')
-        self.profile_button.setIcon(QIcon(QPixmap.fromImage(avatar_image(image))) if image else QIcon())
+        self.profile_button.setIcon(QIcon(QPixmap.fromImage(avatar_image(image))) if image
+                                    else symbol_icon('users', color=NAVIGATION['nav_text']))
         self.profile_button.setEnabled(True)
 
     def export_bugzilla_bug(self, *, mode='single'):
@@ -2024,6 +2172,31 @@ class MainWindow(QMainWindow, Async):
             elif isinstance(error, AccessRestricted):
                 self.set_access_restricted(True)
 
+        def read_comments(dialog):
+            if not same_session():
+                return
+            dialog.read_comments_button.setText('Загрузка комментариев…')
+            dialog.read_comments_button.setEnabled(False)
+
+            def fetch():
+                store.require_bugzilla_card(board_id, config, number)
+                return bugzilla.read_bug_comments(config['url'], number, login=login, password=password)
+
+            def done(comments, error):
+                if sip.isdeleted(dialog) or not same_session():
+                    return
+                if error:
+                    dialog.read_comments_button.setText('Повторить загрузку комментариев')
+                    dialog.read_comments_button.setToolTip(error_text(error))
+                    dialog.read_comments_button.setEnabled(True)
+                    if isinstance(error, AccessRestricted):
+                        self.set_access_restricted(True)
+                    return
+                dialog.read_comments_button.hide()
+                dialog.show_comment_history(comments)
+
+            self.work(fetch, done)
+
         def save(dialog):
             fields = dialog.changes()
             if not fields or dialog.pending or not same_session() or not self.can_edit_bug():
@@ -2120,6 +2293,7 @@ class MainWindow(QMainWindow, Async):
                         warning = self.remember_password('bugzilla', comment_epoch, *scope, password)
                 dialog.comment.clear()
                 dialog.comment_status.setText('Комментарий отправлен.' + warning)
+                dialog.show_comment_history([{'id': result, 'creator': 'Вы', 'text': comment}])
                 dialog.set_pending(False)
 
             self.work(submit, done)
@@ -2145,8 +2319,34 @@ class MainWindow(QMainWindow, Async):
                     dialog.status.setText((dialog.status.text() + '\n' + warning.strip()).strip())
             if focus_comment and dialog.can_comment:
                 dialog.comment.setFocus()
+            if dialog.isVisible():
+                read_comments(dialog)
 
-        dialog = BugEditDialog(number, lambda: self.open_bugzilla_page(number), save, send_comment, self)
+        def open_related_ti():
+            def done(tasks, error):
+                if sip.isdeleted(dialog) or not same_session():
+                    return
+                if error:
+                    dialog.status.setText(error_text(error))
+                    return
+                linked = [task for task in tasks if any(number in bugzilla.reference_ids(value)
+                          for value in task['issue_references'].get('bugs', ()))]
+                if not linked:
+                    dialog.status.setText('Баг отсутствует в списках багов ТИ этой доски.')
+                elif len(linked) == 1:
+                    self.show_redmine_task(dict(linked[0], redmine_id=linked[0]['issue_id']))
+                else:
+                    menu = QMenu(dialog)
+                    for task in linked:
+                        label = redmine.issue_label(task['tracker_name'], task['issue_id'], task['kris_progress'])
+                        menu.addAction(label, lambda _=False, item=task: self.show_redmine_task(
+                            dict(item, redmine_id=item['issue_id'])))
+                    menu.exec_(self.cursor().pos())
+
+            self.work(lambda: store.redmine_tasks(board_id, include_archived=True), done)
+
+        dialog = BugEditDialog(number, lambda: self.open_bugzilla_page(number), save, send_comment, self,
+                               read_comments, open_related_ti)
         self.work(load, loaded)
         dialog.exec_()
         dialog.deleteLater()
@@ -2218,7 +2418,9 @@ class MainWindow(QMainWindow, Async):
         board_id = self.project_sections_board
         cards = self.load_bugzilla_cards(board_id)
         login = self.bugzilla_login_for(self.bugzilla_config)
-        self.bugzilla_page.show_cards(cards.values(), self.bugzilla_links.get(board_id, ()), login)
+        self.bugzilla_page.show_cards(cards.values(), self.bugzilla_links.get(board_id, ()), login,
+                                      query=self.search.text() if self.project_sections.currentWidget() is self.bugzilla_page else '')
+        self.project_sections.setTabText(2, 'Баги · {}'.format(len(cards)) if cards else 'Баги')
 
     def bugzilla_cache_path(self, board_id):
         local = QStandardPaths.writableLocation(QStandardPaths.GenericDataLocation)
@@ -2572,18 +2774,50 @@ class MainWindow(QMainWindow, Async):
         collapsed = self.sidebar.width() > 100
         self.sidebar.setFixedWidth(64 if collapsed else 240)
         for widget in self.sidebar.findChildren(QWidget):
-            if widget is self.collapse_button:
+            if widget in (self.collapse_button, self.sidebar_footer, self.sidebar_rail, self.theme_button):
                 continue
             if widget.parentWidget() is self.sidebar:
                 widget.setVisible(not collapsed)
+        self.sidebar_rail.setVisible(collapsed)
+        self.brand_row.setDirection(QHBoxLayout.TopToBottom if collapsed else QHBoxLayout.LeftToRight)
+        self.sidebar_footer_layout.setDirection(QHBoxLayout.TopToBottom if collapsed else QHBoxLayout.LeftToRight)
+        self.sidebar_footer_layout.setAlignment(Qt.AlignHCenter if collapsed else Qt.Alignment())
+        if self.profile_snapshot:
+            name, image = self.profile_snapshot
+            self.profile_snapshot = None
+            self.update_profile_button(name, image)
         self.boards_list.hide()
         self.board_tabs.hide()
         self.collapse_button.setText('')
         self.collapse_button.setAccessibleName('Развернуть меню' if collapsed else 'Свернуть меню')
         self.collapse_button.setToolTip('Развернуть меню' if collapsed else 'Свернуть меню')
-        self.sidebar.layout().setAlignment(Qt.AlignTop if collapsed else Qt.Alignment(0))
         self.sidebar.layout().invalidate()
         self.sidebar.layout().activate()
+
+    def show_sidebar_boards(self):
+        menu = QMenu(self)
+
+        def populate(parent, items):
+            for item in items:
+                if item.childCount():
+                    child = parent.addMenu(item.icon(0), item.text(0))
+                    populate(child, (item.child(index) for index in range(item.childCount())))
+                else:
+                    entry = parent.addAction(item.icon(0), item.text(0),
+                                             lambda _=False, node=item: self.select_tree_board(node, 0))
+                    entry.setEnabled(not item.isDisabled())
+
+        populate(menu, (self.board_tree.topLevelItem(i) for i in range(self.board_tree.topLevelItemCount())))
+        menu.exec_(self.sidebar_rail.mapToGlobal(self.sidebar_rail.rect().topRight()))
+
+    def show_task_archive(self):
+        if self.board_id is None:
+            return
+        self.pages.setCurrentIndex(0)
+        self.project_sections.setCurrentIndex(0)
+        self.archive_filter.setChecked(True)
+        self.advanced_filters.show()
+        self.refresh()
 
     def select_tree_board(self, item, column):
         action = item.data(0, Qt.UserRole + 1)
@@ -2609,6 +2843,7 @@ class MainWindow(QMainWindow, Async):
         dark = self.theme_button.isChecked()
         theme_settings().setValue('dark', dark)
         apply_theme(QApplication.instance(), dark)
+        set_symbol(self.theme_icon, 'sun' if dark else 'moon')
         spell_engine().changed.emit()
         caption = 'Светлая тема' if dark else 'Тёмная тема'
         if self.sidebar.width() < 100:
@@ -2927,7 +3162,8 @@ class MainWindow(QMainWindow, Async):
             if error:
                 self.status.setText('Обновление не выполнено: ' + error_text(error) + '. Можно повторить. Открытые формы сохранены.')
                 return
-            snapshot = (view, result, dt.date.today().isoformat())
+            snapshot = (view, result, dt.date.today().isoformat(),
+                        f.get('query') if view in ('identification', 'bugs') else None)
             if snapshot == self.last_snapshot:
                 self.redmine_refresh_message = ''
                 return
@@ -3000,7 +3236,9 @@ class MainWindow(QMainWindow, Async):
             self.update_navigation()
             self.columns_data = columns
             if view == 'identification':
-                self.identification_page.show_cards(selected, catalogs.get('identification_project'), tasks)
+                self.identification_page.show_cards(selected, catalogs.get('identification_project'), tasks,
+                                                    query=f.get('query', ''))
+                self.project_sections.setTabText(1, 'ИД · {}'.format(len(tasks)) if tasks is not None else 'ИД')
             elif view == 'bugs' and selected is not None:
                 self.bugzilla_links[selected] = catalogs['linked_bug_ids']
                 if tasks is None:
@@ -3010,6 +3248,11 @@ class MainWindow(QMainWindow, Async):
                 self.render_bugzilla_cards()
             elif view == 'board':
                 self.render_board(selected, columns, tasks, totals)
+                if self.project_sections_board == selected:
+                    self.ti_listing_data = tasks, columns
+                    self.render_ti_list()
+                    count = sum(totals.values())
+                    self.project_sections.setTabText(0, 'Текущие работы · {}'.format(count))
             self.set_access_restricted(False)
             if self.mutating:
                 return
@@ -3029,10 +3272,12 @@ class MainWindow(QMainWindow, Async):
         private.setToolTip(0, 'Мои задачи и доски, видимые только вам')
         for folder in (work, projects, private):
             folder.setExpanded(True)
+            folder.setIcon(0, symbol_icon('folder', color=NAVIGATION['nav_text']))
 
         self.my_tasks_item = QTreeWidgetItem(private, ['Мои задачи'])
         self.my_tasks_item.setFirstColumnSpanned(True)
         self.my_tasks_item.setData(0, Qt.UserRole + 1, 'my_tasks')
+        self.my_tasks_item.setIcon(0, symbol_icon('task', color=NAVIGATION['nav_accent']))
         create = QTreeWidgetItem(private, ['＋ Создать доску'])
         create.setFirstColumnSpanned(True)
         create.setData(0, Qt.UserRole + 1, 'create_personal')
@@ -3047,12 +3292,14 @@ class MainWindow(QMainWindow, Async):
                 if project not in groups:
                     groups[project] = QTreeWidgetItem(projects, [project])
                     groups[project].setExpanded(True)
+                    groups[project].setIcon(0, symbol_icon('folder', color=NAVIGATION['nav_text']))
                 parent = groups[project]
             else:
                 parent, title = work, name
             item = QTreeWidgetItem(parent, [title])
             item.setData(0, Qt.UserRole, board_id)
             item.setData(0, Qt.UserRole + 2, name)
+            item.setIcon(0, symbol_icon('board', color=NAVIGATION['nav_text']))
             self.board_items[board_id] = item
 
         self.create_project_item = QTreeWidgetItem(projects, ['＋ Создать доску'])
@@ -3075,14 +3322,15 @@ class MainWindow(QMainWindow, Async):
             row = QHBoxLayout(board)
             row.setSizeConstraint(QHBoxLayout.SetMinimumSize)
             row.setContentsMargins(4, 6, 4, 6)
-            row.setSpacing(8)
+            row.setSpacing(12)
             self.card_lists = []
             for column_index, column in enumerate(columns):
                 panel = QWidget()
                 panel.setObjectName('ColumnPanel')
                 panel.setProperty('tone', column_index % 5)
                 panel.setAttribute(Qt.WA_StyledBackground, True)
-                panel.setFixedWidth(316)
+                panel.setMinimumWidth(210 if structure[2] else 236)
+                panel.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
                 layout = QVBoxLayout(panel)
                 layout.setContentsMargins(6, 4, 6, 6)
                 layout.setSpacing(10)
@@ -3090,25 +3338,41 @@ class MainWindow(QMainWindow, Async):
                 label.setTextFormat(Qt.PlainText)
                 label.setWordWrap(True)
                 label.setObjectName('ColumnTitle')
-                label.setProperty('tone', column_index % 5)
+                label.setFixedHeight(56)
                 header_row = QHBoxLayout()
+                dot = QLabel()
+                dot.setFixedSize(8, 8)
+                dot.setStyleSheet('background: {}; border-radius: 3px;'.format(STAGE_COLORS[column_index % 5]))
+                header_row.addWidget(dot)
                 label.setText(column['name'])
                 header_row.addWidget(label, 1)
                 counter = QLabel()
                 counter.setObjectName('CountBadge')
                 header_row.addWidget(counter)
+                options = None
+                if structure[2]:
+                    options = icon_button('more', 'Настройки колонки',
+                                          lambda _=False, cid=column['id']: self.ti_column_menu(cid), header_row)
                 layout.addLayout(header_row)
                 add_task = button('Добавить задачу', lambda checked=False, cid=column['id']: self.new_task_in_column(cid), layout)
                 add_task.setObjectName('AddColumnTask')
+                set_symbol(add_task, 'plus')
                 add_task.setVisible(board_id != self.project_sections_board)
                 add_task.setCursor(Qt.PointingHandCursor)
                 can_collapse_ti = structure[2] and redmine.status_key(column['name']) == 'ти открыто'
                 cards = Cards(column['id'], self.expanded_task_ids,
-                              compact_ti_ids=self.compact_ti_ids if can_collapse_ti else None)
+                              expanded_ti_ids=self.expanded_ti_ids if can_collapse_ti else None)
                 cards.counter = counter
+                cards.column_options = options
                 cards.add_task = add_task
+                cards.empty_hint = QLabel('Нет карточек')
+                cards.empty_hint.setObjectName('Muted')
+                cards.empty_hint.setAlignment(Qt.AlignCenter)
+                layout.removeWidget(add_task)
+                layout.addWidget(cards.empty_hint)
                 cards.details_requested.connect(self.load_card_details)
                 cards.redmine_refresh_requested.connect(self.refresh_ti_card)
+                cards.redmine_relation_requested.connect(self.follow_ti_relation)
                 cards.itemClicked.connect(lambda item: self.open_task(item.data(Qt.UserRole)))
                 cards.itemSelectionChanged.connect(lambda cards=cards: self.exclusive_selection(cards))
                 cards.moved.connect(self.move_task)
@@ -3116,7 +3380,9 @@ class MainWindow(QMainWindow, Async):
                 cards.setContextMenuPolicy(Qt.CustomContextMenu)
                 cards.customContextMenuRequested.connect(lambda point, cards=cards: self.card_menu(cards, point))
                 layout.addWidget(cards)
-                row.addWidget(panel, 0, Qt.AlignTop)
+                layout.addWidget(add_task)
+                layout.addStretch(1)
+                row.addWidget(panel, 1)
                 self.card_lists.append(cards)
             if not columns:
                 row.addWidget(QLabel('Создайте доску, чтобы добавить задачи.'))
@@ -3130,10 +3396,18 @@ class MainWindow(QMainWindow, Async):
             cards.counter.setText(str(count) + (' / ' + str(limit) if limit else '') + (' Лимит превышен' if warning else ''))
             cards.counter.setToolTip('Лимит превышен' if warning else 'Количество задач')
             cards.add_task.setEnabled(self.permissions.get('create', False))
+            if cards.column_options is not None:
+                cards.column_options.setVisible(self.permissions.get('manage', False))
         update_cards({cards.column_id: cards for cards in self.card_lists}, tasks_by_column,
                      self.task_notice_counts, self.expanded_task_ids)
+        for cards in self.card_lists:
+            cards.empty_hint.setVisible(not cards.count())
         if board is not None:
             self.scroll.setWidget(board)
+
+    def render_ti_list(self, _=None):
+        if self.project_work_views.currentWidget() is self.ti_list_view:
+            self.ti_list_view.update_data(*self.ti_listing_data)
 
     def load_card_details(self, item):
         task = item.data(Qt.UserRole)
@@ -3163,10 +3437,13 @@ class MainWindow(QMainWindow, Async):
         self.work(lambda: self.store.card_details(task['id']), done)
 
     def update_catalog_filters(self, catalogs):
-        for combo, options, placeholder in [
-            (self.assignee_filter, [(u['login'], u['display_name']) for u in sorted(catalogs['users'], key=lambda u: u['display_name'].casefold())], 'Все исполнители'),
-            (self.label_filter, [(l['name'], l['name']) for l in sorted(catalogs['labels'], key=lambda l: l['name'].casefold())], 'Все метки')
-        ]:
+        assignees = [(u['login'], u['display_name']) for u in sorted(catalogs['users'], key=lambda u: u['display_name'].casefold())]
+        labels = [(l['name'], l['name']) for l in sorted(catalogs['labels'], key=lambda l: l['name'].casefold())]
+        people, departments = catalogs.get('ti_filters', ((), ()))
+        assignees += [('redmine:' + person, person + ' · ТИ') for person in people]
+        labels += [('redmine:' + department, department + ' · Отдел') for department in departments]
+        for combo, options, placeholder in ((self.assignee_filter, assignees, 'Все исполнители'),
+                                             (self.label_filter, labels, 'Все метки')):
             selected = combo.currentData()
             if [(combo.itemData(i), combo.itemText(i)) for i in range(combo.count())] == [('', placeholder)] + options:
                 continue
@@ -3228,6 +3505,86 @@ class MainWindow(QMainWindow, Async):
         d.destroyed.connect(lambda: self.dialogs.discard(d))
         d.show()
 
+    def open_identification_card(self, card):
+        if self.access_restricted:
+            return
+        dialog = QDialog(self)
+        dialog.setWindowTitle(card['number'] + ' · ИД')
+        dialog.setMinimumWidth(440)
+        layout = QVBoxLayout(dialog)
+        heading = QLabel(card.get('subject') or card['number'])
+        heading.setTextFormat(Qt.PlainText)
+        heading.setWordWrap(True)
+        heading.setObjectName('Heading')
+        layout.addWidget(heading)
+        form = QFormLayout()
+        for label, value in (('Номер', card['number']), ('Статус', card['status']), ('Согласовано', card['approval'])):
+            field = QLabel(value or '—')
+            field.setTextFormat(Qt.PlainText)
+            field.setWordWrap(True)
+            form.addRow(label, field)
+        style_form(form)
+        layout.addLayout(form)
+        layout.addWidget(QLabel('Связанные ТИ'))
+        for target in card.get('link_targets', ()):
+            def follow(_=False, data=target):
+                dialog.accept()
+                self.open_identification_ti(data)
+            link = button(target['label'], follow, layout, 'chip')
+            set_symbol(link, 'doc')
+        if not card.get('link_targets'):
+            layout.addWidget(QLabel('Не привязано'))
+        button('Закрыть', dialog.accept, layout)
+        dialog.exec_()
+        dialog.deleteLater()
+
+    def open_identification_ti(self, target):
+        if self.access_restricted:
+            return
+        node = self.board_items.get(target['board_id'])
+        if node is None:
+            self.status.setText('Связанная доска недоступна.')
+            return
+        self.select_tree_board(node, 0)
+        self.update_navigation()
+        self.project_sections.setCurrentIndex(0)
+        self.search.clear()
+        self.show_redmine_task({'board_id': target['board_id'], 'redmine_id': target['issue_id']})
+
+    def related_identification(self, number, board_id):
+        store = self.store
+
+        def done(snapshot, error):
+            if self.store is not store or self.access_restricted or self.board_id != board_id:
+                return
+            if error or snapshot[1] != board_id:
+                self.status.setText(error_text(error) if error else 'Проектная доска недоступна.')
+                return
+            card = next((entry for entry in snapshot[3] or () if entry['number'] == number), None)
+            if card is None:
+                self.status.setText('Основание не найдено в загруженных ИД этой доски.')
+                return
+            self.pages.setCurrentIndex(0)
+            self.project_sections.setCurrentWidget(self.identification_page)
+            self.search.clear()
+            self.open_identification_card(card)
+
+        self.work(lambda: store.board_snapshot(board_id, {}, 'identification'), done)
+
+    def follow_ti_relation(self, kind, value, task):
+        if self.access_restricted or self.board_id != task['board_id']:
+            return
+        if kind == 'basis':
+            self.related_identification(value, task['board_id'])
+            return
+        self.pages.setCurrentIndex(0)
+        self.project_sections.setCurrentWidget(self.bugzilla_page)
+        self.search.clear()
+        if value in self.load_bugzilla_cards(task['board_id']):
+            self.open_bugzilla_card(value)
+        else:
+            self.open_bugzilla_page(value)
+
     def show_redmine_task(self, task):
         if self.access_restricted:
             return
@@ -3258,19 +3615,19 @@ class MainWindow(QMainWindow, Async):
             heading.setObjectName('Heading')
             heading.setTextFormat(Qt.PlainText)
             heading.setWordWrap(True)
+            reference = QLabel('{}  /  Redmine #{}'.format(label, current['issue_id']))
+            reference.setTextFormat(Qt.PlainText)
+            reference.setObjectName('Muted')
+            details.addWidget(reference)
             details.addWidget(heading)
             form = QFormLayout()
             references = current['issue_references']
             fields = [('Статус задачи', current['status']),
-                      ('Основание', ', '.join(references.get('basis', [])) or '—'),
-                      ('Баги', ', '.join(references.get('bugs', [])) or '—'),
+                      ('Лист проверки оформлен?', references.get('check_sheet') or '—'),
                       ('КРИС ТИ', '\n'.join([redmine.kris_progress_text(progress), *redmine.kris_coding_lines(progress)]))]
             if references.get('ti_responsible'):
                 fields.insert(1, ('Ответственный за выпуск ТИ', ', '.join(
                     person['name'] for person in references['ti_responsible'])))
-            if current['approvals']:
-                fields.append(('Согласование отделов', '\n'.join(
-                    '{}: {}'.format(entry['department'], entry['status']) for entry in current['approvals'])))
             for label, value in fields:
                 field = QLabel(value)
                 field.setTextFormat(Qt.PlainText)
@@ -3278,6 +3635,48 @@ class MainWindow(QMainWindow, Async):
                 form.addRow(label, field)
                 if label == 'КРИС ТИ':
                     kris_summary = field
+            relations = QWidget()
+            relations_layout = QVBoxLayout(relations)
+            relations_layout.setContentsMargins(0, 0, 0, 0)
+            for value in references.get('basis', ()):
+                number = redmine.basis_number(value)
+                if number:
+                    status = references.get('basis_statuses', {}).get(value)
+                    caption = '{} · {}'.format(number, status or 'Задача не найдена')
+                    def basis(_=False, entry=number):
+                        dialog.accept()
+                        self.follow_ti_relation('basis', entry, current)
+                    chip = button(caption, basis, relations_layout, 'chip')
+                else:
+                    chip = QLabel(value)
+                    chip.setTextFormat(Qt.PlainText)
+                    chip.setObjectName('FactChip')
+                    relations_layout.addWidget(chip)
+                relations_layout.setAlignment(chip, Qt.AlignLeft)
+            if relations_layout.count():
+                form.addRow('Основание', relations)
+            bugs = QHBoxLayout()
+            numbers = dict.fromkeys(number for raw in references.get('bugs', ()) for number in bugzilla.reference_ids(raw))
+            for number in numbers:
+                def open_bug(_=False, entry=number):
+                    dialog.accept()
+                    self.follow_ti_relation('bug', entry, current)
+                chip = button('#' + number, open_bug, bugs, 'chip')
+                chip.setToolTip('Баг #{} · Bugzilla'.format(number))
+            if numbers:
+                bugs.addStretch()
+                form.addRow('Баги', bugs)
+            if current['approvals']:
+                departments = QHBoxLayout()
+                for approval in current['approvals']:
+                    name, status = approval['department'], approval['status']
+                    chip = QLabel('{} · {}'.format(name, status))
+                    chip.setTextFormat(Qt.PlainText)
+                    chip.setObjectName('FactChip')
+                    chip.setProperty('tone', redmine.APPROVAL_COLORS.get(redmine.status_key(status)))
+                    departments.addWidget(chip)
+                departments.addStretch()
+                form.addRow(departments)
             dialog_open = True
             parent_id = (progress or {}).get('parent_id')
             subtasks = (progress or {}).get('subtasks') or []
@@ -3732,6 +4131,30 @@ class MainWindow(QMainWindow, Async):
             line.setVisible(index < len(lines))
         self.sppi_log.setVisible(bool(lines))
 
+    def export_sppi_log(self):
+        if self.access_restricted or self.sppi_log_board != self.board_id:
+            return
+        rows = [line.full_text for line in self.sppi_log_lines if getattr(line, 'full_text', '')]
+        if not rows:
+            return
+        path, _ = QFileDialog.getSaveFileName(self, 'Скачать данные выгрузки', 'TeamSync-ТИ.csv', 'CSV (*.csv)')
+        if not path:
+            return
+        output = StringIO(newline='')
+        writer = csv.writer(output, delimiter=';')
+        writer.writerow(('Номер ТИ', 'Ответственный', 'Версия'))
+        for row in rows:
+            issue, _, details = row.partition(' · Ответственный: ')
+            person, _, version = details.partition(' · Версия: ')
+            writer.writerow(["'" + value if value.startswith(('=', '+', '-', '@', '\t', '\r')) else value
+                             for value in (issue, person, version)])
+        payload = output.getvalue().encode('utf-8-sig')
+        file = QSaveFile(path)
+        if not file.open(QIODevice.WriteOnly) or file.write(payload) != len(payload) or not file.commit():
+            self.status.setText('Не удалось сохранить CSV.')
+        else:
+            self.status.setText('CSV сохранён.')
+
     def refresh_workspace(self):
         if self.pages.currentIndex() == 0 and self.project_sections.currentWidget() is self.bugzilla_page:
             self.refresh()
@@ -4094,6 +4517,26 @@ class MainWindow(QMainWindow, Async):
                 return
             bid = self.board_id
             self.mutate(lambda rid: self.store.save_columns(bid, values, rid, removed=d.removed))
+
+    def ti_column_menu(self, column_id):
+        if not self.permissions.get('manage') or self.board_id != self.project_sections_board:
+            return
+        columns = self.columns_data
+        column = next((column for column in columns if column['id'] == column_id), None)
+        if column is None:
+            return
+        bid = self.board_id
+        menu = QMenu(self)
+        details = menu.addAction('Отображать подробную информацию')
+        details.setCheckable(True)
+        details.setChecked(column.get('show_ti_details', True))
+
+        def change(checked):
+            self.mutate(lambda rid: self.store.set_ti_column_details(bid, column_id, checked, rid))
+
+        details.triggered.connect(change)
+        menu.addAction('Настроить колонки…', self.edit_columns)
+        menu.exec_(self.cursor().pos())
 
     def move_task(self, task_id, column_id, before_id=None):
         task = next((cards.item(i).data(Qt.UserRole) for cards in self.card_lists for i in range(cards.count()) if cards.item(i).data(Qt.UserRole)['id'] == task_id), None)

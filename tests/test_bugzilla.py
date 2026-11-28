@@ -33,6 +33,14 @@ class BugzillaTest(unittest.TestCase):
         with self.assertRaisesRegex(bugzilla.BugzillaError, 'вернула другой срок'):
             bugzilla.require_deadline_confirmation(date, response, {'deadline': ''})
 
+    @patch('kanban.bugzilla.xml_request')
+    def test_read_comments_targets_requested_bug(self, request):
+        url = 'https://bugs.test'
+        entries = [{'id': 12, 'count': 0, 'text': 'Описание'}, {'id': 13, 'count': 1, 'text': 'Обсуждение'}]
+        request.return_value = {'bugs': {'42': {'comments': entries}}}
+        self.assertEqual(bugzilla.read_bug_comments(url, '0042', login='user', password='sample'), entries)
+        request.assert_called_once_with(bugzilla.parse_url(url), 'Bug.comments', {'ids': [42]}, 'user', 'sample', '42')
+
     @patch('kanban.bugzilla.request')
     def test_update_code_115_explains_combined_field_permissions(self, request):
         request.return_value = client.dumps(client.Fault(115, 'private detail')).encode()

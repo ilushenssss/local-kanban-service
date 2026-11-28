@@ -265,6 +265,16 @@ def read_bug_details(url, bug_id, *, login, password):
     raise BugzillaError(f'Bugzilla не вернула данные бага #{number}.')
 
 
+def read_bug_comments(url, bug_id, *, login, password):
+    number = bug_number(bug_id)
+    result = xml_request(parse_url(url), 'Bug.comments', {'ids': [int(number)]}, login, password, number)
+    bugs = result.get('bugs')
+    bug = bugs.get(number) if isinstance(bugs, dict) else None
+    if not isinstance(bug, dict):
+        raise BugzillaError('Bugzilla не вернула комментарии к этому багу.')
+    return response_list(bug, 'comments')
+
+
 def bug_edit_choices(url, bug, employees, *, login, password):
     parts = parse_url(url)
     warnings, actions, assignees = [], None, None

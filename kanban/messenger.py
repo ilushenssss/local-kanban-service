@@ -3,7 +3,7 @@ import uuid
 from PyQt5.QtCore import Qt, QTimer, QSize, QUrl, QByteArray, QBuffer, QIODevice, pyqtSignal
 from PyQt5.QtGui import QPainter, QColor, QFont, QImage, QPixmap, QTextDocument
 from PyQt5.QtWidgets import QApplication, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QTextEdit, QTextBrowser, QDialog, QDialogButtonBox
-from .theme import TOKENS, symbol_icon
+from .theme import TOKENS, set_symbol
 from .widgets import MessageEdit
 from .presentation import comments_html
 from .stickers import prepare_sticker
@@ -42,8 +42,7 @@ class ChatBubble(QPushButton):
         self._unread = 0
         self.setObjectName('ChatLauncher')
         self.setFixedSize(56, 56)
-        self.setProperty('symbol', 'chat')
-        self.setIcon(symbol_icon('chat'))
+        set_symbol(self, 'chat', '#FFFFFF')
         self.setIconSize(QSize(24, 24))
         self.setCursor(Qt.PointingHandCursor)
         self.unread = 0
@@ -66,7 +65,7 @@ class ChatBubble(QPushButton):
             painter = QPainter(self)
             painter.setRenderHint(QPainter.Antialiasing)
             painter.setPen(Qt.NoPen)
-            painter.setBrush(QColor('#9B1C1C'))
+            painter.setBrush(QColor('#206046'))
             painter.drawEllipse(35, 0, 21, 21)
             font = QFont(self.font())
             font.setPixelSize(9)
@@ -116,6 +115,7 @@ class Messenger(QWidget):
         self.timeline.setOpenExternalLinks(False)
         self.timeline.anchorClicked.connect(self.view_sticker)
         self.timeline.anchorClicked.connect(self.view_profile)
+        self.timeline.anchorClicked.connect(self.view_task)
         self.timeline.setReadOnly(True)
         layout.addWidget(self.timeline, 1)
         self.input = StickerInput()
@@ -194,7 +194,7 @@ class Messenger(QWidget):
     def reposition(self):
         w = self.window
         self.setGeometry(max(0, w.width()-392), 60, 376, max(260, w.height()-84))
-        self.bubble.move(max(0, w.width()-80), w.height()-68)
+        self.bubble.move(max(0, w.width()-80), w.height()-100)
         self.bubble.raise_()
         self.raise_()
 
@@ -272,7 +272,7 @@ class Messenger(QWidget):
             return '<a href="sticker:{0}"><img src="sticker:{0}" width="{1}" height="{2}" alt="Фотостикер — открыть" /></a>'.format(mid, size.width(), size.height())
         sources = avatar_resources(self.timeline.document(), self.avatars)
         markup = comments_html(self.messages, self.window.store.login, sticker_html, getattr(self.window, 'timezone', 'UTC'),
-                               avatar_sources=sources)
+                               avatar_sources=sources, link_tasks=True)
         if markup == self.markup:
             return
         bar = self.timeline.verticalScrollBar()
@@ -283,6 +283,21 @@ class Messenger(QWidget):
         bar.setValue(bar.maximum() if bottom else position)
         if bottom:
             QTimer.singleShot(0, self.end)
+
+    def view_task(self, url):
+        if url.scheme() != 'board-task' or not self.active or not self.window.store:
+            return
+        window, store, board_id = self.window, self.window.store, self.board_id
+
+        def done(task_id, error):
+            if window.store is not store or not self.active or window.access_restricted:
+                return
+            if error:
+                self.status.setText(str(error))
+            else:
+                window.open_personal_task({'id': task_id})
+
+        window.work(lambda: store.board_task_id(board_id, int(url.path())), done)
 
     def mark_read(self):
         if not self.isVisible() or self.window.isMinimized() or not self.window.isActiveWindow() or not self.messages or self.reading:

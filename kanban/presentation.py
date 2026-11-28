@@ -2,6 +2,7 @@
 import datetime as dt
 import html
 import json
+import re
 from PyQt5.QtCore import QDateTime, QTimeZone, Qt
 from .store import mention_logins
 from .theme import TOKENS
@@ -83,7 +84,7 @@ def history_html(entries, columns=(), users=(), timezone='UTC'):
     return ''.join(result)
 
 
-def comments_html(entries, login, sticker_html=None, timezone='UTC', *, avatar_sources=None):
+def comments_html(entries, login, sticker_html=None, timezone='UTC', *, avatar_sources=None, link_tasks=False):
     if not entries:
         return '<p style="color:{}">Пока нет комментариев.</p>'.format(TOKENS['muted'])
     result = []
@@ -99,6 +100,9 @@ def comments_html(entries, login, sticker_html=None, timezone='UTC', *, avatar_s
         if avatar:
             author = '<img src="{}" width="22" height="22" />&nbsp;{}'.format(html.escape(avatar), author)
         body = html.escape(entry['body']).replace('\n', '<br>')
+        if link_tasks:
+            body = re.sub(r'(?<![\w&])#([0-9]{1,12})(?![\w])',
+                          r'<a href="board-task:\1">#\1</a>', body)
         if entry.get('kind') == 'sticker' and sticker_html:
             body = sticker_html(entry)
         background = '' if entry.get('kind') == 'sticker' else ' bgcolor="{}"'.format(TOKENS['selection'] if own else TOKENS['hover'])

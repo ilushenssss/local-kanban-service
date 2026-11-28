@@ -1,9 +1,10 @@
 """Personal tasks across all accessible active boards."""
 from PyQt5.QtCore import Qt, pyqtSignal
-from PyQt5.QtWidgets import QWidget, QVBoxLayout, QLineEdit, QLabel, QTableWidget, QTableWidgetItem, QHeaderView, QHBoxLayout, QComboBox, QPushButton, QScrollArea, QStackedWidget
+from PyQt5.QtWidgets import QWidget, QVBoxLayout, QLineEdit, QLabel, QTableWidget, QTableWidgetItem, QHeaderView, QHBoxLayout, QComboBox, QPushButton, QScrollArea
 from PyQt5.QtGui import QFont
 from .presentation import date_text
 from .cards import Cards, set_card_notice, update_cards
+from .board_views import display_switch
 
 
 class MyTasksPage(QWidget):
@@ -38,10 +39,7 @@ class MyTasksPage(QWidget):
         for combo in (self.board_filter, self.state_filter, self.priority_filter):
             filters.addWidget(combo)
             combo.currentIndexChanged.connect(self.render)
-        self.view_mode = QComboBox()
-        self.view_mode.addItems(['Список', 'Доска'])
-        self.view_mode.setAccessibleName('Вид моих задач')
-        filters.addWidget(self.view_mode)
+        filters.addStretch()
         layout.addLayout(filters)
         self.count = QLabel('Нет назначенных задач')
         layout.addWidget(self.count)
@@ -55,15 +53,11 @@ class MyTasksPage(QWidget):
         self.table.setSelectionMode(QTableWidget.SingleSelection)
         self.table.verticalHeader().hide()
         self.table.setWordWrap(False)
-        self.table.cellDoubleClicked.connect(lambda row, col: self.opened.emit(self.table.item(row, 0).data(Qt.UserRole)))
+        self.table.cellActivated.connect(lambda row, col: self.opened.emit(self.table.item(row, 0).data(Qt.UserRole)))
         self.board = QScrollArea()
         self.board.setWidgetResizable(True)
-        self.views = QStackedWidget()
-        self.views.addWidget(self.table)
-        self.views.addWidget(self.board)
-        layout.addWidget(self.views)
-        self.view_mode.currentIndexChanged.connect(self.views.setCurrentIndex)
-        self.view_mode.currentIndexChanged.connect(self.render)
+        self.views = display_switch(filters, self.board, self.table, layout, initial=1)
+        self.views.currentChanged.connect(self.render)
 
     def update_notices(self, counts):
         self.notices = counts
@@ -134,7 +128,7 @@ class MyTasksPage(QWidget):
         if self.priority_filter.currentIndex():
             tasks = [t for t in tasks if t['priority'] == self.priority_filter.currentText()]
         self.count.setText('Мои задачи: {}'.format(len(tasks)) if tasks else 'Нет подходящих назначенных задач')
-        if self.view_mode.currentIndex():
+        if self.views.currentWidget() is self.board:
             self.render_board(tasks)
             return
         scroll = self.table.verticalScrollBar().value()

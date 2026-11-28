@@ -4,9 +4,10 @@ from PyQt5.QtCore import Qt, QRect, QRectF, QSize, QPointF, pyqtSignal
 from PyQt5.QtGui import QColor, QFont, QFontMetrics, QPainterPath, QPen, QTextDocument, QDrag
 from PyQt5.QtWidgets import QStyledItemDelegate, QStyle, QApplication, QListWidget, QListWidgetItem
 from .avatars import avatar_image
-from .redmine import (APPROVAL_COLORS, CHECK_SHEET_FIELD, issue_label, kris_coding_count, kris_coding_deadline,
+from .redmine import (APPROVAL_COLORS, CHECK_SHEET_FIELD, basis_number, issue_label, kris_coding_count, kris_coding_deadline,
                       kris_coding_lines, kris_progress_text, status_key)
-from .theme import TOKENS, STICKERS, avatar_color, card_refresh_rect, paint_card_refresh
+from .theme import TOKENS, STICKERS, avatar_color, card_refresh_rect, paint_card_refresh, symbol_icon
+from .bugzilla import reference_ids
 
 EXPANDED_ROLE = Qt.UserRole + 1
 TASK_NOTICE_ROLE = Qt.UserRole + 2
@@ -14,7 +15,7 @@ DETAILS_ROLE = Qt.UserRole + 3
 
 
 DEPARTMENT_CHIPS_PER_ROW = 4
-DEPARTMENT_PALETTE = {'red': STICKERS[0], 'yellow': STICKERS[3], 'green': STICKERS[2]}
+DEPARTMENT_PALETTE = {'red': 0, 'yellow': 3, 'green': 2}
 BUG_CHIPS_PER_ROW = 4
 CHIP_HEIGHT = 19
 CHIP_GAP = 4
@@ -96,6 +97,29 @@ class CardDelegate(QStyledItemDelegate):
         values = task['issue_references'].get('basis', [])
         return basis_chip_layout(values, max(2 * CHIP_TEXT_INSET + 1, width), chip_font(option.font))
 
+    def linked_fact(self, task, option, point):
+        card = option.rect.adjusted(2, 2, -2, -5)
+        x, width = card.left()+12, card.width()-24
+        title_height = 2*QFontMetrics(redmine_title_font(option.font)).lineSpacing()+2
+        y = card.top()+9+23+title_height-1+6
+        basis, height = self.basis_layout(task, option)
+        if basis:
+            y += REFERENCE_LABEL_HEIGHT
+            for value, rect, _ in basis:
+                if basis_number(value) and rect.translated(x, y).contains(point):
+                    return 'basis', basis_number(value)
+        values = task['issue_references'].get('bugs', []) + task.get('unlinked_bugs', [])
+        if task.get('show_ti_details', True) and values:
+            y += height + REFERENCE_LABEL_HEIGHT
+            span = (width - CHIP_GAP*(BUG_CHIPS_PER_ROW-1))//BUG_CHIPS_PER_ROW
+            for index, value in enumerate(values):
+                row, column = divmod(index, BUG_CHIPS_PER_ROW)
+                rect = QRect(x+column*(span+CHIP_GAP), y+row*CHIP_PITCH, span, CHIP_HEIGHT)
+                numbers = reference_ids(value)
+                if len(numbers) == 1 and rect.contains(point):
+                    return 'bug', next(iter(numbers))
+        return None
+
     def sizeHint(self, option, index):
         task = index.data(Qt.UserRole) or {}
         if task.get('redmine_id'):
@@ -105,13 +129,14 @@ class CardDelegate(QStyledItemDelegate):
             rows = chip_rows(task['approvals'], DEPARTMENT_CHIPS_PER_ROW) if detailed else 0
             approval_height = rows * CHIP_PITCH
             _, basis_height = self.basis_layout(task, option)
-            reference_height = REFERENCE_LABEL_HEIGHT + basis_height
+            reference_height = REFERENCE_LABEL_HEIGHT + basis_height if basis_height else 0
             if detailed:
                 bugs = task['issue_references'].get('bugs', []) + task.get('unlinked_bugs', [])
-                reference_height += REFERENCE_LABEL_HEIGHT + chip_rows(bugs, BUG_CHIPS_PER_ROW) * CHIP_PITCH
+                if bugs:
+                    reference_height += REFERENCE_LABEL_HEIGHT + chip_rows(bugs, BUG_CHIPS_PER_ROW) * CHIP_PITCH
             title_height = 2 * QFontMetrics(redmine_title_font(option.font)).lineSpacing()
             coding_height = len(kris_coding_lines(task.get('kris_progress'))) * CHIP_PITCH
-            return QSize(292, 94 + title_height + reference_height + approval_height + coding_height)
+            return QSize(222, 76 + title_height + reference_height + approval_height + coding_height)
         height = card_height(task, QFontMetrics(title_font(option.font)))
         if index.data(EXPANDED_ROLE):
             width = max(220, self.parent().viewport().width() - 32)
@@ -141,7 +166,7 @@ class CardDelegate(QStyledItemDelegate):
         p.setBrush(QColor(20, 25, 40, 16))
         p.drawRoundedRect(box.translated(0, 1), 8, 8)
         notices = index.data(TASK_NOTICE_ROLE) or 0
-        border = 'accent' if selected or option.state & QStyle.State_HasFocus else 'danger' if notices else 'border'
+        border = 'accent' if selected or option.state & QStyle.State_HasFocus else 'border'
         p.setPen(QPen(QColor(TOKENS[border]), 2 if notices else 1))
         p.setBrush(QColor(TOKENS['background']))
         p.drawRoundedRect(box, 8, 8)
@@ -181,9 +206,9 @@ class CardDelegate(QStyledItemDelegate):
         if notices:
             badge_rect = QRect(x+w-30, y, 30, 18)
             p.setPen(Qt.NoPen)
-            p.setBrush(QColor(TOKENS['danger']))
+            p.setBrush(QColor(TOKENS['accent']))
             p.drawRoundedRect(badge_rect, 9, 9)
-            p.setPen(QColor(TOKENS['background']))
+            p.setPen(QColor(TOKENS['on_accent']))
             font(10, True)
             p.drawText(badge_rect, Qt.AlignCenter, '99+' if notices > 99 else str(notices))
         y += title_extra_height(metrics)
@@ -226,6 +251,8 @@ class CardDelegate(QStyledItemDelegate):
         else:
             badge('Без срока', TOKENS['secondary'], TOKENS['hover'], kind='date')
         badge(priority, fg, bg, 'priority')
+        p.setPen(QColor(TOKENS['muted']))
+        p.drawText(QRect(x+20, y+18, w-20, 18), Qt.AlignVCenter, '#{}'.format(t.get('number', '')))
         avatars = t.get('avatars', {})
         logins = t.get('assignees', [])
         for i,name in enumerate(names[:2]):
@@ -266,20 +293,21 @@ class CardDelegate(QStyledItemDelegate):
         footer=option.rect.y()+height-25
         total, checked = t.get('check_total', 0), t.get('check_done', 0)
         unread = t.get('unread_count', 0)
-        status = '{}/{}'.format(checked,total) if total else ''
-        if unread:
-            status += (' · ' if status else '') + '{} новых'.format(unread)
-        status_width = 100 if unread else 50
-        track=QRectF(x,footer+8,max(0,w-status_width-36),4)
-        if total:
-            p.setPen(Qt.NoPen)
-            p.setBrush(QColor(TOKENS['border']))
-            p.drawRoundedRect(track, 2, 2)
-            if checked:
-                p.setBrush(QColor(TOKENS['accent']))
-                p.drawRoundedRect(QRectF(track.x(), track.y(), track.width()*checked/total, 4), 2, 2)
-        p.setPen(QColor(TOKENS['muted']));font(10)
-        p.drawText(QRect(x+w-status_width-30,footer,status_width,20),Qt.AlignCenter,status)
+        p.setPen(QColor(TOKENS['border']))
+        p.drawLine(x, footer-2, x+w, footer-2)
+        font(10)
+        p.setPen(QColor(TOKENS['muted']))
+        cursor = x
+        for name, value in (('chat', t.get('comment_count', 0)), ('clip', t.get('attachment_count', 0)),
+                            ('task', '{}/{}'.format(checked, total))):
+            symbol_icon(name).paint(p, QRect(cursor, footer+4, 13, 13))
+            value = str(value)
+            span = p.fontMetrics().horizontalAdvance(value) + 2
+            p.drawText(QRect(cursor+15, footer, span, 20), Qt.AlignVCenter, value)
+            cursor += span+22
+        if unread and x+w-cursor >= 76:
+            p.setPen(QColor(TOKENS['selected_text']))
+            p.drawText(QRect(cursor, footer, 52, 20), Qt.AlignVCenter, 'Новые')
         arrow=self.disclosure_rect(option.rect,height);expanded=bool(index.data(EXPANDED_ROLE))
         p.setPen(QPen(QColor(TOKENS['muted']),1.5));p.setBrush(Qt.NoBrush)
         cx,cy=arrow.center().x(),arrow.center().y()
@@ -309,7 +337,7 @@ class CardDelegate(QStyledItemDelegate):
 
         def text(caption, left, top, span, height=19, bold=False, color='muted', align=Qt.AlignLeft):
             font = QFont(option.font)
-            font.setPixelSize(12 if not bold else 15)
+            font.setPixelSize(12 if not bold else 13)
             font.setBold(bold)
             painter.setFont(font)
             painter.setPen(QColor(TOKENS[color]))
@@ -376,10 +404,11 @@ class CardDelegate(QStyledItemDelegate):
         if compact:
             deadline = kris_coding_deadline(progress)
             deadline_width = coding_width(deadline, max(0, width-control_width)//2) if deadline else 0
-            heading(y-2, width-control_width-deadline_width-(4 if deadline_width else 0))
+            text(task['title'], x, y-2, width-control_width-deadline_width-(4 if deadline_width else 0),
+                 bold=True, color='text')
             if deadline:
                 chip(deadline, QRect(x+width-control_width-deadline_width, y-2, deadline_width, CHIP_HEIGHT),
-                     palette=DEPARTMENT_PALETTE['yellow'])
+                     palette=STICKERS[DEPARTMENT_PALETTE['yellow']])
             painter.restore()
             return
         responsible = task['issue_references'].get('ti_responsible', [])
@@ -388,62 +417,62 @@ class CardDelegate(QStyledItemDelegate):
         heading(y, width-badge_width-8-control_width)
         chip(initials, QRect(x+width-badge_width-control_width, y, badge_width, CHIP_HEIGHT))
         painter.setFont(redmine_title_font(option.font))
-        painter.setPen(QColor(TOKENS['secondary']))
+        painter.setPen(QColor(TOKENS['text']))
         title_rect = QRect(x, y+23, width, 2*painter.fontMetrics().lineSpacing()+2)
         painter.drawText(title_rect, Qt.AlignTop | Qt.TextWordWrap, ' '.join(task['title'].split()))
         y = title_rect.bottom()+6
         basis_chips, basis_height = self.basis_layout(task, option)
         statuses = task['issue_references'].get('basis_statuses', {})
-        text('Основание' if basis_chips else 'Основание —', x, y, width)
-        y += REFERENCE_LABEL_HEIGHT
+        if basis_chips:
+            text('Основание', x, y, width)
+            y += REFERENCE_LABEL_HEIGHT
         for value, rect, text_width in basis_chips:
             status = statuses.get(value)
-            palette = DEPARTMENT_PALETTE['green' if status_key(status) == 'ти утверждено' else 'red'] if status else None
+            palette = STICKERS[DEPARTMENT_PALETTE['green' if status_key(status) == 'ти утверждено' else 'red']] if status else None
             chip(value, rect.translated(x, y), palette=palette, text_width=text_width)
         y += basis_height
         if task.get('show_ti_details', True):
             unlinked_bugs = task.get('unlinked_bugs', [])
             bugs = task['issue_references'].get('bugs', []) + unlinked_bugs
-            text('Баги' if bugs else 'Баги —', x, y, width)
-            y += REFERENCE_LABEL_HEIGHT
+            if bugs:
+                text('Баги', x, y, width)
+                y += REFERENCE_LABEL_HEIGHT
             span = (width - CHIP_GAP * (BUG_CHIPS_PER_ROW - 1)) // BUG_CHIPS_PER_ROW
-            palettes = dict.fromkeys(task.get('linked_bugs', ()), DEPARTMENT_PALETTE['green'])
-            palettes.update(dict.fromkeys(unlinked_bugs, DEPARTMENT_PALETTE['red']))
+            palettes = dict.fromkeys(task.get('linked_bugs', ()), STICKERS[2])
+            palettes.update(dict.fromkeys(unlinked_bugs, STICKERS[0]))
             for index, value in enumerate(bugs):
                 row, column = divmod(index, BUG_CHIPS_PER_ROW)
                 chip(value, QRect(x+column*(span+CHIP_GAP), y+row*CHIP_PITCH, span, CHIP_HEIGHT),
                      palette=palettes.get(value))
             y += chip_rows(bugs, BUG_CHIPS_PER_ROW) * CHIP_PITCH
+            if task['approvals']:
+                span = (width - 4*(DEPARTMENT_CHIPS_PER_ROW-1)) // DEPARTMENT_CHIPS_PER_ROW
+                for index, approval in enumerate(task['approvals']):
+                    row, column = divmod(index, DEPARTMENT_CHIPS_PER_ROW)
+                    palette = STICKERS[DEPARTMENT_PALETTE[APPROVAL_COLORS[status_key(approval['status'])]]]
+                    chip(approval['department'], QRect(x+column*(span+4), y+row*CHIP_PITCH, span, CHIP_HEIGHT),
+                         palette=palette)
+                y += chip_rows(task['approvals'], DEPARTMENT_CHIPS_PER_ROW)*CHIP_PITCH
         text('КРИС ТИ', x, y, width-106)
         text(kris_progress_text(progress), x+width-100, y, 100, align=Qt.AlignRight)
         track = QRectF(x, y+19, width, 5)
         outline = QPainterPath()
         outline.addRoundedRect(track, 2.5, 2.5)
-        painter.fillPath(outline, QColor(TOKENS['hover']))
+        painter.fillPath(outline, QColor(TOKENS['column']))
         if progress and progress['total']:
             unit = width / progress['total']
             completed = unit * progress['done']
             coding = unit * kris_coding_count(progress)
             painter.save()
             painter.setClipPath(outline, Qt.IntersectClip)
-            painter.fillRect(QRectF(x, track.y(), completed, track.height()), QColor(TOKENS['accent']))
-            painter.fillRect(QRectF(x+completed, track.y(), coding, track.height()), QColor(TOKENS['warning']))
+            painter.fillRect(QRectF(x, track.y(), completed, track.height()), QColor(TOKENS['progress_done']))
+            painter.fillRect(QRectF(x+completed, track.y(), coding, track.height()), QColor(TOKENS['progress_coding']))
             painter.restore()
         footer = y+28
         for line in kris_coding_lines(progress):
             chip(line, QRect(x, footer, coding_width(line, width), CHIP_HEIGHT),
-                 palette=DEPARTMENT_PALETTE['yellow'], elide=Qt.ElideMiddle)
+                 palette=STICKERS[3], elide=Qt.ElideMiddle)
             footer += CHIP_PITCH
-        if task.get('show_ti_details', True) and task['approvals']:
-            span = (width - 4*(DEPARTMENT_CHIPS_PER_ROW-1)) // DEPARTMENT_CHIPS_PER_ROW
-            for index, approval in enumerate(task['approvals']):
-                row, column = divmod(index, DEPARTMENT_CHIPS_PER_ROW)
-                palette = DEPARTMENT_PALETTE[APPROVAL_COLORS[status_key(approval['status'])]]
-                chip(approval['department'], QRect(x+column*(span+4), footer+row*CHIP_PITCH, span, CHIP_HEIGHT),
-                     palette=palette)
-            footer += chip_rows(task['approvals'], DEPARTMENT_CHIPS_PER_ROW)*CHIP_PITCH
-        text('Прил. —', x, footer, width-20)
-        text('—', x+width-16, footer, 16)
         painter.restore()
 
 
@@ -452,14 +481,16 @@ class Cards(QListWidget):
     dragging = pyqtSignal(bool)
     details_requested = pyqtSignal(object)
     redmine_refresh_requested = pyqtSignal(object)
-    def __init__(self, column_id, expanded_ids=None, *, compact_ti_ids=None):
+    redmine_relation_requested = pyqtSignal(str, str, object)
+    def __init__(self, column_id, expanded_ids=None, *, expanded_ti_ids=None):
         super().__init__()
         self.column_id = column_id
         self.expanded_ids = expanded_ids if expanded_ids is not None else set()
-        self.compact_ti_ids = compact_ti_ids
+        self.expanded_ti_ids = expanded_ti_ids
         self.setObjectName('Cards')
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.setItemDelegate(CardDelegate(self))
+        self.setResizeMode(QListWidget.Adjust)
         self.setMouseTracking(True)
         self.setDragDropMode(QListWidget.DragDrop)
         self.setDefaultDropAction(Qt.MoveAction)
@@ -482,10 +513,10 @@ class Cards(QListWidget):
             self.update_card_height()
 
     def redmine_can_collapse(self, task):
-        return self.compact_ti_ids is not None and bool(task.get('redmine_id'))
+        return self.expanded_ti_ids is not None and bool(task.get('redmine_id'))
 
     def redmine_is_compact(self, task):
-        return self.redmine_can_collapse(task) and (task['board_id'], task['redmine_id']) in self.compact_ti_ids
+        return self.redmine_can_collapse(task) and (task['board_id'], task['redmine_id']) not in self.expanded_ti_ids
 
     def toggle_details(self, item):
         task = item.data(Qt.UserRole)
@@ -494,10 +525,10 @@ class Cards(QListWidget):
                 self.itemClicked.emit(item)
                 return
             key = task['board_id'], task['redmine_id']
-            if key in self.compact_ti_ids:
-                self.compact_ti_ids.remove(key)
+            if key in self.expanded_ti_ids:
+                self.expanded_ti_ids.remove(key)
             else:
-                self.compact_ti_ids.add(key)
+                self.expanded_ti_ids.add(key)
             set_card_notice(item, item.data(TASK_NOTICE_ROLE) or 0)
             self.doItemsLayout()
             self.update_card_height()
@@ -535,6 +566,14 @@ class Cards(QListWidget):
                 self.toggle_details(item)
                 event.accept()
                 return
+            if task.get('redmine_id') and not self.redmine_is_compact(task):
+                option = self.viewOptions()
+                option.rect = self.visualItemRect(item)
+                relation = self.itemDelegate().linked_fact(task, option, event.pos())
+                if relation:
+                    self.redmine_relation_requested.emit(*relation, task)
+                    event.accept()
+                    return
             metrics = QFontMetrics(title_font(self.viewOptions().font))
             if not task.get('redmine_id') and CardDelegate.disclosure_rect(self.visualItemRect(item), card_height(task, metrics)).contains(event.pos()):
                 self.toggle_details(item)
@@ -597,7 +636,7 @@ def set_card_notice(item, count):
         if cards.redmine_is_compact(task):
             progress = task.get('kris_progress')
             label = issue_label(task['tracker_name'], task['redmine_id'], progress)
-            summary = '\n'.join([label, *kris_coding_lines(progress)])
+            summary = '\n'.join([label, task['title'], *kris_coding_lines(progress)])
             hint = 'Пробел — развернуть карточку, Enter — открыть задачу'
         elif cards.redmine_can_collapse(task):
             hint = 'Пробел — свернуть карточку, Enter — открыть задачу'

@@ -1,10 +1,81 @@
 """Shared board list and read-only date chart; all values come from Store."""
 import datetime as dt
-from PyQt5.QtCore import Qt, pyqtSignal, QRectF
+from PyQt5.QtCore import Qt, pyqtSignal, QRectF, QSignalBlocker
 from PyQt5.QtGui import QPainter, QColor, QPen
-from PyQt5.QtWidgets import QWidget, QVBoxLayout, QLabel, QTableWidget, QTableWidgetItem, QHeaderView, QStyledItemDelegate
+from PyQt5.QtWidgets import (QWidget, QVBoxLayout, QLabel, QTableWidget, QTableWidgetItem, QHeaderView,
+                             QStyledItemDelegate, QStackedWidget, QPushButton, QButtonGroup)
 from .theme import TOKENS
 from .presentation import date_text
+from .redmine import issue_label
+
+
+def display_switch(layout, board, listing, parent_layout, *, initial=0):
+    pages = QStackedWidget()
+    pages.addWidget(board)
+    pages.addWidget(listing)
+    group = QButtonGroup(pages)
+    for index, label in enumerate(('Доска', 'Список')):
+        control = QPushButton(label)
+        control.setCheckable(True)
+        control.setProperty('variant', 'segment')
+        control.setAutoDefault(False)
+        control.setChecked(index == initial)
+        group.addButton(control, index)
+        layout.addWidget(control)
+    group.idClicked.connect(pages.setCurrentIndex)
+    pages.view_controls = group.buttons()
+    pages.setCurrentIndex(initial)
+    parent_layout.addWidget(pages, 1)
+    return pages
+
+
+def update_filter_choices(combo, placeholder, choices):
+    current = combo.currentData()
+    options = [(placeholder, '')] + sorted(set(choices), key=lambda option: option[0].casefold())
+    if options == [(combo.itemText(i), combo.itemData(i)) for i in range(combo.count())]:
+        return
+    with QSignalBlocker(combo):
+        combo.clear()
+        for label, value in options:
+            combo.addItem(label, value)
+        combo.setCurrentIndex(max(0, combo.findData(current)))
+
+
+class ProjectList(QTableWidget):
+    opened = pyqtSignal(object)
+
+    def __init__(self, headings, main_column=1):
+        super().__init__(0, len(headings))
+        self.setHorizontalHeaderLabels(headings)
+        header = self.horizontalHeader()
+        header.setSectionResizeMode(QHeaderView.ResizeToContents)
+        header.setSectionResizeMode(main_column, QHeaderView.Stretch)
+        self.verticalHeader().hide()
+        self.verticalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
+        self.setAlternatingRowColors(True)
+        self.entries = ()
+        self.setEditTriggers(QTableWidget.NoEditTriggers)
+        self.setSelectionBehavior(QTableWidget.SelectRows)
+        self.cellActivated.connect(lambda row, _: self.opened.emit(self.item(row, 0).data(Qt.UserRole)))
+
+    def set_entries(self, entries):
+        self.entries = tuple(entries)
+        if self.isVisible():
+            self.render_rows()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.render_rows()
+
+    def render_rows(self):
+        self.setRowCount(len(self.entries))
+        for row, (key, values) in enumerate(self.entries):
+            for column, text in enumerate(values):
+                item = QTableWidgetItem(text)
+                item.setToolTip(text)
+                if column == 0:
+                    item.setData(Qt.UserRole, key)
+                self.setItem(row, column, item)
 
 
 class Timeline(QStyledItemDelegate):
@@ -44,7 +115,7 @@ class BoardView(QWidget):
         self.table.verticalHeader().hide()
         if timeline:
             self.table.setItemDelegateForColumn(4, Timeline(self.table))
-        self.table.cellDoubleClicked.connect(lambda row, col: self.opened.emit(self.table.item(row, 0).data(Qt.UserRole)))
+        self.table.cellActivated.connect(lambda row, col: self.opened.emit(self.table.item(row, 0).data(Qt.UserRole)))
         layout.addWidget(self.table)
 
     def update_data(self, tasks, columns):
@@ -61,7 +132,10 @@ class BoardView(QWidget):
         self.hint.setText('Период: {} — {}. Между созданием и сроком; без срока — без полосы. Зависимости не заданы.'.format(date_text(first.isoformat()), date_text(last.isoformat())) if self.timeline else 'Задач: {}'.format(len(tasks)))
         self.table.setRowCount(len(tasks))
         for row, task in enumerate(tasks):
-            values = [task['title'], names.get(task['column_id'], ''), ', '.join(task['assignee_names']), date_text(task['due_date']), '' if self.timeline else ', '.join(task['labels'])]
+            title = task['title']
+            if task.get('redmine_id'):
+                title = '{} · {}'.format(issue_label(task['tracker_name'], task['redmine_id'], task['kris_progress']), title)
+            values = [title, names.get(task['column_id'], ''), ', '.join(task['assignee_names']), date_text(task['due_date']), '' if self.timeline else ', '.join(task['labels'])]
             for col, value in enumerate(values):
                 item = QTableWidgetItem(value)
                 item.setToolTip(value)

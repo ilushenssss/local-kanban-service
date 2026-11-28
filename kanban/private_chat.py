@@ -13,7 +13,7 @@ from PyQt5.QtWidgets import (QDialog, QFrame, QHBoxLayout, QLabel, QListWidget, 
                              QPushButton, QScrollArea, QStackedWidget, QTextEdit, QVBoxLayout, QWidget)
 
 from .widgets import MessageEdit
-from .theme import STICKERS, symbol_icon
+from .theme import symbol_icon
 
 
 MAX_TEXT = 8192
@@ -352,7 +352,7 @@ class PrivateChatLauncher(QPushButton):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
         painter.setPen(Qt.NoPen)
-        painter.setBrush(QColor(STICKERS[0][0]))
+        painter.setBrush(QColor('#56D4B6'))
         text = str(self.unread) if self.unread <= 99 else '99+'
         width = 24 if len(text) > 2 else 19
         badge = QRect(self.width() - width - 1, 1, width, 16)
@@ -361,7 +361,7 @@ class PrivateChatLauncher(QPushButton):
         font.setPixelSize(9)
         font.setBold(True)
         painter.setFont(font)
-        painter.setPen(Qt.white)
+        painter.setPen(QColor('#123931'))
         painter.drawText(badge, Qt.AlignCenter, text)
 
 

@@ -611,7 +611,7 @@ class Store:
         return self.write('redmine_identification', [board_id, project, cards], apply, request_id)
 
     def update_identification_card(self, board_id, project, previous, card, request_id=None):
-        previous = {key: value for key, value in previous.items() if key != 'links'}
+        previous = {key: value for key, value in previous.items() if key not in ('links', 'link_targets')}
         key = f'redmine_identification:{board_id}'
 
         def apply(c, uid):
@@ -642,7 +642,8 @@ class Store:
         if not cards:
             return cards
         links = {card['number']: {} for card in cards}
-        for entry in c.execute('''SELECT issue_id, tracker_name, kris_progress, issue_references FROM redmine_links
+        targets = {number: {} for number in links}
+        for entry in c.execute('''SELECT issue_id, board_id, tracker_name, kris_progress, issue_references FROM redmine_links
                                   JOIN boards b ON b.id=board_id
                                   WHERE b.archived=0 AND b.personal=0 AND instr(b.name,' / ')>0 AND ('''
                                + self.board_visibility() + ') ORDER BY issue_id, board_id=:board_id, board_id',
@@ -660,11 +661,14 @@ class Store:
                     and not kris_number[2] and tracker_number[2]):
                 ti = tracker_number
             for number in matching_bases:
+                targets[number][issue_id] = entry['board_id']
                 if ti:
                     links[number][issue_id] = ti.group()
                 else:
                     links[number].setdefault(issue_id, f'ТИ-{issue_id}')
-        return [dict(card, links=list(links[card['number']].values())) for card in cards]
+        return [dict(card, links=list(links[card['number']].values()), link_targets=[
+            {'label': label, 'issue_id': issue_id, 'board_id': targets[card['number']][issue_id]}
+            for issue_id, label in links[card['number']].items()]) for card in cards]
 
     def timezone(self):
         with self.connection() as c:
@@ -1290,7 +1294,7 @@ class Store:
         if actor is not None:
             fields += ',t.description,b.name AS board_name,col.name AS column_name,col.position AS column_position'
         tasks = {r['id']: dict(r, assignees=[], assignee_names=[], labels=[],
-                              check_total=0, check_done=0, unread_count=0)
+                              check_total=0, check_done=0, unread_count=0, comment_count=0, attachment_count=0)
                  for r in rows('SELECT ' + fields + ''' FROM chosen x JOIN tasks t ON t.id=x.id
                     JOIN boards b ON b.id=t.board_id JOIN columns col ON col.id=t.column_id
                     ORDER BY t.position,t.id''')}
@@ -1311,17 +1315,43 @@ class Store:
         for r in rows('''SELECT k.task_id,COUNT(*) AS total,SUM(k.done<>0) AS done
                 FROM chosen x JOIN checklist_items k ON k.task_id=x.id GROUP BY k.task_id'''):
             tasks[r['task_id']].update(check_total=r['total'], check_done=r['done'])
-        for r in rows('''SELECT m.task_id,COUNT(*) AS total FROM chosen x
+        for r in rows('''SELECT m.task_id, COUNT(*) AS total,
+                SUM(m.id>COALESCE(CAST(s.value AS INTEGER),0) AND u.login<>?) AS unread
+                FROM chosen x
                 JOIN comments m ON m.task_id=x.id JOIN users u ON u.id=m.user_id
                 LEFT JOIN settings s ON s.key=comment_read_key(x.id)
-                WHERE m.id>COALESCE(CAST(s.value AS INTEGER),0) AND u.login<>? GROUP BY m.task_id''', (self.login,)):
-            tasks[r['task_id']]['unread_count'] = r['total']
+                GROUP BY m.task_id UNION ALL
+                SELECT a.task_id, COUNT(*), NULL FROM chosen x JOIN attachments a ON a.task_id=x.id GROUP BY a.task_id''',
+                      (self.login,)):
+            task = tasks[r['task_id']]
+            if r['unread'] is None:
+                task['attachment_count'] = r['total']
+            else:
+                task.update(comment_count=r['total'], unread_count=r['unread'])
         return list(tasks.values())
 
     @staticmethod
     def archived_ti_in(c, board_id):
         row = c.execute('SELECT value FROM settings WHERE key=?', (f'ti_archive:{board_id}',)).fetchone()
         return set(json.loads(row[0])) if row else set()
+
+    def set_ti_column_details(self, board_id, column_id, show, request_id=None):
+        def apply(c, uid):
+            self.active_board(c, board_id)
+            board = c.execute('SELECT name,personal,archived FROM boards WHERE id=?', (board_id,)).fetchone()
+            columns = self.columns_in(c, board_id)
+            if not self.project_board(board) or column_id not in {column['id'] for column in columns}:
+                raise ValueError('Проектная колонка больше недоступна.')
+            hidden = {column['id'] for column in columns if not column.get('show_ti_details', True)}
+            if show:
+                hidden.discard(column_id)
+            else:
+                hidden.add(column_id)
+            c.execute('INSERT OR REPLACE INTO settings VALUES(?,?)',
+                      (f'ti_hidden_details:{board_id}', json.dumps(sorted(hidden))))
+            return bool(show)
+
+        return self.write('columns', [board_id, column_id, bool(show)], apply, request_id)
 
     def set_ti_archived(self, board_id, issue_id, revision, archived, request_id=None):
         def apply(c, uid):
@@ -1374,6 +1404,15 @@ class Store:
             if not belongs_to_ti:
                 raise ValueError('Связь с КРИС_ТИ изменилась. Откройте карточку ТИ заново.')
             return actor['role'], row['revision']
+
+    def board_task_id(self, board_id, number):
+        with self.connection() as c:
+            self.require(c, 'read', board_id)
+            self.active_board(c, board_id)
+            row = c.execute('SELECT id FROM tasks WHERE board_id=? AND number=?', (board_id, number)).fetchone()
+            if row is None:
+                raise ValueError('На этой доске нет задачи с таким номером.')
+            return row['id']
 
     def save_kris_progress(self, board_id, ti_id, revision, progress, request_id=None):
         def apply(c, uid):
@@ -1539,16 +1578,23 @@ class Store:
                                 unlinked_by_ti.setdefault(key, set()).add(number)
                     opened = {column['id'] for column in columns if status_key(column['name']) == 'ти открыто'}
                     redmine_cards = []
+                    ti_people, ti_departments = set(), set()
                     for entry in entries:
                         if (entry['issue_id'] in archived_ti) != archive_view:
                             continue
                         col = entry['column_id']
                         totals[col] = totals.get(col, 0) + 1
-                        if (filters.get('assignee') or filters.get('label')
-                                or filters.get('priority') or filters.get('overdue') or filters.get('due_from')
-                                or filters.get('due_to')):
-                            continue
                         card = self.redmine_entry(entry, basis_project)
+                        people = {person['name'] for person in card['issue_references'].get('ti_responsible', [])}
+                        departments = {approval['department'] for approval in card['approvals']}
+                        ti_people.update(people)
+                        ti_departments.update(departments)
+                        assignee, label = filters.get('assignee'), filters.get('label')
+                        if (assignee and assignee not in {'redmine:' + person for person in people}
+                                or label and label not in {'redmine:' + department for department in departments}
+                                or filters.get('priority') or filters.get('overdue') or filters.get('due_from')
+                                or filters.get('due_to') or filters.get('unassigned') and people):
+                            continue
                         if query:
                             tracker = issue_label(entry['tracker_name'], entry['issue_id'])
                             label = issue_label(entry['tracker_name'], entry['issue_id'], card['kris_progress'])
@@ -1566,9 +1612,10 @@ class Store:
                         redmine_cards.append(dict(card, id=-entry['issue_id'], redmine_id=entry['issue_id'],
                                                   number=entry['issue_id'], version=entry['revision'], archived=archive_view,
                                                   show_ti_details=col not in hidden_details,
-                                                  assignees=[], assignee_names=[], labels=[], due_date=None,
+                                                  assignees=[], assignee_names=sorted(people), labels=sorted(departments), due_date=None,
                                                   completed_at=None, priority='Обычный', unread_count=0))
                     tasks.extend(sorted(redmine_cards, key=ti_sort_key))
+                    catalogs['ti_filters'] = sorted(ti_people, key=str.casefold), sorted(ti_departments, key=str.casefold)
             return boards, selected, columns, tasks, totals, catalogs, personal
 
     def card_details(self, task_id):

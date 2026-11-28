@@ -164,7 +164,7 @@ class UITest(unittest.TestCase):
         self.assertEqual(profiles, [observer.messenger, dialog])
 
         settings('Удалить аватар')
-        self.assertTrue(owner.profile_button.icon().isNull())
+        self.assertFalse(owner.profile_button.icon().isNull())
         observer.refresh()
         observer.messenger.poll()
         dialog.refresh_extras()
@@ -489,6 +489,12 @@ class UITest(unittest.TestCase):
         a = w.messenger
         a.open_chat()
         wait_for(lambda: not w.jobs)
+        from PyQt5.QtCore import QUrl
+        task_number = self.store.detail(self.result['id'])['number']
+        with patch.object(w, 'open_personal_task') as opened:
+            a.timeline.anchorClicked.emit(QUrl(f'board-task:{task_number}'))
+            wait_for(lambda: opened.called)
+            opened.assert_called_once_with({'id': self.result['id']})
         a.input.setPlainText('Черновик A')
         self.store.team_send('Запоздалое A', board_id=self.bid)
         pending = []
@@ -802,7 +808,9 @@ class UITest(unittest.TestCase):
         self.assertEqual(w.pages.currentIndex(), 0)
         w.collapse_sidebar()
         visible = [b for b in w.sidebar.findChildren(QPushButton) if b.isVisible()]
-        self.assertEqual(visible, [w.collapse_button])
+        self.assertIn(w.collapse_button, visible)
+        self.assertIn(w.private_chat_button, visible)
+        self.assertTrue(any(button.accessibleName() == 'Доски и проекты' for button in visible))
         self.assertEqual(w.collapse_button.text(), '')
         self.assertFalse(w.collapse_button.icon().isNull())
         APP.processEvents()
@@ -933,7 +941,7 @@ class UITest(unittest.TestCase):
         self.assertEqual([column['name'] for column in w.columns_data], expected_columns)
         self.assertTrue(tabs.tabBar().isVisible())
         self.assertEqual([tabs.tabText(i) for i in range(tabs.count())],
-                         ['Текущие работы', 'ИД', 'Баги'])
+                         ['Текущие работы · 0', 'ИД', 'Баги'])
         self.assertEqual(tabs.currentIndex(), 0)
         canvas = w.scroll.widget()
         for index in (1, 2):
@@ -1150,7 +1158,8 @@ class UITest(unittest.TestCase):
         window.project_sections.setCurrentWidget(window.bugzilla_page)
         self.assertEqual(window.bugzilla_page.snapshot, ())
         self.assertTrue(window.bugzilla_page.refresh_button.isEnabled())
-        self.assertEqual(window.bugzilla_page.findChildren(QPushButton), [window.bugzilla_page.refresh_button])
+        self.assertEqual(set(window.bugzilla_page.findChildren(QPushButton)),
+                         {window.bugzilla_page.refresh_button, *window.bugzilla_page.views.view_controls})
         self.assertFalse(window.bugzilla_cache_path(board).exists())
         window.close()
 
@@ -1189,6 +1198,12 @@ class UITest(unittest.TestCase):
             self.assertFalse(dialog.save_button.isEnabled())
             self.assertFalse(dialog.comment_section.isHidden())
             self.assertFalse(dialog.send_button.isEnabled())
+            dialog.read_comments_button.click()
+            wait_for(lambda: dialog.read_comments_button.isHidden())
+            self.assertIn('Описание из Bugzilla', dialog.description.text())
+            self.assertNotIn('Первая запись', dialog.comment_history.toPlainText())
+            dialog.older_comments.click()
+            self.assertIn('Первая запись', dialog.comment_history.toPlainText())
             dialog.action.setCurrentIndex(dialog.action.findData('Выпуск ТИ'))
             dialog.deadline.set_value('2026-12-31')
             dialog.ti.setText('ТИ-123')
@@ -1223,6 +1238,12 @@ class UITest(unittest.TestCase):
                  bug, dict(bug, deadline=''), dict(bug, deadline=''),
                  dict(bug, **without_deadline, deadline='', assigned_to_detail={'real_name': 'Борис Петров'})]), \
              patch('kanban.bugzilla.bug_edit_choices', return_value=choices), \
+             patch('kanban.bugzilla.read_bug_comments', return_value=[
+                 {'id': 2, 'count': 0, 'text': 'Описание из Bugzilla'},
+                 {'id': 3, 'count': 1, 'text': 'Первая запись'},
+                 {'id': 4, 'count': 2, 'text': 'Повторное испытание'},
+                 {'id': 5, 'count': 3, 'text': 'Исправление'},
+                 {'id': 6, 'count': 4, 'text': 'Проверка'}]), \
              patch('kanban.bugzilla.add_bug_comment', side_effect=[OSError('Таймаут'), 7]) as send, \
              patch('kanban.bugzilla.update_bug_fields', side_effect=[BugzillaFieldPermissionError('Код Bugzilla 115.'), {}]) as save:
             card_list.itemClicked.emit(card_list.item(0))
@@ -1541,6 +1562,8 @@ class UITest(unittest.TestCase):
         wait_for(lambda: not member.loading and member.card_lists[1].count() == 1)
         self.assertEqual(member.card_lists[0].count(), 0)
         item = member.card_lists[1].item(0)
+        self.assertTrue(member.card_lists[1].redmine_is_compact(item.data(Qt.UserRole)))
+        member.card_lists[1].toggle_details(item)
         self.assertIn('Открытая ТИ', item.text())
         self.assertIn('Основание —', item.text())
         self.assertIn('Баги: 61428', item.toolTip())
@@ -1725,6 +1748,10 @@ class UITest(unittest.TestCase):
                 self.assertTrue(window.sppi_log.isVisible())
                 self.assertEqual([line.full_text for line in window.sppi_log_lines], scan_lines[-4:])
                 self.assertIn('Ответственный', window.sppi_log_lines[-1].text())
+                target = Path(self.tmp.name) / 'log.csv'
+                with patch.object(QFileDialog, 'getSaveFileName', return_value=(str(target), 'CSV')):
+                    window.export_sppi_log()
+                self.assertEqual(len(target.read_text(encoding='utf-8-sig').splitlines()), 5)
             finally:
                 release_scan.set()
             wait_for(lambda: not window.mutating and not window.loading and window.card_lists[0].count() == 3)
@@ -1866,12 +1893,22 @@ class UITest(unittest.TestCase):
         self.assertIn(number + '\nСогласовать спецификацию', items[3].toolTip())
         self.assertIn('Не привязано', items[0].toolTip())
         self.assertFalse(page.grab().isNull())
+        next(control for control in page.views.view_controls if control.text() == 'Список').click()
+        self.assertIs(page.views.currentWidget(), page.listing)
+        window.search.setText('Согласовать спецификацию')
+        wait_for(lambda: page.listing.rowCount() == 1)
+        self.assertEqual(page.listing.item(0, 0).text(), number)
+        window.search.clear()
+        wait_for(lambda: page.listing.rowCount() == 4)
+        next(control for control in page.views.view_controls if control.text() == 'Доска').click()
+        items = [column.item(0) for column in page.columns]
         target_column = page.columns[3]
         page.scroll.ensureWidgetVisible(target_column)
         APP.processEvents()
         previous = items[3].data(Qt.UserRole)
         updated = dict(previous, subject='Проверить спецификацию')
         updated.pop('links')
+        updated.pop('link_targets')
         with patch('kanban.redmine.read_identification_card', return_value=updated) as fetch, \
              patch('kanban.redmine.read_identification_cards') as bulk:
             QTest.mouseClick(target_column.viewport(), Qt.LeftButton,
@@ -1881,6 +1918,10 @@ class UITest(unittest.TestCase):
             bulk.assert_not_called()
         self.assertIs(page.columns[0].item(0), items[0])
         self.assertIs(target_column.item(0), items[3])
+        with patch.object(window, 'show_redmine_task') as open_ti:
+            rect = target_column.visualItemRect(items[3])
+            QTest.mouseClick(target_column.viewport(), Qt.LeftButton, pos=rect.topLeft() + QPoint(22, 96))
+            self.assertEqual(open_ti.call_args.args[0]['redmine_id'], previous['link_targets'][0]['issue_id'])
 
     def test_redesigned_workspace_groups_and_message_badges(self):
         names = ['Бэклог', 'В работе', 'На проверке', 'Готово']
@@ -1988,7 +2029,7 @@ class UITest(unittest.TestCase):
         w.my_tasks.search.setText('Чужая')
         self.assertEqual(w.my_tasks.table.rowCount(), 0)
         w.my_tasks.search.clear()
-        w.my_tasks.view_mode.setCurrentText('Доска')
+        next(control for control in w.my_tasks.views.view_controls if control.text() == 'Доска').click()
         cards = w.my_tasks.card_lists[second_columns[0]['name']]
         self.assertEqual(cards.count(), 1)
         self.assertIn('Вторая доска', cards.item(0).text())
@@ -2019,7 +2060,7 @@ class UITest(unittest.TestCase):
         colleague = Store(self.store.folder, 'colleague')
         colleague.comment(self.result['id'], 'Ответ коллеги')
         d = self.dialog()
-        self.assertFalse(d.column.isVisible())
+        self.assertTrue(d.column.isVisible())
         self.assertNotIn('Переместить в…', [label.text() for label in d.findChildren(QLabel)])
         comments = self.store.detail(self.result['id'])['comments']
         markup = comments_html(comments, 'tester')
@@ -2186,7 +2227,7 @@ class UITest(unittest.TestCase):
         completed, coding = [call.args for call in traced.fillRect.call_args_list]
         self.assertAlmostEqual(completed[0].right(), coding[0].left())
         self.assertAlmostEqual(coding[0].width(), 2 * completed[0].width())
-        self.assertEqual(coding[1].name().upper(), TOKENS['warning'].upper())
+        self.assertEqual(coding[1].name().upper(), TOKENS['progress_coding'].upper())
         self.assertIn('Ответственный за выпуск ТИ: Иван Петров', item.toolTip())
         self.assertNotIn('ТИ', labels)
         for value in values:
@@ -2358,9 +2399,9 @@ class UITest(unittest.TestCase):
         w.grab().save(str(evidence / 'statistics-light-linux.png'))
         try:
             w.theme_button.setChecked(False)
-            QTest.mouseClick(w.theme_button, Qt.LeftButton, pos=w.theme_button.rect().center())
+            QTest.mouseClick(w.theme_icon, Qt.LeftButton, pos=w.theme_icon.rect().center())
             self.assertTrue(theme_settings().value('dark', False, type=bool))
-            self.assertEqual(TOKENS['canvas'], '#151d2b')
+            self.assertEqual(TOKENS['canvas'], '#18272D')
             w.grab().save(str(evidence / 'statistics-dark-linux.png'))
             w.pages.setCurrentIndex(0)
             w.reset_filters()
@@ -2678,7 +2719,7 @@ class UITest(unittest.TestCase):
             panel = cards.parentWidget()
             add = panel.findChild(QPushButton, 'AddColumnTask')
             self.assertIsNotNone(add)
-            self.assertLess(add.geometry().bottom(), cards.geometry().top())
+        self.assertGreater(add.geometry().top(), cards.geometry().bottom())
         long_name = 'Иванов Иван Иванович — ведущий специалист проектного отдела'
         self.store.save_user('ivanov', long_name)
         self.grant_all(self.bid)
