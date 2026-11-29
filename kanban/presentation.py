@@ -114,23 +114,6 @@ def comments_html(entries, login, sticker_html=None, timezone='UTC', *, avatar_s
     return ''.join(result)
 
 
-def conversation_html(comments, events, login, columns=(), timezone='UTC', *, avatar_sources=None):
-    timeline = [(x['created_at'], 1, x['id'], x) for x in comments]
-    timeline += [(x['created_at'], 0, x['id'], x) for x in events if x['operation'] != 'Комментарий']
-    result = []
-    for date, kind, identifier, entry in sorted(timeline, key=lambda item: item[:3]):
-        if kind:
-            result.append(comments_html([entry], login, timezone=timezone, avatar_sources=avatar_sources))
-        else:
-            text = entry['author'] + ' · ' + entry['operation']
-            changes = history_text(entry, columns, timezone=timezone)
-            if entry['operation'] != 'Создание':
-                text += ' · ' + '; '.join(changes)
-            result.append('<p align="center" style="color:{color};font-size:9pt">{text}<br>{date}</p>'.format(
-                color=TOKENS['muted'], text=html.escape(text), date=html.escape(date_text(date, True, timezone))))
-    return ''.join(result) or comments_html([], login)
-
-
 def task_notification_text(event, login):
     """Short desktop summary; large descriptions/checklists stay inside the card."""
     try:

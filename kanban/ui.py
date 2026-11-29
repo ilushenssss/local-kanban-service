@@ -738,7 +738,6 @@ class TaskDialog(QDialog, Async):
         QTimer.singleShot(0, self.acknowledge_task_notifications)
         self.timestamps = [d.get(key) for key in ('created_at', 'updated_at', 'completed_at')]
         self.render_dates()
-        self.history_entries = d.get('history', [])
         self.comment_entries = d.get('comments', [])
         self.avatars = d.get('avatars', {})
         assignee_avatars = {login: self.avatars[login] for login in d.get('assignees', []) if login in self.avatars}
@@ -832,10 +831,9 @@ class TaskDialog(QDialog, Async):
         self.dates.setText('Создано: {}\nИзменено: {}\nЗавершено: {}'.format(*dates))
 
     def render_comments(self):
-        from .presentation import conversation_html
         sources = avatar_resources(self.comments.document(), self.avatars)
-        markup = conversation_html(self.comment_entries, self.history_entries, self.store.login, self.columns,
-                                   self.display_timezone(), avatar_sources=sources)
+        entries = sorted(self.comment_entries, key=lambda entry: (entry['created_at'], entry['id']))
+        markup = comments_html(entries, self.store.login, timezone=self.display_timezone(), avatar_sources=sources)
         if markup != getattr(self, 'comments_markup', None):
             bar = self.comments.verticalScrollBar()
             at_bottom = getattr(self, 'chat_initial_scroll', True) or bar.value() >= bar.maximum() - 4
