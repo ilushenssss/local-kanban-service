@@ -221,6 +221,9 @@ QListWidget#Boards::item { padding: 11px 12px; border-radius: 8px; margin: 3px 0
 QListWidget#Boards::item:hover { background: %(hover)s; }
 QListWidget#Boards::item:selected { background: %(selection)s; color: %(accent)s; font-weight: 600; }
 QListWidget#Cards { background: transparent; border: none; padding: 0; }
+QListWidget#UotCards { background: transparent; border: none; padding: 0; }
+QListWidget#UotCards::item { background: %(background)s; color: %(text)s; border: 1px solid %(border)s; border-radius: 8px; padding: 8px; }
+QListWidget#UotCards::item:selected { border-color: %(accent)s; }
 QListWidget#Checklist::item { padding: 6px; }
 QTableWidget { background: %(background)s; alternate-background-color: %(hover)s; border: 1px solid %(border)s; border-radius: 8px; gridline-color: %(border)s; selection-background-color: %(selection)s; selection-color: %(selected_text)s; }
 QHeaderView::section { background: %(hover)s; color: %(text)s; padding: 9px; border: none; border-bottom: 1px solid %(border)s; font-weight: 600; }
@@ -228,9 +231,10 @@ QTabWidget::pane { border: none; }
 QTabBar::tab { padding: 10px 16px; min-width: 76px; min-height: 22px; font-weight: 600; color: %(muted)s; border-bottom: 2px solid transparent; }
 QTabBar::tab:selected { color: %(selected_text)s; border-bottom: 2px solid %(accent)s; }
 QTabWidget#ProjectSections::tab-bar { left: 20px; }
-QTabBar#ProjectSectionTabs::tab { padding: 7px 15px; min-width: 32px; background: %(hover)s; border: 1px solid %(border)s; border-top-left-radius: 8px; border-top-right-radius: 8px; margin-right: 4px; }
-QTabBar#ProjectSectionTabs::tab:selected { background: %(background)s; color: %(text)s; border-top: 2px solid %(accent)s; }
-QTabBar#ProjectSectionTabs::tab:focus { border-bottom: 2px solid %(accent)s; }
+QTabBar#ProjectSectionTabs { font-weight: 600; outline: none; }
+QTabBar#ProjectSectionTabs::tab { padding: 8px 15px; min-width: 32px; min-height: 22px; background: %(hover)s; border: 1px solid %(border)s; border-top-width: 2px; border-bottom-width: 2px; border-top-left-radius: 8px; border-top-right-radius: 8px; margin-right: 4px; }
+QTabBar#ProjectSectionTabs::tab:selected { background: %(background)s; color: %(text)s; border-top-color: %(accent)s; }
+QTabBar#ProjectSectionTabs::tab:focus { border-bottom-color: %(accent)s; }
 QScrollArea { background: transparent; border: none; }
 QScrollBar:vertical { background: %(canvas)s; width: 14px; }
 QScrollBar:horizontal { background: %(canvas)s; height: 14px; }

@@ -172,6 +172,7 @@ def project_card_column(title, delegate, minimum_width=210, list_type=QListWidge
     stack.setSpacing(0)
     heading = QLabel(title)
     heading.setObjectName('ColumnTitle')
+    heading.setTextFormat(Qt.PlainText)
     heading.setWordWrap(True)
     heading.setMinimumHeight(56)
     header = QHBoxLayout()

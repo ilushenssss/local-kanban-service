@@ -24,6 +24,7 @@ from .identification import IdentificationPage
 from .bugzilla_page import BugEditDialog, BugzillaPage
 from .statistics import StatisticsPage
 from .project_summary import ProjectSummaryPage, summarize_project
+from .uot import UotBoard
 from .my_tasks import MyTasksPage
 from .board_views import BoardView, ProjectList, display_switch
 from .messenger import Messenger
@@ -1593,7 +1594,8 @@ class MainWindow(QMainWindow, Async):
         uot_layout.addLayout(uot_header)
         self.uot_list = ProjectList(('Номер', 'Задача', 'Статус', 'Срок'))
         self.uot_list.setAccessibleName('Мои задачи УОТ')
-        uot_layout.addWidget(self.uot_list, 1)
+        self.uot_board = UotBoard()
+        self.uot_views = display_switch(uot_header, self.uot_board, self.uot_list, uot_layout)
         self.pages.addTab(self.uot_page, 'УОТ')
         self.view_switch.currentIndexChanged.connect(self.pages.setCurrentIndex)
         self.pages.currentChanged.connect(
@@ -1610,6 +1612,7 @@ class MainWindow(QMainWindow, Async):
         tab_bar.setAccessibleName('Разделы проектной доски')
         tab_bar.setExpanding(False)
         tab_bar.setUsesScrollButtons(True)
+        tab_bar.setElideMode(Qt.ElideRight)
         tab_bar.hide()
         self.project_sections_board = None
         board_layout.addWidget(self.project_sections)
@@ -4187,6 +4190,7 @@ class MainWindow(QMainWindow, Async):
         if updated:
             info += '\nОбновлено: ' + date_text(updated, True, self.timezone)
         self.uot_info.setText(info)
+        self.uot_board.set_tasks(tasks, self.redmine_statuses)
         self.uot_list.set_entries((task['id'], (f"#{task['id']}", task['title'], task['status'] or '—',
                                               date_text(task['due_date']) if task['due_date'] else '—'))
                                   for task in tasks)

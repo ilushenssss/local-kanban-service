@@ -2354,19 +2354,44 @@ assert window.isVisible()
             {'id': 103, 'project': {'id': 88}, 'assigned_to': {'id': 2}, 'subject': 'Чужой проект'},
             {'id': 104, 'project': {'id': 42}, 'assigned_to': {'id': 3}, 'subject': 'Задача группы'},
             {'id': 105, 'project': {'id': 42}, 'subject': 'Задача без исполнителя'},
+            {'id': 100, 'project': {'id': 42}, 'assigned_to': {'id': 2}, 'subject': 'Длинный заголовок ' * 15,
+             'status': {'name': 'На проверке'}, 'due_date': '2026-12-20'},
         ]
         client.issue.filter.return_value = [SimpleNamespace(raw=lambda row=row: row) for row in issues]
         QTest.mouseClick(admin.uot_refresh_button, Qt.LeftButton)
-        wait_for(lambda: not admin.loading and admin.uot_list.rowCount() == 1)
+        wait_for(lambda: not admin.loading and 'без статуса' in admin.uot_board.columns)
         client.issue.filter.assert_called_once_with(project_id=42, status_id='*')
         client.group.get.assert_called_once_with(3)
+        self.assertIs(admin.uot_views.currentWidget(), admin.uot_board)
+        self.assertIn('#101', admin.uot_board.columns['без статуса'][1].item(0).text())
+        next(button for button in admin.uot_views.view_controls if button.text() == 'Список').click()
         self.assertEqual(admin.uot_list.item(0, 0).text(), '#101')
         reader = open_uot(employee)
         self.assertFalse(reader.uot_refresh_button.isVisible())
-        self.assertEqual(reader.uot_list.rowCount(), 1)
+        cards = reader.uot_board.columns['в работе'][1]
+        self.assertEqual(cards.count(), 1)
+        self.assertEqual(cards.item(0).data(Qt.UserRole)['id'], 102)
+        self.assertEqual(cards.counter.text(), '1')
+        self.assertFalse(cards.dragEnabled())
+        review_card = reader.uot_board.columns['на проверке'][1].item(0)
+        self.assertIn('…\nСрок: 20.12.2026', review_card.text())
+        self.assertIn(issues[-1]['subject'], review_card.toolTip())
+        next(button for button in reader.uot_views.view_controls if button.text() == 'Список').click()
+        self.assertEqual(reader.uot_list.rowCount(), 2)
         self.assertEqual([reader.uot_list.item(0, col).text() for col in range(4)],
                          ['#102', 'Задача сотрудника', 'В работе', '10.12.2026'])
         self.assertEqual(reader.uot_list.editTriggers(), QTableWidget.NoEditTriggers)
+        self.store.set_redmine_settings(url, {'Завершено в Redmine': 'Готово'})
+        issues[1]['status']['name'] = 'Завершено в Redmine'
+        admin.refresh()
+        wait_for(lambda: not admin.loading and admin.redmine_statuses == {'завершено в redmine': 'Готово'})
+        admin.uot_refresh_button.click()
+        wait_for(lambda: not admin.mutating and not admin.loading)
+        reader.refresh()
+        wait_for(lambda: 'готово' in reader.uot_board.columns)
+        self.assertNotIn('в работе', reader.uot_board.columns)
+        self.assertIn('на проверке', reader.uot_board.columns)
+        self.assertEqual(reader.uot_board.columns['готово'][1].item(0).data(Qt.UserRole)['id'], 102)
         client.issue.filter.side_effect = OSError('timed out')
         admin.uot_refresh_button.click()
         wait_for(lambda: 'Не удалось загрузить задачи УОТ' in admin.status.text())
@@ -2942,6 +2967,44 @@ assert window.isVisible()
             for i in range(bar.count()):
                 text_width = QFontMetrics(bar.font()).horizontalAdvance(bar.tabText(i))
                 self.assertGreaterEqual(bar.tabRect(i).width(), text_width + 24)
+
+    def test_project_tab_labels_keep_geometry_and_text_on_focus_in_both_themes(self):
+        from kanban.theme import apply_theme
+
+        board = self.store.board_action('Разработка / Версия')
+        with patch('kanban.ui.Store', return_value=self.store):
+            window = MainWindow(str(self.store.folder))
+            self.windows.append(window)
+            window.resize(900, 620)
+            window.show()
+            wait_for(lambda: board in window.board_items and not window.loading)
+        window.select_tree_board(window.board_items[board], 0)
+        wait_for(lambda: window.project_sections_board == board and not window.loading)
+        bar = window.project_sections.tabBar()
+        last = bar.count() - 1
+        try:
+            for dark in (False, True):
+                apply_theme(APP, dark)
+                window.project_sections.setCurrentIndex(0)
+                APP.processEvents()
+                rects = [bar.tabRect(index) for index in range(bar.count())]
+                window.project_sections.setCurrentWidget(window.project_summary)
+                wait_for(lambda: not window.jobs and not window.loading)
+                self.assertEqual(rects, [bar.tabRect(index) for index in range(bar.count())])
+                rect = bar.tabRect(last)
+                self.assertTrue(bar.rect().contains(rect))
+                self.assertGreaterEqual(rect.width(), bar.fontMetrics().horizontalAdvance('Сводка') + 30)
+                text_rect = rect.adjusted(7, 7, -7, -7)
+                window.project_summary.apply_button.setFocus()
+                unselected_focus = bar.grab(text_rect).toImage()
+                bar.setFocus()
+                APP.processEvents()
+                self.assertTrue(bar.hasFocus())
+                self.assertEqual(bar.grab(text_rect).toImage(), unselected_focus)
+                QTest.keyClick(bar, Qt.Key_Left)
+                self.assertEqual(bar.currentIndex(), last - 1)
+        finally:
+            apply_theme(APP, False)
 
     def test_date_field_opens_from_text_and_keeps_date_on_cancel(self):
         d = self.dialog()
