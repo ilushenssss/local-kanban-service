@@ -14,6 +14,27 @@ from kanban.redmine import (APPROVAL_COLORS, department_approvals, issue_referen
 
 class RedmineTest(unittest.TestCase):
     @unittest.skipUnless(find_spec('redminelib'), 'python-redmine is optional')
+    def test_summary_receives_closed_and_unassigned_ti_for_the_release(self):
+        client = Mock()
+        client.version.get.return_value.name = '2.0-218 И-01'
+        fields = [{'name': 'Приоритет реализации', 'value': '42'}]
+        closed = {'id': 1, 'project': {'id': 88}, 'status': {'name': 'ТИ закрыто'},
+                  'created_on': '2026-11-01T21:00:00Z', 'assigned_to': {'id': 7, 'name': 'Анна'},
+                  'custom_fields': fields, 'children': [{'id': 2}]}
+        child = {'id': 2, 'project': {'id': 88}, 'status': {'name': 'ТИ открыто'}}
+        other = {'id': 3, 'project': {'id': 99}, 'custom_fields': fields}
+        resources = {data['id']: SimpleNamespace(id=data['id'], raw=lambda data=data: data)
+                     for data in (closed, child, other)}
+        client.issue.filter.return_value = [resources[1], resources[3]]
+        client.issue.get.side_effect = lambda issue_id, **_kwargs: resources[issue_id]
+        summary = {}
+        self.assertFalse(list(iter_sppi_issues(client, 88, '2.0-218', ['Анна'], summary=summary)))
+        self.assertEqual(set(summary), {'1', '2'})
+        self.assertEqual(summary['1']['created_at'], closed['created_on'])
+        self.assertEqual(summary['1']['assignee'], 'Анна')
+        self.assertIsNone(summary['2']['assignee'])
+
+    @unittest.skipUnless(find_spec('redminelib'), 'python-redmine is optional')
     def test_ti_responsible_uses_initials_from_immediate_parent(self):
         client = Mock()
         fields = {'subject': 'Тема', 'status': {'name': 'Проект ТИ'}}

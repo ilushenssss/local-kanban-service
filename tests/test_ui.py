@@ -1011,7 +1011,7 @@ assert window.isVisible()
         self.assertEqual([column['name'] for column in w.columns_data], expected_columns)
         self.assertTrue(tabs.tabBar().isVisible())
         self.assertEqual([tabs.tabText(i) for i in range(tabs.count())],
-                         ['Текущие работы · 0', 'ИД', 'Баги'])
+                         ['Текущие работы · 0', 'ИД', 'Баги', 'Сводка'])
         self.assertEqual(tabs.currentIndex(), 0)
         canvas = w.scroll.widget()
         for index in (1, 2):
@@ -1203,7 +1203,7 @@ assert window.isVisible()
             wait_for(lambda: not window.bugzilla_loading)
             prompt.assert_not_called()
         search.assert_called_once_with(url, 'Разработка', 'Версия 1', ['anna'],
-                                       login='redmine-user@example.test', password='пример-пароля')
+                                       login='redmine-user@example.test', password='пример-пароля', summary={})
         window.refresh()
         wait_for(lambda: '42' in window.bugzilla_page.linked)
 
@@ -1251,7 +1251,7 @@ assert window.isVisible()
             wait_for(lambda: not reopened.bugzilla_loading)
         prompt.assert_called_once_with('colleague@example.test', None, 'bulk')
         refresh.assert_called_once_with(url, 'Разработка', 'Версия 1', ['anna'],
-                                        login='colleague@example.test', password='пример-пароля')
+                                        login='colleague@example.test', password='пример-пароля', summary={})
         self.assertEqual(reopened.bugzilla_page.snapshot, tuple(updated.values()))
         self.assertEqual(reopened.bugzilla_page.mine.topLevelItemCount(), 0)
         from PyQt5.QtGui import QDesktopServices
@@ -1785,7 +1785,7 @@ assert window.isVisible()
         scan_lines = ['#{} · Ответственный: Анна Иванова · Версия: 2.0-218 И-01'.format(issue_id)
                       for issue_id in range(115, 120)]
 
-        def scan(client, project_id, board_name, employees, *, on_issue):
+        def scan(client, project_id, board_name, employees, *, on_issue, summary):
             for line in scan_lines:
                 on_issue(line)
             yield 119, {'subject': 'ТИ из СППИ'}, None
@@ -2250,6 +2250,62 @@ assert window.isVisible()
             w.notifications.poll()
             wait_for(lambda: not w.notifications.loading)
             self.assertEqual(w.notification_button.text(), str(page + 1))
+
+    def test_project_summary_filters_only_summary_and_shows_errors_and_status_details(self):
+        board = self.store.board_action('Разработка / 2.0-218')
+        column = self.store.columns(board)[0]['name']
+        self.store.link_redmine_issue(board, 101, 'Открытое ТИ', 'ТИ открыто', column,
+                                      issue_references={'summary': {'created_at': '2026-02-01', 'assignee': 'Анна'}})
+        config = {'url': 'https://bugs.example.test', 'domain': 'example.test'}
+        self.store.set_connection_settings(bugzilla_config=config)
+        self.store.save_bugzilla_cards(board, config, {
+            '10': {'id': 10, 'creation_time': '2026-04-30', 'status': 'NEW'},
+            '11': {'id': 11, 'creation_time': '2026-04-30', 'status': 'CLOSED'},
+        })
+        with patch('kanban.ui.Store', return_value=self.store):
+            w = MainWindow(str(self.store.folder))
+            self.windows.append(w)
+            w.resize(900, 620)
+            w.show()
+            wait_for(lambda: board in w.board_items and not w.loading)
+        w.timer.stop()
+        w.select_tree_board(w.board_items[board], 0)
+        wait_for(lambda: not w.loading and w.project_sections_board == board)
+        page = w.project_summary
+        w.project_sections.setCurrentWidget(page)
+        wait_for(lambda: page.scroll.isVisible() and not w.loading and not w.debounce.isActive())
+        self.assertEqual(page.period, (None, None))
+        self.assertEqual([row[2] for row in page.bug_months.rows], ['0', '0', '2'])
+        self.assertTrue(page.undated.isVisible())
+        page.details_button.click()
+        self.assertEqual([page.details.horizontalHeaderItem(i).text() for i in range(4)],
+                         ['Исполнитель', 'Всего', 'CLOSED', 'NEW'])
+        self.assertEqual([page.details.item(0, i).text() for i in range(4)], ['Без исполнителя', '2', '1', '1'])
+        with patch.object(self.store, 'board_snapshot', wraps=self.store.board_snapshot) as board_read:
+            page.start.set_value('2026-04-30')
+            page.end.set_value('2026-04-30')
+            page.apply_button.click()
+            wait_for(lambda: not w.jobs)
+            self.assertIn('ТИ: 0 · Баги: 2', page.hint.text())
+            self.assertEqual([row[2] for row in page.bug_months.rows], ['2'])
+            page.end.set_value('2026-04-29')
+            page.apply_button.click()
+            self.assertTrue(page.period_error.isVisible())
+            self.assertEqual(page.period, ('2026-04-30', '2026-04-30'))
+            self.assertEqual([row[2] for row in page.bug_months.rows], ['2'])
+            page.reset_button.click()
+            wait_for(lambda: not w.jobs)
+            self.assertIn('Весь период · ТИ: 1 · Баги: 2', page.hint.text())
+            self.assertFalse(page.period_error.isVisible())
+            self.assertEqual(page.period, (None, None))
+            board_read.assert_not_called()
+        with patch.object(self.store, 'project_summary_data', side_effect=OSError('Общая папка недоступна')):
+            page.apply_button.click()
+            self.assertIn('Загрузка', page.hint.text())
+            wait_for(lambda: 'Не удалось загрузить сводку' in page.hint.text())
+            self.assertFalse(page.scroll.isVisible())
+        page.apply_button.click()
+        wait_for(page.scroll.isVisible)
 
     def test_uot_admin_import_and_employee_read_only_view(self):
         from importlib.util import find_spec

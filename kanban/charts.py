@@ -8,9 +8,12 @@ COLORS = ['#5789da', '#a17bd0', '#dfad45', '#d78470', '#57a882']
 
 
 class Chart(QWidget):
-    def __init__(self, title, ring=False):
+    MONTH_WIDTH = 74
+
+    def __init__(self, title, ring=False, *, monthly=False, empty_text='Пока нет задач\nПоказатели появятся после добавления задач.'):
         super().__init__()
-        self.title, self.ring = title, ring
+        self.title, self.ring, self.monthly = title, ring, monthly
+        self.empty_text = empty_text
         self.rows = []
         self.center = ''
         self.setMinimumWidth(260)
@@ -21,10 +24,14 @@ class Chart(QWidget):
     def set_rows(self, rows, center=''):
         self.rows, self.center = rows, center
         height = max(240, 82 + len(rows) * 58) if not self.ring else 270
+        if self.monthly:
+            height = 240
+            self.setMinimumWidth(max(260, 40 + len(rows) * self.MONTH_WIDTH))
         self.setFixedHeight(height)
         text = '\n'.join('{}: {}'.format(label, value) for label, segments, value in rows)
-        self.setAccessibleDescription(text or 'Пока нет задач')
-        self.setToolTip(text)
+        self.setAccessibleDescription(text or self.empty_text)
+        self.setToolTip('' if self.monthly else text)
+        self.maximum = max((sum(v for v, _ in parts) for _, parts, _ in rows), default=0)
         self.update()
 
     def paintEvent(self, event):
@@ -43,11 +50,29 @@ class Chart(QWidget):
             p.setPen(QColor(TOKENS.get(color, color)))
             p.drawText(QRectF(box), align, value)
         text(QRectF(20, 15, self.width()-40, 32), self.title, 12, True)
-        total = sum(value for _, parts, _ in self.rows for value, _ in parts)
-        if not total:
-            text(QRectF(20, 80, self.width()-40, 90), 'Пока нет задач\nПоказатели появятся после добавления задач.', color='muted', align=Qt.AlignCenter)
+        if not self.rows or (not self.monthly and not self.maximum):
+            text(QRectF(20, 80, self.width()-40, 90), self.empty_text, color='muted', align=Qt.AlignCenter)
+            return
+        if self.monthly:
+            width = (self.width() - 40) / len(self.rows)
+            first = max(0, int((event.rect().left() - 20) / width))
+            last = min(len(self.rows), int((event.rect().right() - 20) / width) + 1)
+            p.setPen(QColor(TOKENS['border']))
+            p.drawLine(20, 188, self.width()-20, 188)
+            for index in range(first, last):
+                label, parts, value = self.rows[index]
+                amount, color = parts[0]
+                x = 20 + index * width
+                height = 92 * amount / self.maximum if self.maximum else 0
+                text(QRectF(x, 164-height, width, 20), value, align=Qt.AlignCenter)
+                text(QRectF(x, 194, width, 22), label, size=9, color='muted', align=Qt.AlignCenter)
+                if height:
+                    p.setPen(Qt.NoPen)
+                    p.setBrush(QColor(color))
+                    p.drawRoundedRect(QRectF(x + width/2 - 15, 188-height, 30, height), 3, 3)
             return
         if self.ring:
+            total = sum(value for _, parts, _ in self.rows for value, _ in parts)
             diameter = min(160, self.width() * .36)
             ring = QRectF(32, 72, diameter, diameter)
             start = 90 * 16
@@ -71,7 +96,6 @@ class Chart(QWidget):
                 text(QRectF(left+18, y, self.width()-left-38, 25), label, 9, color='muted')
                 text(QRectF(left+18, y+21, self.width()-left-38, 25), value, 12, True)
         else:
-            maximum = max(sum(v for v, _ in parts) for _, parts, _ in self.rows)
             for index, (label, parts, value) in enumerate(self.rows):
                 y = 66 + index * 58
                 font = QFont(base)
@@ -86,7 +110,7 @@ class Chart(QWidget):
                 p.drawRoundedRect(track, 5, 5)
                 x = track.x()
                 for amount, color in parts:
-                    width = track.width() * amount / maximum
+                    width = track.width() * amount / self.maximum
                     if width:
                         p.setBrush(QColor(color))
                         p.drawRoundedRect(QRectF(x, track.y(), width, 12), min(4, width/2), 4)

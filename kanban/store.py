@@ -443,9 +443,9 @@ class Store:
         elif operation in ('team_message', 'team_sticker', 'team_read'):
             self.chat_board(c, payload[0])
         elif operation in ('redmine_link', 'redmine_unlink', 'redmine_archive', 'redmine_refresh', 'redmine_identification',
-                           'redmine_kris_progress', 'bugzilla_cards'):
+                           'redmine_kris_progress', 'bugzilla_cards', 'redmine_summary'):
             permission = {'redmine_link': 'create_task', 'redmine_unlink': 'archive_task',
-                          'redmine_archive': 'archive_task'}.get(operation, 'read')
+                          'redmine_archive': 'archive_task', 'redmine_summary': 'create_task'}.get(operation, 'read')
             self.require(c, permission, payload[0])
             board = c.execute('SELECT name,personal,archived FROM boards WHERE id=?', (payload[0],)).fetchone()
             if not board or not self.project_board(board):
@@ -487,7 +487,7 @@ class Store:
             return self.bugzilla_settings_in(c)
 
     @staticmethod
-    def bugzilla_cards_in(c, board_id, config):
+    def bugzilla_cards_in(c, board_id, config, *, include_summary=False):
         key = f'bugzilla_cards:{board_id}'
         row = c.execute('SELECT value FROM settings WHERE key=?', (key,)).fetchone()
         snapshot = json.loads(row[0]) if row else None
@@ -495,6 +495,9 @@ class Store:
             return None
         snapshot['cards'] = {number: card for number, card in snapshot['cards'].items()
                              if not bugzilla.is_closed(card)}
+        if not include_summary:
+            snapshot.pop('summary', None)
+            snapshot.pop('board_name', None)
         return snapshot
 
     def bugzilla_board_snapshot(self, board_id):
@@ -522,7 +525,11 @@ class Store:
                 raise AccessDenied('Баг больше не доступен на этой доске.')
             return snapshot['revision']
 
-    def save_bugzilla_cards(self, board_id, config, cards, *, replace=False, revision=None, board_name=None):
+    def save_bugzilla_cards(self, board_id, config, cards, *, replace=False, revision=None, board_name=None,
+                           summary=None):
+        observed = {number: bugzilla.summary_fields(card) for number, card in cards.items() if card is not None}
+        observed.update(summary or {})
+        observed = json.loads(json.dumps(observed, ensure_ascii=False, default=bugzilla.xml_value_to_json))
         cards = {number: bugzilla.card_fields(card) if card is not None and not bugzilla.is_closed(card) else None
                  for number, card in cards.items()}
         cards = json.loads(json.dumps(cards, ensure_ascii=False, default=bugzilla.xml_value_to_json))
@@ -530,9 +537,10 @@ class Store:
         def apply(c, uid):
             if self.bugzilla_settings_in(c) != config:
                 raise ValueError('Настройки Bugzilla изменились. Повторите выгрузку.')
-            if board_name is not None and c.execute('SELECT name FROM boards WHERE id=?', (board_id,)).fetchone()[0] != board_name:
+            name = c.execute('SELECT name FROM boards WHERE id=?', (board_id,)).fetchone()[0]
+            if board_name is not None and name != board_name:
                 raise ValueError('Название доски изменилось. Повторите выгрузку.')
-            current = self.bugzilla_cards_in(c, board_id, config)
+            current = self.bugzilla_cards_in(c, board_id, config, include_summary=True)
             if (replace or revision is not None) and (current['revision'] if current else None) != revision:
                 raise ValueError('Другой участник уже обновил баги доски. Повторите выгрузку.')
             updated = {} if replace or current is None else current['cards']
@@ -541,12 +549,18 @@ class Store:
                     updated.pop(number, None)
                 else:
                     updated[number] = card
-            snapshot = {'config': config, 'revision': uuid.uuid4().hex, 'cards': updated}
+            previous_history = (current.get('summary', {}) if current and current.get('board_name', name) == name else {})
+            history = {} if replace else dict(previous_history)
+            for number, record in observed.items():
+                date = record.get('created_at') or previous_history.get(number, {}).get('created_at')
+                history[number] = dict(record, created_at=date)
+            snapshot = {'config': config, 'revision': uuid.uuid4().hex, 'cards': updated,
+                        'summary': history, 'board_name': name}
             c.execute('INSERT OR REPLACE INTO settings VALUES(?,?)',
                       (f'bugzilla_cards:{board_id}', json.dumps(snapshot, ensure_ascii=False)))
             return True
 
-        return self.write('bugzilla_cards', [board_id, config, cards, replace, revision, board_name], apply)
+        return self.write('bugzilla_cards', [board_id, config, cards, replace, revision, board_name, observed], apply)
 
     def set_connection_settings(self, *, redmine=None, bugzilla_config=None):
         if redmine is not None:
@@ -1592,6 +1606,67 @@ class Store:
     def project_board(board):
         return not board['personal'] and not board['archived'] and ' / ' in board['name']
 
+    def save_redmine_summary(self, board_id, board_name, source, records, *, expected_url=None):
+        def apply(c, uid):
+            name = c.execute('SELECT name FROM boards WHERE id=?', (board_id,)).fetchone()[0]
+            if name != board_name or self.redmine_sppi_project_in(c, board_id) != source:
+                raise ValueError('Проект СППИ изменился. Повторите выгрузку.')
+            redmine_url = (self.redmine_settings_in(c) or {}).get('url')
+            if expected_url is not None and redmine_url is not None and expected_url != redmine_url:
+                raise ValueError('Адрес Redmine изменился. Повторите выгрузку.')
+            snapshot = {'board_name': name, 'source': source, 'url': redmine_url, 'records': records}
+            c.execute('INSERT OR REPLACE INTO settings VALUES(?,?)',
+                      (f'redmine_summary:{board_id}', json.dumps(snapshot, ensure_ascii=False)))
+            return True
+
+        return self.write('redmine_summary', [board_id, board_name, source, records, expected_url], apply)
+
+    def project_summary_data(self, board_id):
+        def merge(records, key, candidate):
+            previous = records.get(key)
+            if previous is None or (candidate.get('updated_at') or '') >= (previous.get('updated_at') or ''):
+                records[key] = dict(candidate, created_at=candidate.get('created_at') or (previous or {}).get('created_at'))
+            elif not previous.get('created_at') and candidate.get('created_at'):
+                previous['created_at'] = candidate['created_at']
+
+        with self.connection() as c:
+            c.execute('BEGIN')
+            actor = self.require(c, 'read', board_id)
+            board = c.execute('SELECT name,personal,archived FROM boards WHERE id=?', (board_id,)).fetchone()
+            if not board or not self.project_board(board):
+                raise AccessDenied('Сводка доступна только для активной проектной доски.')
+            project = board['name'].partition(' / ')[0]
+            boards = {row['id']: row['name'] for row in self.visible_boards(c, actor)
+                      if self.project_board(row) and row['name'].partition(' / ')[0] == project}
+            timezone = c.execute("SELECT value FROM settings WHERE key='timezone'").fetchone()
+            timezone = timezone[0] if timezone else 'UTC'
+            configuration = self.bugzilla_settings_in(c)
+            redmine_url = (self.redmine_settings_in(c) or {}).get('url')
+            keys = [f'{kind}:{bid}' for bid in boards for kind in ('redmine_summary', 'redmine_sppi_project', 'bugzilla_cards')]
+            params = ','.join('?' for _ in keys)
+            values = dict(c.execute('SELECT key,value FROM settings WHERE key IN (' + params + ')', keys))
+            default = c.execute("SELECT value FROM settings WHERE key='redmine_sppi_project'").fetchone()
+            ti, bugs = {}, {}
+            for bid, name in boards.items():
+                redmine_snapshot = json.loads(values.get(f'redmine_summary:{bid}', '{}'))
+                source = values.get(f'redmine_sppi_project:{bid}', default[0] if default else '')
+                if (redmine_snapshot.get('board_name'), redmine_snapshot.get('source'), redmine_snapshot.get('url')) == (name, source, redmine_url):
+                    for key, record in redmine_snapshot['records'].items():
+                        merge(ti, key, record)
+                bug_snapshot = json.loads(values.get(f'bugzilla_cards:{bid}', '{}'))
+                if bug_snapshot.get('config') == configuration and bug_snapshot.get('board_name', name) == name:
+                    for key, card in bug_snapshot['cards'].items():
+                        merge(bugs, key, bugzilla.summary_fields(card))
+                    for key, record in bug_snapshot.get('summary', {}).items():
+                        merge(bugs, key, record)
+            params = ','.join('?' for _ in boards)
+            links = c.execute('SELECT issue_id,status,issue_references FROM redmine_links WHERE board_id IN ('
+                              + params + ') ORDER BY board_id,issue_id', tuple(boards))
+            for link in links:
+                metadata = json.loads(link['issue_references']).get('summary', {})
+                merge(ti, str(link['issue_id']), dict(metadata, status=link['status']))
+        return timezone, ti.values(), bugs.values()
+
     @staticmethod
     def linked_bug_ids(entries):
         return {number for entry in entries
@@ -1618,6 +1693,8 @@ class Store:
                 project, updated = self.uot_config_in(c)
                 row = c.execute('SELECT value FROM settings WHERE key=?', ('uot_tasks:' + actor['login'],)).fetchone()
                 personal = {'project': project, 'updated': updated, 'tasks': json.loads(row[0]) if row else []}
+            elif view == 'project_summary':
+                pass
             elif view == 'identification' and selected is not None:
                 board = next(b for b in boards if b['id'] == selected)
                 if self.project_board(board):

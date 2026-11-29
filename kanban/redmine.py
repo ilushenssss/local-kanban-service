@@ -210,13 +210,19 @@ def sppi_family(client, root):
         pending.extend((child_id, node) for node in reversed(child.get('children') or []))
 
 
-def iter_sppi_issues(client, project_id, board, employees, *, on_issue=None):
+def summary_fields(data):
+    assignee = data.get('assigned_to') or {}
+    return {'created_at': data.get('created_on'), 'updated_at': data.get('updated_on'),
+            'assignee_id': assignee.get('id'), 'assignee': assignee.get('name')}
+
+
+def iter_sppi_issues(client, project_id, board, employees, *, on_issue=None, summary=None):
     from redminelib.exceptions import AuthError, ForbiddenError, ResourceNotFoundError
 
     board_key = status_key(board)
     employee_keys = {status_key(name) for name in employees}
     people, versions = {}, {}
-    if not employee_keys or not board_key:
+    if not board_key or (not employee_keys and summary is None):
         return
     try:
         matching = set()
@@ -224,17 +230,29 @@ def iter_sppi_issues(client, project_id, board, employees, *, on_issue=None):
             if issue.raw().get('parent'):
                 continue
             family_statuses = {}
+            summary_family = set()
             for issue_id, data, parent_id in sppi_family(client, issue):
                 status = (data.get('status') or {}).get('name') or ''
+                if summary is not None:
+                    source = (data.get('project') or {}).get('id')
+                    if source is not None and source != project_id:
+                        continue
                 parent_status = family_statuses.get(parent_id)
                 if parent_status is not None:
                     family_statuses[issue_id] = parent_status
-                if issue_id in matching or ti_is_closed(status):
+                closed = ti_is_closed(status)
+                if issue_id in matching or (closed and summary is None):
                     continue
                 fields = custom_field_values(data)
                 responsible = list(resource_ids(fields.get('ответственный за выпуск ти')))
                 version_labels = list(dict.fromkeys(
                     version_names_for(client, fields.get('приоритет реализации'), versions)))
+                release_matches = any(board_key in status_key(name) for name in version_labels)
+                if summary is not None and (release_matches or parent_id in summary_family):
+                    summary_family.add(issue_id)
+                    summary[str(issue_id)] = dict(summary_fields(data), status=status)
+                if closed:
+                    continue
                 for user_id in responsible:
                     if user_id in people:
                         continue
@@ -250,8 +268,7 @@ def iter_sppi_issues(client, project_id, board, employees, *, on_issue=None):
                     owners = ', '.join(dict.fromkeys(people[user_id][0] for user_id in responsible)) or '—'
                     names = ', '.join(version_labels) or '—'
                     on_issue('#{} · Ответственный: {} · Версия: {}'.format(issue_id, owners, names))
-                own_match = any(people[user_id][1] for user_id in responsible) and any(
-                    board_key in status_key(name) for name in version_labels)
+                own_match = release_matches and any(people[user_id][1] for user_id in responsible)
                 if parent_status is not None or own_match:
                     matching.add(issue_id)
                     family_statuses[issue_id] = status if parent_status is None else parent_status
@@ -684,6 +701,9 @@ def read_issue(client, issue_id, *, skip_closed=False, data=None, responsible_ca
         custom_fields = fields.get('custom_fields') or []
         approvals = department_approvals(custom_fields)
         references = issue_references(custom_fields)
+        metadata = summary_fields(fields)
+        if any(metadata.values()):
+            references['summary'] = metadata
         parent_id = (fields.get('parent') or {}).get('id')
         if parent_id:
             references['parent_id'] = parent_id

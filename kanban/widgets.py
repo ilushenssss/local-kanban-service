@@ -360,7 +360,7 @@ class ClickDateEdit(QDateEdit):
 class DateField(QWidget):
     changed = pyqtSignal()
 
-    def __init__(self, value=None, caption=None, parent=None):
+    def __init__(self, value=None, caption=None, parent=None, *, empty_text='Без срока'):
         super().__init__(parent)
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -373,7 +373,7 @@ class DateField(QWidget):
         self.editor.setFixedWidth(160)
         self.editor.setMinimumDate(QDate(1, 1, 1))
         self.editor.setMaximumDate(QDate(9999, 12, 31))
-        self.editor.setSpecialValueText('Без срока')
+        self.editor.setSpecialValueText(empty_text)
         self.editor.setLocale(QLocale('ru_RU'))
         self.editor.setCalendarWidget(DeadlineCalendar(self.editor))
         self.editor.setAccessibleName(caption or 'Срок выполнения')

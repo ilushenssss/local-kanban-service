@@ -153,6 +153,7 @@ QPushButton#primary:disabled, QPushButton[variant="primary"]:disabled { backgrou
 QPushButton#danger, QPushButton[variant="danger"] { color: %(danger)s; border-color: %(danger_border)s; }
 QPushButton#danger:hover, QPushButton[variant="danger"]:hover { background: %(hover)s; border-color: %(danger)s; }
 QPushButton[variant="danger"]:disabled, QPushButton#danger:disabled { color: %(muted)s; border-color: %(border)s; background: %(canvas)s; }
+QLabel#SummaryError { color: %(danger)s; }
 QRadioButton { spacing: 10px; padding: 5px 0; min-height: 22px; }
 QRadioButton::indicator { width: 16px; height: 16px; border: 1px solid %(field_border)s; border-radius: 9px; background: %(background)s; }
 QRadioButton::indicator:checked { border: 5px solid %(accent)s; width: 8px; height: 8px; border-radius: 9px; }

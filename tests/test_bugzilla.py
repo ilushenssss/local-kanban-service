@@ -146,14 +146,20 @@ class BugzillaTest(unittest.TestCase):
                                                                 {'name': '2.0-218 И-02'}]},
                           {'name': 'Другая система', 'versions': [{'name': '2.0-218 И-01'}]}]},
             {'bugs': [bug, dict(bug, id=43, product='Другая система'), dict(bug, id=44, version='2.0-219'),
-                      dict(bug, id=45, assigned_to='other@example.test'), dict(bug, id=47, status='закрыто')]},
+                      dict(bug, id=45, assigned_to=''),
+                      dict(bug, id=47, status='закрыто', creation_time='2026-01-31T21:00:00Z')]},
             {'bugs': [dict(bug, id=46, version='2.0-218 И-02', assigned_to='bob@example.test')]},
         ]
         response.read.side_effect = [client.dumps((reply,), methodresponse=True, encoding='utf-8').encode()
                                      for reply in replies]
+        summary = {}
         cards = bugzilla.search_board_bugs('https://bugs.example.test/bugzilla', 'Проект', '2.0-218', ['anna', 'BOB'],
-                                          login='user@example.test', password='sample')
+                                          login='user@example.test', password='sample', summary=summary)
         self.assertEqual(set(cards), {'42', '46'})
+        self.assertEqual(set(summary), {'42', '45', '46', '47'})
+        self.assertIsNone(summary['45']['assignee'])
+        self.assertEqual(summary['47']['status'], 'закрыто')
+        self.assertEqual(summary['47']['created_at'], '2026-01-31T21:00:00Z')
         self.assertEqual(cards['42'], {'id': 42, 'summary': 'Подходящий', 'cf_event_1': 'Проверить', 'cf_cr_num': 7,
                                        'assigned_to': 'ANNA@example.test', 'cf_time_limit': '2026-12-28'})
         calls = []
@@ -170,6 +176,7 @@ class BugzillaTest(unittest.TestCase):
             self.assertEqual(params['limit'], 0)
             self.assertIn('cf_cr_num', params['include_fields'])
             self.assertIn('status', params['include_fields'])
+            self.assertIn('creation_time', params['include_fields'])
             self.assertIn('assigned_to.real_name', params['include_fields'])
             self.assertIn('cf_time_limit', params['include_fields'])
             versions.append(params['version'])

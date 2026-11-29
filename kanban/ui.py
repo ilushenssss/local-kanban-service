@@ -23,6 +23,7 @@ from .cards import Cards, EXPANDED_ROLE, DETAILS_ROLE, set_card_notice, update_c
 from .identification import IdentificationPage
 from .bugzilla_page import BugEditDialog, BugzillaPage
 from .statistics import StatisticsPage
+from .project_summary import ProjectSummaryPage, summarize_project
 from .my_tasks import MyTasksPage
 from .board_views import BoardView, ProjectList, display_switch
 from .messenger import Messenger
@@ -1620,6 +1621,10 @@ class MainWindow(QMainWindow, Async):
         self.bugzilla_page = BugzillaPage(lambda: self.export_bugzilla_bug(mode='bulk'), self.open_bugzilla_card,
                                          self.open_bugzilla_page, self.comment_bugzilla_bug, self.can_comment_bug)
         self.project_sections.addTab(self.bugzilla_page, 'Баги')
+        self.project_summary = ProjectSummaryPage()
+        self.summary_request = 0
+        self.project_summary.requested.connect(self.load_project_summary)
+        self.project_sections.addTab(self.project_summary, 'Сводка')
         for index, name in enumerate(('board', 'doc', 'bug')):
             self.project_sections.setTabIcon(index, symbol_icon(name, color='#718B96'))
         self.project_sections.currentChanged.connect(self.project_section_changed)
@@ -1810,7 +1815,8 @@ class MainWindow(QMainWindow, Async):
                 self.narrow_search_layout.addWidget(self.retry_button)
             self.search.setMaximumWidth(360 if wide else 16777215)
             self.header_layout.setSpacing(12 if wide else 8)
-            self.narrow_search_row.setVisible(not wide and self.pages.currentWidget() not in (self.my_tasks, self.uot_page))
+            self.narrow_search_row.setVisible(not wide and not self.summary_visible()
+                                              and self.pages.currentWidget() not in (self.my_tasks, self.uot_page))
 
     def reflow_board_toolbar(self):
         filters, actions = (self.board_toolbar.itemAt(index).layout() for index in range(2))
@@ -1824,9 +1830,10 @@ class MainWindow(QMainWindow, Async):
     def update_navigation(self, index=None):
         uot = self.pages.currentWidget() is self.uot_page
         personal = uot or self.pages.currentWidget() is self.my_tasks
-        self.search.setVisible(not personal)
-        self.clear_search_button.setVisible(not personal)
-        self.narrow_search_row.setVisible(not self._search_in_header and not personal)
+        show_search = not personal and not self.summary_visible()
+        self.search.setVisible(show_search)
+        self.clear_search_button.setVisible(show_search)
+        self.narrow_search_row.setVisible(not self._search_in_header and show_search)
         self.report_nav.setChecked(self.pages.currentWidget() is self.statistics)
         current = self.boards_list.currentItem()
         node = self.uot_item if uot else self.my_tasks_item if personal else self.board_items.get(self.board_id)
@@ -1847,6 +1854,7 @@ class MainWindow(QMainWindow, Async):
         self.workspace_status.setText(context if self.store else 'Подключение…')
         if project_board != self.project_sections_board:
             self.project_sections_board = project_board
+            self.project_summary.set_project(board_node.parent().text(0) if project_board else None)
             self.sppi_log.setVisible(project_board is not None and project_board == self.sppi_log_board)
             self.identification_page.show_cards(None, '', None)
             self.render_bugzilla_cards()
@@ -1855,9 +1863,42 @@ class MainWindow(QMainWindow, Async):
         self.update_board_controls()
 
     def project_section_changed(self):
-        self.update_board_controls()
+        self.update_navigation()
         self.generation += 1
         self.debounce.start(0)
+        if self.summary_visible():
+            self.load_project_summary()
+
+    def summary_visible(self):
+        return self.pages.currentIndex() == 0 and self.project_sections.currentWidget() is self.project_summary
+
+    def load_project_summary(self, period=None):
+        if not self.summary_visible() or not self.store or self.access_restricted:
+            return
+        store, board_id = self.store, self.board_id
+        if board_id is None or board_id != self.project_sections_board:
+            return
+        page = self.project_summary
+        period = page.period if period is None else period
+        self.summary_request += 1
+        request = self.summary_request
+        page.loading()
+
+        def read():
+            return summarize_project(*store.project_summary_data(board_id), period)
+
+        def done(result, error):
+            if (request != self.summary_request or not self.summary_visible() or self.store is not store
+                    or self.board_id != board_id or self.access_restricted):
+                return
+            if isinstance(error, AccessRestricted):
+                self.set_access_restricted(True)
+            elif error:
+                page.fail(error_text(error))
+            else:
+                page.update_results(result)
+
+        self.work(read, done)
 
     def update_board_controls(self):
         empty_section = self.pages.currentIndex() == 0 and self.project_sections.currentIndex() != 0
@@ -2152,11 +2193,15 @@ class MainWindow(QMainWindow, Async):
                     self.bugzilla_cards[board_id] = result['cards']
                     self.render_bugzilla_cards()
                     self.status.setText(f'Выгружено багов из Bugzilla: {len(result["cards"])}' + warning)
+                    if self.summary_visible():
+                        self.load_project_summary()
                 return
             raw, snapshot, notice = result
             if board_id in self.board_items and snapshot is not None:
                 self.bugzilla_cards[board_id] = snapshot['cards']
                 self.render_bugzilla_cards()
+                if self.summary_visible():
+                    self.load_project_summary()
             self.status.setText(f'Баг #{number} загружен из Bugzilla' + warning)
             self.show_bugzilla_json(number, raw, notice)
 
@@ -2166,9 +2211,12 @@ class MainWindow(QMainWindow, Async):
             shared = store.bugzilla_board_snapshot(board_id) if board_id is not None else None
             if mode != 'single':
                 employees = installation.load_redmine_employees(self.redmine_config_base())
-                cards = bugzilla.search_board_bugs(scope[0], project, board, employees, login=login, password=password)
+                summary = {}
+                cards = bugzilla.search_board_bugs(scope[0], project, board, employees, login=login, password=password,
+                                                  summary=summary)
                 store.save_bugzilla_cards(board_id, config, cards, replace=True,
-                                          revision=shared['revision'] if shared else None, board_name=f'{project} / {board}')
+                                          revision=shared['revision'] if shared else None, board_name=f'{project} / {board}',
+                                          summary=summary)
                 return store.bugzilla_board_snapshot(board_id)
             raw = bugzilla.read_bug(scope[0], number, login=login, password=password)
             if board_id is None:
@@ -3038,6 +3086,8 @@ class MainWindow(QMainWindow, Async):
         self.access_restricted = restricted
         self.centralWidget().setVisible(not restricted)
         if restricted:
+            self.summary_request += 1
+            self.project_summary.clear_results()
             self.private_chats.stop()
             self.redmine_client = None
             self.redmine_login = None
@@ -3159,6 +3209,9 @@ class MainWindow(QMainWindow, Async):
     def select_board_tab(self, index):
         if index < 0:
             return
+        if self.summary_visible():
+            self.project_summary.clear_results()
+            self.project_summary.loading()
         self.board_id = self.board_tabs.tabData(index)
         self.activate_board_chat(self.board_id, self.board_tabs.tabText(index))
         self.generation += 1
@@ -3220,6 +3273,8 @@ class MainWindow(QMainWindow, Async):
             view = 'identification'
         elif page == 0 and self.project_sections.currentWidget() is self.bugzilla_page:
             view = 'bugs'
+        elif self.summary_visible() and self.project_sections_board == bid:
+            view = 'project_summary'
         self.loading = True
         if live_sppi:
             self.sppi_view_dirty = False
@@ -3268,7 +3323,8 @@ class MainWindow(QMainWindow, Async):
             elif page == 1:
                 self.list_view.update_data(tasks, columns)
             structure = [(b['id'], b['name'], b['personal']) for b in boards]
-            if structure != getattr(self, 'tree_structure', None):
+            structure_changed = structure != getattr(self, 'tree_structure', None)
+            if structure_changed:
                 self.tree_structure = structure
                 self.rebuild_board_tree(structure)
                 for stored_board in self.bugzilla_cards.keys() - self.board_items.keys():
@@ -3337,7 +3393,11 @@ class MainWindow(QMainWindow, Async):
                     self.render_ti_list()
                     count = sum(totals.values())
                     self.project_sections.setTabText(0, 'Текущие работы · {}'.format(count))
+            recovering_access = self.access_restricted
             self.set_access_restricted(False)
+            if view == 'project_summary' and (structure_changed or recovering_access):
+                self.project_summary.clear_results()
+                self.load_project_summary()
             if self.mutating:
                 return
             if self.redmine_refresh_message:
@@ -4328,6 +4388,9 @@ class MainWindow(QMainWindow, Async):
             self.status.setText('CSV сохранён.')
 
     def refresh_workspace(self):
+        if self.summary_visible():
+            self.load_project_summary()
+            return
         if self.pages.currentWidget() is self.uot_page:
             self.refresh()
             return
@@ -4351,10 +4414,11 @@ class MainWindow(QMainWindow, Async):
         board_id = self.board_id
         project = self.board_items[board_id].parent().text(0)
         board_name = self.board_items[board_id].text(0)
+        redmine_url = self.redmine_url
 
         def update(client, rid, statuses):
             try:
-                return self.stream_sppi_tasks(client, board_id, board_name, project, statuses)
+                return self.stream_sppi_tasks(client, board_id, board_name, project, statuses, redmine_url)
             finally:
                 self.sppi_progress.emit(board_id, '')
 
@@ -4367,7 +4431,7 @@ class MainWindow(QMainWindow, Async):
             if self.board_id == board_id:
                 self.debounce.start(0)
 
-    def stream_sppi_tasks(self, client, board_id, board_name, project, statuses):
+    def stream_sppi_tasks(self, client, board_id, board_name, project, statuses, redmine_url):
         sppi_project = self.store.redmine_sppi_project(board_id)
         if not sppi_project:
             raise ValueError('Укажите проект СППИ в настройках.')
@@ -4403,8 +4467,9 @@ class MainWindow(QMainWindow, Async):
             if not failures:
                 self.sppi_card_saved.emit(board_id)
 
+        summary = {}
         candidates = redmine.iter_sppi_issues(
-            client, source_id, board_name, employees,
+            client, source_id, board_name, employees, summary=summary,
             on_issue=lambda message: self.sppi_progress.emit(board_id, message))
         try:
             for issue_id, data, parent_status in candidates:
@@ -4413,6 +4478,9 @@ class MainWindow(QMainWindow, Async):
             raise
         except redmine.RedmineError as error:
             errors.append(str(error))
+        else:
+            self.store.save_redmine_summary(board_id, f'{project} / {board_name}', sppi_project, summary,
+                                            expected_url=redmine_url)
         for issue_id, task in linked.items():
             if issue_id not in attempted and not redmine.ti_is_closed(task['status']):
                 save(issue_id)
@@ -4602,6 +4670,8 @@ class MainWindow(QMainWindow, Async):
                 completed(result, error)
             if not error and refresh_board:
                 self.refresh()
+                if self.summary_visible():
+                    self.load_project_summary()
             self.update_board_controls()
         self.work(lambda: fn(rid), done)
 

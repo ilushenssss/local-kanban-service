@@ -131,7 +131,17 @@ def card_fields(bug):
         card['assigned_to_name'] = name.strip()
     if bug.get('cf_time_limit'):
         card['cf_time_limit'] = deadline_value(bug['cf_time_limit'])
+    for key in ('status', 'creation_time', 'last_change_time'):
+        if bug.get(key):
+            card[key] = bug[key]
     return card
+
+
+def summary_fields(bug):
+    card = card_fields(bug)
+    return {'created_at': card.get('creation_time'), 'updated_at': card.get('last_change_time'),
+            'assignee_id': card.get('assigned_to'), 'assignee': card.get('assigned_to_name') or card.get('assigned_to'),
+            'status': card.get('status')}
 
 
 def board_card(raw, number, employees):
@@ -366,7 +376,7 @@ def require_deadline_confirmation(expected, response, current):
         raise BugzillaError('Bugzilla не подтвердила новый срок. Проверьте дату на странице бага перед повтором.')
 
 
-def search_board_bugs(url, project, board, employees, *, login, password):
+def search_board_bugs(url, project, board, employees, *, login, password, summary=None):
     names = employee_names(employees)
     if not names:
         raise BugzillaError('В employees.json нет сотрудников для выгрузки багов.')
@@ -389,12 +399,18 @@ def search_board_bugs(url, project, board, employees, *, login, password):
                 continue
             params = {'product': item['name'], 'version': version, 'limit': 0,
                       'include_fields': ['id', 'product', 'version', 'assigned_to', 'assigned_to.real_name', 'status',
+                                         'creation_time', 'last_change_time', 'assigned_to_detail',
                                          'summary', 'cf_event_1', 'cf_cr_num', 'cf_time_limit']}
             result = xml_request(parts, 'Bug.search', params, login, password, response_timeout=BULK_RESPONSE_TIMEOUT)
             for bug in response_list(result, 'bugs'):
-                if (not is_closed(bug) and project_key in str(bug.get('product') or '').casefold()
-                        and board_key in str(bug.get('version') or '').casefold() and matches_employee(bug, names)):
-                    cards[bug_number(bug['id'])] = card_fields(bug)
+                if (project_key not in str(bug.get('product') or '').casefold()
+                        or board_key not in str(bug.get('version') or '').casefold()):
+                    continue
+                number = bug_number(bug['id'])
+                if summary is not None:
+                    summary[number] = summary_fields(bug)
+                if not is_closed(bug) and matches_employee(bug, names):
+                    cards[number] = card_fields(bug)
     return dict(sorted(cards.items(), key=lambda item: (len(item[0]), item[0])))
 
 
@@ -407,6 +423,7 @@ def refresh_board_bugs(url, numbers, employees, *, login, password, keep_unavail
         batch = numbers[offset:offset + 100]
         params = {'ids': batch, 'permissive': True,
                   'include_fields': ['id', 'assigned_to', 'assigned_to.real_name', 'status',
+                                     'creation_time', 'last_change_time', 'assigned_to_detail',
                                      'summary', 'cf_event_1', 'cf_cr_num', 'cf_time_limit']}
         response = xml_request(parts, 'Bug.get', params, login, password)
         for fault in response.get('faults', []):
