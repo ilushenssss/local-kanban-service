@@ -311,6 +311,8 @@ assert window.isVisible()
         QTest.keyClick(chat.input, Qt.Key_Return)
         sender_id = self.store.profile()['id']
         wait_for(lambda: receiver.private_chat_button.unread == 1 and bool(chat.timeline.bubbles))
+        stamp = next(iter(chat.outgoing_stamps.values()))
+        self.assertEqual(stamp.toolTip(), 'Доставлено')
         inbox_dialog = receiver.private_chats.dialog
         self.assertFalse(inbox_dialog.isVisible())
         self.assertIn('Непрочитанных сообщений: 1', receiver.private_chat_button.accessibleName())
@@ -318,7 +320,8 @@ assert window.isVisible()
         inbox = inbox_dialog.conversations[sender_id]
         self.assertTrue(inbox_dialog.isVisible())
         self.assertIs(inbox_dialog.stack.currentWidget(), inbox)
-        self.assertEqual(receiver.private_chat_button.unread, 0)
+        wait_for(lambda: receiver.private_chat_button.unread == 0 and stamp.toolTip() == 'Прочитано')
+        self.assertTrue(stamp.text().endswith('✓✓'))
         outgoing, out_body = chat.timeline.bubbles[0]
         incoming, in_body = inbox.timeline.bubbles[0]
         self.assertEqual((out_body.toPlainText(), in_body.toPlainText()), (body, body))
@@ -2250,6 +2253,123 @@ assert window.isVisible()
             w.notifications.poll()
             wait_for(lambda: not w.notifications.loading)
             self.assertEqual(w.notification_button.text(), str(page + 1))
+
+    def test_project_alignment_and_board_chat_readers_inside_window(self):
+        from PyQt5.QtWidgets import QListWidget, QMenu
+
+        project = self.store.board_action('Разработка / ' + 'Очень длинное название доски ' * 10)
+        self.grant_all(project)
+        message = self.store.team_send('Контекст сообщения', board_id=project)
+        colleague = Store(self.store.folder, 'colleague')
+        colleague.team_mark_read(message, project)
+        with patch('kanban.ui.Store', return_value=self.store):
+            w = MainWindow(str(self.store.folder))
+            self.windows.append(w)
+            w.resize(900, 600)
+            w.show()
+            wait_for(lambda: not w.loading and project in w.board_items)
+        w.select_tree_board(w.board_items[project], 0)
+        wait_for(lambda: not w.loading and w.project_sections_board == project)
+        bar = w.project_sections.tabBar()
+        left = bar.mapTo(w, bar.tabRect(0).topLeft()).x()
+        self.assertEqual(left, w.assignee_filter.mapTo(w, QPoint()).x())
+        self.assertEqual(left, w.card_lists[0].parentWidget().mapTo(w, QPoint()).x())
+        chat = w.messenger
+        chat.open_chat()
+        wait_for(lambda: message in chat.message_tables.values())
+        APP.processEvents()
+        self.assertTrue(w.centralWidget().geometry().contains(chat.geometry()))
+        self.assertLess(chat.geometry().bottom(), w.workspace_footer.mapTo(w, QPoint()).y())
+        self.assertTrue(chat.title_label.text().endswith('…'))
+
+        def context(menu, _position):
+            action = next(action for action in menu.actions() if action.text() == 'Кто прочитал…')
+            action.trigger()
+
+        opened = []
+
+        def readers(dialog):
+            listing = dialog.findChild(QListWidget)
+            opened.extend(listing.item(i).text() for i in range(listing.count()))
+            return QDialog.Rejected
+
+        cursor = chat.timeline.textCursor()
+        cursor.setPosition(next(key for key, value in chat.message_tables.items() if value == message))
+        with patch.object(QMenu, 'exec_', new=context), patch.object(QDialog, 'exec_', new=readers):
+            chat.message_menu(chat.timeline.cursorRect(cursor).center())
+            wait_for(lambda: not w.jobs)
+        self.assertEqual(opened, ['colleague'])
+
+    def test_bug_analysis_report_manually_marks_comments_and_exports_one_row_per_bug(self):
+        import csv
+        from datetime import date
+        from kanban.bug_report import BugAnalysisReport
+
+        dialog = BugAnalysisReport()
+        self.windows.append(dialog)
+        dialog.show()
+        self.assertFalse(dialog.export.isEnabled())
+        base = {'bug': '17', 'title': 'Задача', 'product': 'Проект', 'author': 'colleague',
+                'stamp': '2026-10-10T11:10:00Z', 'text': 'Проверил сценарий', 'url': 'https://bugs.test/show_bug.cgi?id=17#c1'}
+        dialog.set_results([dict(base, id=1), dict(base, id=2, text='Повторная проверка', url=base['url'][:-1] + '2'),
+                            dict(base, id=3, bug='21')], date(2026, 10, 1), date(2026, 10, 31), 'UTC')
+        self.assertEqual(dialog.comment.toPlainText(), 'Проверил сценарий')
+        self.assertEqual(dialog.table.item(0, 4).text(), 'Не проверен')
+        dialog.set_decision(1)
+        dialog.table.setCurrentCell(1, 0)
+        dialog.set_decision(1)
+        dialog.table.setCurrentCell(2, 0)
+        dialog.set_decision(2)
+        path = Path(self.tmp.name) / 'analysis.csv'
+        with patch.object(QFileDialog, 'getSaveFileName', return_value=(str(path), 'CSV')):
+            dialog.export.click()
+        with path.open(encoding='utf-8-sig', newline='') as source:
+            rows = list(csv.reader(source, delimiter=';'))
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[1][0], '17')
+        self.assertIn('#c1', rows[1][5])
+        self.assertIn('#c2', rows[1][5])
+
+    def test_project_bug_report_fetches_from_summary_with_existing_session(self):
+        from datetime import date
+        from kanban.bug_report import BugAnalysisReport
+
+        project = self.store.board_action('Разработка / 2.0')
+        config = {'url': 'https://bugs.test', 'domain': 'example.test'}
+        self.store.set_connection_settings(bugzilla_config=config)
+        with patch('kanban.ui.Store', return_value=self.store):
+            w = MainWindow(str(self.store.folder))
+            self.windows.append(w)
+            w.show()
+            wait_for(lambda: not w.loading and project in w.board_items)
+        w.installation_base = Path(self.tmp.name)
+        (w.installation_base / 'employees.json').write_text('["colleague"]', encoding='utf-8')
+        w.select_tree_board(w.board_items[project], 0)
+        wait_for(lambda: not w.loading and w.project_sections_board == project)
+        w.project_sections.setCurrentWidget(w.project_summary)
+        wait_for(lambda: not w.loading and not w.jobs)
+        w.bugzilla_session = (config['url'], 'tester@example.test', 'test-password')
+        rows = [{'bug': '17', 'id': 47, 'title': 'Баг в отчёте', 'product': 'Разработка', 'author': 'colleague',
+                 'stamp': '2026-10-05T12:00:00Z', 'text': 'Результат проверки', 'url': 'https://bugs.test/show_bug.cgi?id=17'}]
+
+        def review(dialog):
+            dialog.show()
+            dialog.start.set_value('2026-10-01')
+            dialog.end.set_value('2026-10-31')
+            dialog.fetch.click()
+            wait_for(lambda: dialog.rows == rows)
+            self.assertEqual(dialog.comment.toPlainText(), 'Результат проверки')
+            return QDialog.Rejected
+
+        with patch.object(BugAnalysisReport, 'exec_', new=review), \
+                patch('kanban.bugzilla.department_comments', return_value=rows) as load:
+            report = next(button for button in w.project_summary.findChildren(QPushButton)
+                          if button.text() == 'Отчёт по анализу багов')
+            report.click()
+            self.assertEqual(load.call_args.args[:6],
+                             (config['url'], 'Разработка', ['colleague'], config['domain'],
+                              date(2026, 10, 1), date(2026, 10, 31)))
+            self.assertEqual(load.call_args.kwargs['login'], 'tester@example.test')
 
     def test_project_summary_filters_only_summary_and_shows_errors_and_status_details(self):
         board = self.store.board_action('Разработка / 2.0-218')

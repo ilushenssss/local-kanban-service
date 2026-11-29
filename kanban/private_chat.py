@@ -84,9 +84,10 @@ class PrivateChatHandler(socketserver.BaseRequestHandler):
 
 
 class PrivateChatTransport:
-    def __init__(self, store, deliver):
+    def __init__(self, store, deliver, read_receipt=None):
         self.store = store
         self.deliver = deliver
+        self.read_receipt = read_receipt
         self.session = uuid4().bytes
         self.seen = OrderedDict()
         self.lock = threading.Lock()
@@ -127,11 +128,17 @@ class PrivateChatTransport:
                 self.server = None
 
     def send(self, user_id, message_id, text):
-        if self.stopped.is_set() or self.user_id is None:
-            raise ValueError('Личная переписка сейчас недоступна.')
         encoded = text.encode('utf-8')
         if not encoded or len(encoded) > MAX_TEXT:
             raise ValueError('Сообщение пустое или слишком длинное.')
+        self.send_packet(user_id, message_id, encoded)
+
+    def send_receipt(self, user_id, message_id):
+        self.send_packet(user_id, message_id, b'')
+
+    def send_packet(self, user_id, message_id, encoded):
+        if self.stopped.is_set() or self.user_id is None:
+            raise ValueError('Личная переписка сейчас недоступна.')
         peer, _ = self.store.private_chat_peer(user_id)
         local, _ = self.store.private_chat_peer(self.user_id)
         if local['session'] != self.endpoint['session']:
@@ -163,15 +170,19 @@ class PrivateChatTransport:
         if peer.get('version') != PROTOCOL_VERSION or peer['session'] != sender_session.hex():
             raise ValueError('Сеанс отправителя изменился.')
         body = frame[HEADER.size:]
-        if not 16 < len(body) <= 16 + MAX_TEXT:
+        if not 16 <= len(body) <= 16 + MAX_TEXT:
             raise ValueError('Недопустимый размер сообщения.')
         message_id, text = body[:16], body[16:].decode('utf-8')
+        if not text:
+            if self.read_receipt is not None:
+                self.read_receipt(self, sender_id, message_id)
+            return message_id
         with self.lock:
             if self.stopped.is_set():
                 raise ValueError('Сеанс личной переписки закрыт.')
             key = (sender_id, message_id)
             if key not in self.seen:
-                self.deliver(self, sender_id, name, text)
+                self.deliver(self, sender_id, name, text, message_id)
                 self.seen[key] = None
                 if len(self.seen) > 1024:
                     self.seen.popitem(last=False)
@@ -244,6 +255,7 @@ class MessageTimeline(QScrollArea):
         self.rows.insertWidget(self.rows.count() - 1, row)
         if at_end or outgoing:
             self.follow.start(0)
+        return stamp
 
     def fit_bubble(self, bubble, body):
         natural = max(map(body.fontMetrics().horizontalAdvance, body.toPlainText().splitlines() or ['']))
@@ -272,6 +284,11 @@ class PrivateConversation(QWidget):
     def __init__(self, name, send, parent):
         super().__init__(parent)
         self.retry = None
+        self.pending_receipts = []
+        self.ready_receipts = []
+        self.receipts_in_flight = False
+        self.outgoing_stamps = {}
+        self.early_read = None
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
@@ -367,6 +384,7 @@ class PrivateChatLauncher(QPushButton):
 
 class PrivateChatDialog(QDialog):
     unread_changed = pyqtSignal(int)
+    conversation_read = pyqtSignal('qint64')
 
     def __init__(self, new_chat, parent):
         super().__init__(parent)
@@ -413,6 +431,8 @@ class PrivateChatDialog(QDialog):
             item.setData(Qt.UserRole + 1, name)
             item.setToolTip(name)
             self.peers.addItem(item)
+            chat.timeline.verticalScrollBar().valueChanged.connect(lambda _: self.mark_current_read())
+            chat.timeline.follow.timeout.connect(self.mark_current_read)
         return chat
 
     def select(self, item, previous=None):
@@ -426,11 +446,16 @@ class PrivateChatDialog(QDialog):
 
     def mark_current_read(self):
         item = self.peers.currentItem()
-        if item is None or self.unread.pop(item.data(Qt.UserRole), None) is None:
+        if item is None or not self.isVisible() or self.isMinimized() or not self.isActiveWindow():
+            return
+        user_id = item.data(Qt.UserRole)
+        bar = self.conversations[user_id].timeline.verticalScrollBar()
+        if bar.value() < bar.maximum() - 4 or self.unread.pop(user_id, None) is None:
             return
         item.setText(item.data(Qt.UserRole + 1))
         item.setData(Qt.AccessibleDescriptionRole, None)
         self.unread_changed.emit(sum(self.unread.values()))
+        self.conversation_read.emit(user_id)
 
     def changeEvent(self, event):
         super().changeEvent(event)
@@ -461,7 +486,8 @@ class PrivateChatDialog(QDialog):
 
 
 class PrivateChats(QObject):
-    delivered = pyqtSignal(object, 'qint64', str, str)
+    delivered = pyqtSignal(object, 'qint64', str, str, object)
+    read_received = pyqtSignal(object, 'qint64', object)
     unread_changed = pyqtSignal(int)
 
     def __init__(self, window):
@@ -475,11 +501,12 @@ class PrivateChats(QObject):
         self.timer.setInterval(60_000)
         self.timer.timeout.connect(self.renew)
         self.delivered.connect(self.receive)
+        self.read_received.connect(self.receive_receipt)
 
     def start(self, store):
         if self.transport is not None:
             return
-        transport = self.transport = PrivateChatTransport(store, self.delivered.emit)
+        transport = self.transport = PrivateChatTransport(store, self.delivered.emit, self.read_received.emit)
         self.error = ''
 
         def done(_, error):
@@ -506,6 +533,9 @@ class PrivateChats(QObject):
                 transport.stop()
                 self.ready = False
                 self.error = 'Личная переписка активна в другом сеансе TeamSync.'
+            elif self.transport is transport and not error and self.dialog is not None:
+                for peer_id in self.dialog.conversations:
+                    self.flush_receipts(peer_id)
 
         self.window.work(transport.renew, done)
 
@@ -525,6 +555,7 @@ class PrivateChats(QObject):
         if self.dialog is None:
             self.dialog = PrivateChatDialog(lambda: self.window.open_catalog('users'), self.window)
             self.dialog.unread_changed.connect(self.unread_changed.emit)
+            self.dialog.conversation_read.connect(self.send_receipts)
         return self.dialog
 
     def conversation(self, user_id, name):
@@ -538,13 +569,65 @@ class PrivateChats(QObject):
         self.conversation(user_id, name)
         self.dialog.show_conversation(user_id)
 
-    def receive(self, transport, user_id, name, text):
+    def receive(self, transport, user_id, name, text, message_id):
         if self.transport is transport and not self.window.access_restricted:
             chat = self.conversation(user_id, name)
-            if (not self.dialog.isVisible() or self.dialog.isMinimized() or not self.dialog.isActiveWindow()
-                    or self.dialog.stack.currentWidget() is not chat):
-                self.dialog.mark_unread(user_id)
+            chat.pending_receipts.append(message_id)
+            self.dialog.mark_unread(user_id)
             chat.timeline.append_message(text, outgoing=False)
+            QTimer.singleShot(0, self.dialog.mark_current_read)
+
+    def send_receipts(self, user_id):
+        chat = self.dialog.conversations[user_id]
+        chat.ready_receipts.extend(chat.pending_receipts)
+        chat.pending_receipts.clear()
+        self.flush_receipts(user_id)
+
+    def flush_receipts(self, user_id):
+        transport = self.transport
+        chat = self.dialog.conversations[user_id]
+        if not transport or not chat.ready_receipts or chat.receipts_in_flight:
+            return
+        messages, chat.ready_receipts = chat.ready_receipts, []
+        chat.receipts_in_flight = True
+
+        def deliver():
+            for index, message_id in enumerate(messages):
+                try:
+                    transport.send_receipt(user_id, message_id)
+                except (OSError, ValueError):
+                    return messages[index:]
+            return []
+
+        def done(remaining, error):
+            if self.transport is not transport:
+                return
+            chat.receipts_in_flight = False
+            if error or remaining:
+                chat.ready_receipts[:0] = messages if error else remaining
+            else:
+                self.flush_receipts(user_id)
+
+        self.window.work(deliver, done, background=True)
+
+    @staticmethod
+    def mark_stamp(stamp, read):
+        stamp.setText(stamp.text().split(' ')[0] + (' ✓✓' if read else ' ✓'))
+        label = 'Прочитано' if read else 'Доставлено'
+        stamp.setToolTip(label)
+        stamp.setAccessibleName(label)
+
+    def receive_receipt(self, transport, user_id, message_id):
+        if self.transport is not transport or not self.dialog or self.window.access_restricted:
+            return
+        chat = self.dialog.conversations.get(user_id)
+        if not chat:
+            return
+        stamp = chat.outgoing_stamps.get(message_id)
+        if stamp is not None:
+            self.mark_stamp(stamp, True)
+        elif chat.retry and chat.retry[1] == message_id:
+            chat.early_read = message_id
 
     def send(self, user_id, chat):
         text = chat.input.toPlainText().strip()
@@ -567,7 +650,10 @@ class PrivateChats(QObject):
             if error:
                 chat.status.setText(str(error))
                 return
-            chat.timeline.append_message(text, outgoing=True)
+            stamp = chat.timeline.append_message(text, outgoing=True)
+            chat.outgoing_stamps[message_id] = stamp
+            self.mark_stamp(stamp, chat.early_read == message_id)
+            chat.early_read = None
             chat.input.clear()
             chat.status.clear()
             chat.retry = None

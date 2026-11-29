@@ -15,8 +15,10 @@ class PrivateChatTest(unittest.TestCase):
             bob_id = alice.save_user('bob', 'Борис')
             bob = Store(folder, 'bob')
             inbox = []
-            sender = PrivateChatTransport(alice, lambda *args: None)
-            recipient = PrivateChatTransport(bob, lambda _, user, name, text: inbox.append((user, name, text)))
+            receipts = []
+            sender = PrivateChatTransport(alice, lambda *args: None,
+                                          lambda _, user, number: receipts.append((user, number)))
+            recipient = PrivateChatTransport(bob, lambda _, user, name, text, number: inbox.append((user, name, text, number)))
             sender.start()
             try:
                 with self.assertRaisesRegex(ValueError, 'недоступен'):
@@ -29,7 +31,10 @@ class PrivateChatTest(unittest.TestCase):
                     sender.send(bob_id, message_id, message)
                 self.assertEqual(receive.call_count, 2)
                 self.assertEqual(receive.call_args.args[0][HEADER.size:], message_id + message.encode('utf-8'))
-                self.assertEqual(inbox, [(alice.profile()['id'], 'alice', message)])
+                self.assertEqual(inbox, [(alice.profile()['id'], 'alice', message, message_id)])
+                self.assertFalse(receipts)
+                recipient.send_receipt(alice.profile()['id'], message_id)
+                self.assertEqual(receipts, [(bob_id, message_id)])
                 self.assertNotIn('public', alice.private_chat_peer(bob_id)[0])
                 self.assertNotIn(message.encode('utf-8'), alice.db.read_bytes())
                 alice.set_user_restricted(bob_id, True)

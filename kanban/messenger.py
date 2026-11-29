@@ -1,10 +1,10 @@
 """Shared local team chat, separate from task discussions; no network services."""
 import uuid
-from PyQt5.QtCore import Qt, QTimer, QSize, QUrl, QByteArray, QBuffer, QIODevice, pyqtSignal
-from PyQt5.QtGui import QImage, QPixmap, QTextDocument
-from PyQt5.QtWidgets import QApplication, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QTextEdit, QTextBrowser, QDialog, QDialogButtonBox
+from PyQt5.QtCore import Qt, QTimer, QSize, QUrl, QByteArray, QBuffer, QIODevice, QPoint, pyqtSignal
+from PyQt5.QtGui import QImage, QPixmap, QTextDocument, QTextTable
+from PyQt5.QtWidgets import QAction, QApplication, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QTextEdit, QTextBrowser, QDialog, QDialogButtonBox, QListWidget, QSizePolicy
 from .theme import TOKENS, set_symbol
-from .widgets import MessageEdit
+from .widgets import ElidedLabel, MessageEdit
 from .presentation import comments_html
 from .stickers import prepare_sticker
 from .avatars import avatar_resources
@@ -76,6 +76,7 @@ class Messenger(QWidget):
         self.read_cursor = 0
         self.retry = None
         self.markup = None
+        self.message_tables = {}
         self.stickers = {}
         self.missing_stickers = set()
         self.sticker = None
@@ -86,7 +87,10 @@ class Messenger(QWidget):
         self.bubble.clicked.connect(self.open_chat)
         layout = QVBoxLayout(self)
         top = QHBoxLayout()
-        title = QLabel('Чат · ' + board_name if board_id else 'Выберите доску для чата')
+        title = ElidedLabel()
+        title.setTextFormat(Qt.PlainText)
+        title.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        title.setText('Чат · ' + board_name if board_id else 'Выберите доску для чата')
         self.title_label = title
         title.setObjectName('SectionTitle')
         top.addWidget(title, 1)
@@ -102,6 +106,8 @@ class Messenger(QWidget):
         self.timeline.anchorClicked.connect(self.view_profile)
         self.timeline.anchorClicked.connect(self.view_task)
         self.timeline.setReadOnly(True)
+        self.timeline.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.timeline.customContextMenuRequested.connect(self.message_menu)
         layout.addWidget(self.timeline, 1)
         self.input = StickerInput()
         self.input.imagePasted.connect(self.paste_sticker)
@@ -137,6 +143,7 @@ class Messenger(QWidget):
         self.preview.hide()
         self.status = QLabel()
         self.status.setWordWrap(True)
+        self.status.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         self.status.setTextFormat(Qt.PlainText)
         layout.addWidget(self.status)
         self.timeline.verticalScrollBar().valueChanged.connect(lambda: QTimer.singleShot(0, self.mark_read))
@@ -178,15 +185,20 @@ class Messenger(QWidget):
 
     def reposition(self):
         w = self.window
-        self.setGeometry(max(0, w.width()-392), 60, 376,
-                         max(260, w.height() - w.workspace_footer.height() - 64))
+        bounds = w.centralWidget().geometry().adjusted(12, 8, -16, -8)
+        bottom = min(bounds.bottom(), w.workspace_footer.mapTo(w, QPoint()).y() - 8)
+        top = max(bounds.top(), min(60, bottom - self.minimumSizeHint().height() + 1))
+        width = min(376, bounds.width())
+        if width > 0 and bottom >= top:
+            self.setGeometry(bounds.right() - width + 1, top, width, bottom - top + 1)
         self.raise_()
 
     def open_chat(self):
         if not self.active:
             return
-        self.show()
         self.missing_stickers.clear()
+        self.reposition()
+        self.show()
         self.reposition()
         self.end()
         self.poll()
@@ -263,10 +275,54 @@ class Messenger(QWidget):
         bottom = bar.value() >= bar.maximum()-4
         position = bar.value()
         self.timeline.setHtml(markup)
+        frames = (frame for frame in self.timeline.document().rootFrame().childFrames() if isinstance(frame, QTextTable))
+        self.message_tables = {frame.firstPosition(): message['id'] for frame, message in zip(frames, self.messages)}
         self.markup = markup
         bar.setValue(bar.maximum() if bottom else position)
         if bottom:
             QTimer.singleShot(0, self.end)
+
+    def message_menu(self, position):
+        table = self.timeline.cursorForPosition(position).currentTable()
+        message_id = self.message_tables.get(table.firstPosition()) if table else None
+        menu = self.timeline.createStandardContextMenu(position)
+        if message_id is not None:
+            action = menu.actions()[0] if menu.actions() else None
+            menu.insertSeparator(action)
+            readers = QAction('Кто прочитал…', menu)
+            readers.triggered.connect(lambda: self.show_readers(message_id))
+            menu.insertAction(menu.actions()[0], readers)
+        menu.exec_(self.timeline.viewport().mapToGlobal(position))
+        menu.deleteLater()
+
+    def show_readers(self, message_id):
+        store = self.window.store
+        if not store or not self.active or self.window.access_restricted:
+            return
+
+        def done(names, error):
+            if self.window.store is not store or not self.active or not self.isVisible() or self.window.access_restricted:
+                return
+            if error:
+                self.status.setText(str(error))
+                return
+            dialog = QDialog(self)
+            dialog.setWindowTitle('Прочитали сообщение')
+            layout = QVBoxLayout(dialog)
+            if names:
+                listing = QListWidget()
+                listing.addItems(names)
+                layout.addWidget(listing)
+            else:
+                layout.addWidget(QLabel('Пока никто не прочитал сообщение.'))
+            actions = QDialogButtonBox()
+            close = actions.addButton('Закрыть', QDialogButtonBox.RejectRole)
+            close.clicked.connect(dialog.reject)
+            layout.addWidget(actions)
+            dialog.exec_()
+            dialog.deleteLater()
+
+        self.window.work(lambda: store.team_message_readers(self.board_id, message_id), done)
 
     def view_task(self, url):
         if url.scheme() != 'board-task' or not self.active or not self.window.store:

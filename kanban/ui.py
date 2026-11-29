@@ -15,15 +15,16 @@ from PyQt5.QtWidgets import (QApplication, QMainWindow, QWidget, QHBoxLayout, QV
     QListWidget, QListWidgetItem, QPushButton, QLabel, QLineEdit, QTextEdit, QTextBrowser, QPlainTextEdit, QComboBox,
     QCheckBox, QDialog, QDialogButtonBox, QFormLayout, QGridLayout, QMessageBox, QInputDialog,
     QScrollArea, QFileDialog, QTabWidget, QTableWidget, QTableWidgetItem, QHeaderView, QMenu, QTabBar, QSplitter, QTreeWidget, QTreeWidgetItem, QSizePolicy)
-from .store import Store, Busy, Conflict, AccessRestricted, DatabaseTooNew, ACTIVITY_INTERVAL_SECONDS
+from .store import Store, Busy, Conflict, AccessDenied, AccessRestricted, DatabaseTooNew, ACTIVITY_INTERVAL_SECONDS
 from . import bugzilla, installation, redmine
-from .widgets import RegistrySelection, DateField, ChecklistEditor, PriorityCombo, PrioritySelector, MessageEdit, FitComboBox
+from .widgets import RegistrySelection, DateField, ChecklistEditor, PriorityCombo, PrioritySelector, MessageEdit, FitComboBox, ElidedLabel
 from .presentation import history_html, date_text, comments_html
 from .cards import Cards, EXPANDED_ROLE, DETAILS_ROLE, set_card_notice, update_cards
 from .identification import IdentificationPage
 from .bugzilla_page import BugEditDialog, BugzillaPage
+from .bug_report import BugAnalysisReport
 from .statistics import StatisticsPage
-from .project_summary import ProjectSummaryPage, summarize_project
+from .project_summary import ProjectSummaryPage, creation_day, summarize_project
 from .uot import UotBoard
 from .my_tasks import MyTasksPage
 from .board_views import BoardView, ProjectList, display_switch
@@ -38,27 +39,6 @@ from .spellcheck import SpellTextEdit, SpellLineEdit, spell_engine
 from .stickers import MAX_SOURCE
 from .sticker_pack import StickerPackDialog
 from .theme import apply_theme, theme_settings, symbol_icon, set_symbol, NAVIGATION, STAGE_COLORS
-
-
-class ElidedLabel(QLabel):
-    """Keep long board names readable without expanding the header."""
-    def setText(self, text):
-        self.full_text = text
-        self.setToolTip(text)
-        self.render_text()
-
-    def render_text(self):
-        super().setText(self.fontMetrics().elidedText(getattr(self, 'full_text', ''), Qt.ElideRight,
-                                                      max(0, self.contentsRect().width() - 2)))
-
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
-        self.render_text()
-
-    def changeEvent(self, event):
-        super().changeEvent(event)
-        if event.type() in (QEvent.FontChange, QEvent.StyleChange):
-            self.render_text()
 
 
 class QuietStatus(QLabel):
@@ -132,9 +112,10 @@ class Async:
     def init_async(self):
         self.jobs = set()
 
-    def work(self, fn, callback):
+    def work(self, fn, callback, *, background=False):
         job = Job(fn)
-        self.jobs.add(job)
+        if not background:
+            self.jobs.add(job)
         def done(result, error):
             self.jobs.discard(job)
             callback(result, error)
@@ -1627,6 +1608,7 @@ class MainWindow(QMainWindow, Async):
         self.project_summary = ProjectSummaryPage()
         self.summary_request = 0
         self.project_summary.requested.connect(self.load_project_summary)
+        self.project_summary.bug_report_requested.connect(self.open_bug_analysis_report)
         self.project_sections.addTab(self.project_summary, 'Сводка')
         for index, name in enumerate(('board', 'doc', 'bug')):
             self.project_sections.setTabIcon(index, symbol_icon(name, color='#718B96'))
@@ -1902,6 +1884,67 @@ class MainWindow(QMainWindow, Async):
                 page.update_results(result)
 
         self.work(read, done)
+
+    def open_bug_analysis_report(self):
+        from PyQt5 import sip
+
+        store, board_id, config = self.store, self.board_id, self.bugzilla_config
+        if not store or self.access_restricted or board_id is None or board_id != self.project_sections_board:
+            return
+        if not config['url'] or not config['domain']:
+            self.status.setText('Укажите адрес и домен Bugzilla в «Настройки → Подключение…».')
+            return
+        dialog = BugAnalysisReport(self)
+        dialog.setWindowTitle('Отчёт по анализу багов · ' + self.board_items[board_id].parent().text(0))
+
+        def fetch(start, end):
+            login = self.bugzilla_login_for(config)
+            scope = config['url'], login
+            epoch = self.password_epochs['bugzilla']
+            credentials = self.prompt_bugzilla_export(login, self.bugzilla_password(scope), 'bulk')
+            if credentials is None:
+                return
+            _, password, remember = credentials
+            dialog.set_loading(True)
+
+            def read():
+                context = store.bug_report_context(board_id, config)
+                project, timezone = context
+                zone = QTimeZone(timezone.encode('utf-8'))
+                if not zone.isValid():
+                    zone = QTimeZone.utc()
+                employees = installation.load_redmine_employees(self.redmine_config_base())
+                rows = bugzilla.department_comments(config['url'], project, employees, config['domain'], start, end,
+                                                   lambda stamp: creation_day(stamp, zone), login=login, password=password)
+                if store.bug_report_context(board_id, config) != context:
+                    raise ValueError('Настройки проекта изменились. Повторите загрузку.')
+                return rows, timezone
+
+            def done(result, error):
+                if sip.isdeleted(dialog) or not dialog.isVisible() or self.store is not store or self.access_restricted:
+                    return
+                dialog.set_loading(False)
+                if error:
+                    if isinstance(error, bugzilla.BugzillaAuthError):
+                        self.reject_bugzilla_password(scope, password)
+                    if isinstance(error, AccessRestricted):
+                        self.set_access_restricted(True)
+                        return
+                    if isinstance(error, AccessDenied):
+                        dialog.set_results([], start, end, 'UTC')
+                    dialog.status.setText(error_text(error))
+                    return
+                self.bugzilla_session = (*scope, password)
+                rows, timezone = result
+                dialog.set_results(rows, start, end, timezone)
+                if remember:
+                    dialog.status.setText(dialog.status.text() + self.remember_password('bugzilla', epoch, *scope, password))
+
+            self.work(read, done)
+
+        dialog.requested.connect(fetch)
+        dialog.exec_()
+        dialog.deleteLater()
 
     def update_board_controls(self):
         empty_section = self.pages.currentIndex() == 0 and self.project_sections.currentIndex() != 0
@@ -3474,7 +3517,8 @@ class MainWindow(QMainWindow, Async):
             board.setObjectName('BoardCanvas')
             row = QHBoxLayout(board)
             row.setSizeConstraint(QHBoxLayout.SetMinimumSize)
-            row.setContentsMargins(4, 6, 4, 6)
+            inset = 0 if structure[2] else 4
+            row.setContentsMargins(inset, 6, inset, 6)
             row.setSpacing(12)
             self.card_lists = []
             for column_index, column in enumerate(columns):

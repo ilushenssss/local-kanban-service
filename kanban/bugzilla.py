@@ -285,6 +285,87 @@ def read_bug_comments(url, bug_id, *, login, password):
     return response_list(bug, 'comments')
 
 
+def department_comments(url, project, employees, domain, start, end, calendar_day, *, login, password):
+    """Return individual comments posted by department members, including on closed bugs."""
+    from datetime import timedelta
+
+    parts = parse_url(url)
+    configured = employee_names(employees)
+    if not configured:
+        raise BugzillaError('Добавьте логины сотрудников отдела в employees.json.')
+    # Widen the server-side lower bound to cover all team time zones.
+    lower = max(date.min + timedelta(days=2), start) - timedelta(days=2)
+    since = client.DateTime(datetime.combine(lower, datetime.min.time()))
+
+    def query(method, params):
+        return xml_request(parts, method, params, login, password, response_timeout=BULK_RESPONSE_TIMEOUT)
+
+    def identity(value):
+        return value.casefold() if '@' in value else bugzilla_login(value, domain).casefold()
+
+    authors = set()
+    for entry in dict.fromkeys(configured):
+        if ' ' not in entry:
+            authors.add(identity(entry))
+            continue
+        matches = response_list(query('User.get', {'match': [entry], 'include_fields': ['name', 'real_name']}), 'users')
+        wanted = sorted(entry.split())
+        exact = {person['name'] for person in matches if person.get('name')
+                 and sorted((person.get('real_name') or '').casefold().split()) == wanted}
+        if len(exact) != 1:
+            raise BugzillaError(f'Не удалось однозначно найти сотрудника «{entry}». Укажите его логин в employees.json.')
+        authors.add(identity(exact.pop()))
+
+    ids = response_list(query('Product.get_accessible_products', {}), 'ids')
+    if not ids:
+        return []
+    catalog = response_list(query('Product.get', {'ids': ids, 'include_fields': ['name']}), 'products')
+    records = {}
+    for product in dict.fromkeys(item['name'] for item in catalog if project.casefold() in item['name'].casefold()):
+        offset = 0
+        seen = set()
+        while True:
+            batch = response_list(query('Bug.search', {
+                'product': product, 'last_change_time': since, 'limit': 100, 'offset': offset,
+                'include_fields': ['id', 'summary', 'product'],
+            }), 'bugs')
+            if not batch:
+                break
+            numbers = {bug_number(bug['id']) for bug in batch}
+            if not numbers - seen:
+                raise BugzillaError('Bugzilla повторила страницу поиска. Отчёт не сформирован.')
+            seen.update(numbers)
+            records.update((bug_number(bug['id']), bug) for bug in batch if bug.get('product') == product)
+            offset += len(batch)
+    rows = []
+    numbers = sorted(records, key=int)
+    for offset in range(0, len(numbers), 25):
+        batch = numbers[offset:offset + 25]
+        result = query('Bug.comments', {'ids': [int(number) for number in batch], 'new_since': since})
+        for number in batch:
+            comments = result.get('bugs', {}).get(number)
+            if not isinstance(comments, dict):
+                raise BugzillaError(f'Bugzilla не вернула комментарии к багу #{number}.')
+            for comment in response_list(comments, 'comments'):
+                author = (comment.get('creator') or '').strip()
+                if identity(author) not in authors or comment.get('count') in (0, '0'):
+                    continue
+                stamp = comment.get('creation_time') or comment.get('time')
+                if isinstance(stamp, datetime):
+                    stamp = stamp.isoformat()
+                day = calendar_day(stamp)
+                if day is None:
+                    raise BugzillaError(f'Некорректная дата комментария к багу #{number}.')
+                if start <= day <= end:
+                    link = bug_page_url(url, number)
+                    if str(comment.get('count')).isdigit():
+                        link += '#c' + str(comment['count'])
+                    rows.append({'bug': number, 'title': records[number].get('summary') or '',
+                                 'product': records[number]['product'], 'id': comment['id'], 'author': author,
+                                 'stamp': stamp, 'text': comment.get('text') or '', 'url': link})
+    return sorted(rows, key=lambda row: (int(row['bug']), row['id']))
+
+
 def bug_edit_choices(url, bug, employees, *, login, password):
     parts = parse_url(url)
     warnings, actions, assignees = [], None, None

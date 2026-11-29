@@ -79,6 +79,7 @@ def summarize_project(timezone, ti, bugs, period):
 
 class ProjectSummaryPage(QWidget):
     requested = pyqtSignal(tuple)
+    bug_report_requested = pyqtSignal()
 
     def __init__(self):
         super().__init__()
@@ -114,6 +115,9 @@ class ProjectSummaryPage(QWidget):
         actions.addWidget(self.apply_button)
         actions.addWidget(self.reset_button)
         actions.addStretch()
+        report = QPushButton('Отчёт по анализу багов')
+        report.clicked.connect(lambda: self.bug_report_requested.emit())
+        actions.addWidget(report)
         layout.addLayout(actions)
         self.hint = QLabel()
         self.hint.setTextFormat(Qt.PlainText)

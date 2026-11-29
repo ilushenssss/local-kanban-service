@@ -1062,6 +1062,23 @@ class Store:
                                      (board_id,)))
             return {'messages': messages, 'unread': unread, 'avatars': avatars}
 
+    def team_message_readers(self, board_id, message_id):
+        with self.connection() as c:
+            c.execute('BEGIN')
+            board_id = self.chat_board(c, board_id)
+            message = c.execute('SELECT user_id FROM team_messages WHERE board_id=? AND id=?',
+                                (board_id, message_id)).fetchone()
+            if message is None:
+                raise AccessDenied('Сообщение недоступно в этом чате.')
+            prefix = 'board_read:'
+            read_logins = {json.loads(row['key'][len(prefix):])[0] for row in c.execute(
+                "SELECT key FROM settings WHERE key LIKE ? AND CAST(value AS INTEGER)>=?",
+                (prefix + f'%, {board_id}]', message_id))}
+            eligible = c.execute('SELECT u.login,u.display_name FROM users u JOIN boards b ON b.id=? '
+                                 'WHERE u.restricted=0 AND u.id<>? AND (' + self.board_visibility('u.id', 'u.role')
+                                 + ') ORDER BY u.display_name,u.id', (board_id, message['user_id']))
+            return [row['display_name'] for row in eligible if row['login'] in read_logins]
+
     def team_send(self, text, request_id=None, board_id=None):
         if not text.strip():
             raise ValueError('Введите сообщение')
@@ -1666,6 +1683,16 @@ class Store:
                 metadata = json.loads(link['issue_references']).get('summary', {})
                 merge(ti, str(link['issue_id']), dict(metadata, status=link['status']))
         return timezone, ti.values(), bugs.values()
+
+    def bug_report_context(self, board_id, config):
+        with self.connection() as c:
+            c.execute('BEGIN')
+            self.require(c, 'read', board_id)
+            board = c.execute('SELECT name,personal,archived FROM boards WHERE id=?', (board_id,)).fetchone()
+            if not board or not self.project_board(board) or self.bugzilla_settings_in(c) != config:
+                raise AccessDenied('Проект или настройки Bugzilla изменились.')
+            zone = c.execute("SELECT value FROM settings WHERE key='timezone'").fetchone()
+            return board['name'].partition(' / ')[0], zone[0] if zone else 'UTC'
 
     @staticmethod
     def linked_bug_ids(entries):

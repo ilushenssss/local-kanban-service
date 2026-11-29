@@ -32,6 +32,23 @@ class StoreTest(unittest.TestCase):
         r = self.s.save_task(self.base)
         return self.s.detail(r['id'])
 
+    def test_team_message_reader_list_respects_board_and_excludes_sender(self):
+        bob = Store(self.s.folder, 'bob')
+        third = self.s.save_user('third', 'Третий сотрудник')
+        outsider = Store(self.s.folder, 'third')
+        self.s.set_board_access(self.bid, [bob.profile()['id'], third], self.s.profile()['id'])
+        first = self.s.team_send('Первое', board_id=self.bid)
+        second = self.s.team_send('Второе', board_id=self.bid)
+        self.s.team_mark_read(second, self.bid)
+        bob.team_mark_read(first, self.bid)
+        outsider.team_mark_read(second, self.bid)
+        self.assertEqual(self.s.team_message_readers(self.bid, first), ['bob', 'Третий сотрудник'])
+        self.assertEqual(self.s.team_message_readers(self.bid, second), ['Третий сотрудник'])
+        self.s.set_board_access(self.bid, [bob.profile()['id']], self.s.profile()['id'])
+        self.assertEqual(self.s.team_message_readers(self.bid, second), [])
+        with self.assertRaises(AccessDenied):
+            outsider.team_message_readers(self.bid, first)
+
     def test_activity_is_owner_scoped_throttled_and_hidden_from_employees(self):
         bob = Store(self.s.folder, 'bob')
         second_session = Store(self.s.folder, 'bob')

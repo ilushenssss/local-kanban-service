@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import date, datetime
 from gzip import compress
 from io import BytesIO
 import json
@@ -11,6 +11,39 @@ from kanban import bugzilla
 
 
 class BugzillaTest(unittest.TestCase):
+    @patch('kanban.bugzilla.xml_request')
+    def test_department_report_uses_comment_author_and_inclusive_team_dates(self, request):
+        from PyQt5.QtCore import QTimeZone
+        from kanban.project_summary import creation_day
+
+        def comment(number, author, stamp, count=1):
+            return {'id': number, 'creator': author, 'creation_time': stamp, 'count': count, 'text': 'Текст'}
+
+        request.side_effect = [
+            {'users': [{'name': 'ivan@example.test', 'real_name': 'Иван Петров'}]},
+            {'ids': [1, 2]},
+            {'products': [{'name': 'Система'}, {'name': 'Другой продукт'}]},
+            {'bugs': [{'id': 17, 'product': 'Система', 'status': 'CLOSED', 'summary': 'Старый баг',
+                       'assigned_to': 'outside@example.test'}]},
+            {'bugs': []},
+            {'bugs': {'17': {'comments': [
+                comment(1, 'ann@example.test', '2026-01-31T20:59:59Z'),
+                comment(2, 'ANN@example.test', '2026-01-31T21:00:00Z', 2),
+                comment(3, 'ivan@example.test', '2026-02-28T20:59:59Z', 3),
+                comment(4, 'ann@example.test', '2026-02-28T21:00:00Z'),
+                comment(5, 'ann@other.test', '2026-02-14T12:00:00Z'),
+                comment(6, 'ann@example.test', '2026-02-14T12:00:00Z', 0),
+            ]}}},
+        ]
+        zone = QTimeZone(b'Europe/Moscow')
+        rows = bugzilla.department_comments('https://bugs.test', 'Система', ['ann', 'Петров Иван'], 'example.test',
+                                           date(2026, 2, 1), date(2026, 2, 28),
+                                           lambda value: creation_day(value, zone), login='user', password='secret')
+        self.assertEqual([(row['bug'], row['id']) for row in rows], [('17', 2), ('17', 3)])
+        self.assertTrue(rows[1]['url'].endswith('id=17#c3'))
+        self.assertNotIn('status', request.call_args_list[3].args[2])
+        self.assertEqual(request.call_args_list[4].args[2]['offset'], 1)
+
     @patch('kanban.bugzilla.request')
     def test_deadline_update_reports_bugzilla_permission_error(self, request):
         request.return_value = client.dumps(client.Fault(115, 'private server message')).encode()

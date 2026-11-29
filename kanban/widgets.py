@@ -15,6 +15,27 @@ def configure_card_scrolling(view):
     view.verticalScrollBar().setSingleStep(16)
 
 
+class ElidedLabel(QLabel):
+    """Keep long board names readable without expanding the header."""
+    def setText(self, text):
+        self.full_text = text
+        self.setToolTip(text)
+        self.render_text()
+
+    def render_text(self):
+        super().setText(self.fontMetrics().elidedText(getattr(self, 'full_text', ''), Qt.ElideRight,
+                                                      max(0, self.contentsRect().width() - 2)))
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.render_text()
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() in (QEvent.FontChange, QEvent.StyleChange):
+            self.render_text()
+
+
 class FitComboBox(QComboBox):
     """Use the native control while keeping its label within the edit field."""
     def label_option(self):
