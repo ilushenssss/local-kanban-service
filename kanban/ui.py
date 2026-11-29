@@ -24,7 +24,7 @@ from .identification import IdentificationPage
 from .bugzilla_page import BugEditDialog, BugzillaPage
 from .statistics import StatisticsPage
 from .my_tasks import MyTasksPage
-from .board_views import BoardView, display_switch
+from .board_views import BoardView, ProjectList, display_switch
 from .messenger import Messenger
 from .people import EmployeeList, open_employee_profile
 from .private_chat import PrivateChatLauncher, PrivateChats
@@ -1426,6 +1426,7 @@ class MainWindow(QMainWindow, Async):
         self.board_tree.setAccessibleName('Рабочие доски, проекты и личное')
         self.board_items = {}
         self.my_tasks_item = None
+        self.uot_item = None
         self.create_project_item = None
         self.board_tree.itemClicked.connect(self.select_tree_board)
         self.board_tree.itemActivated.connect(self.select_tree_board)
@@ -1565,8 +1566,26 @@ class MainWindow(QMainWindow, Async):
                               (self.my_tasks, 'Мои задачи')]:
             self.pages.addTab(page, caption)
             self.view_switch.addItem(caption)
+        self.uot_page = QWidget()
+        uot_layout = QVBoxLayout(self.uot_page)
+        uot_layout.setContentsMargins(20, 16, 20, 12)
+        uot_header = QHBoxLayout()
+        self.uot_info = QLabel('Загрузка задач УОТ…')
+        self.uot_info.setObjectName('Muted')
+        self.uot_info.setTextFormat(Qt.PlainText)
+        self.uot_info.setWordWrap(True)
+        uot_header.addWidget(self.uot_info, 1)
+        self.uot_refresh_button = button('Обновить из Redmine', self.refresh_uot, uot_header)
+        self.uot_refresh_button.hide()
+        self.uot_project = None
+        uot_layout.addLayout(uot_header)
+        self.uot_list = ProjectList(('Номер', 'Задача', 'Статус', 'Срок'))
+        self.uot_list.setAccessibleName('Мои задачи УОТ')
+        uot_layout.addWidget(self.uot_list, 1)
+        self.pages.addTab(self.uot_page, 'УОТ')
         self.view_switch.currentIndexChanged.connect(self.pages.setCurrentIndex)
-        self.pages.currentChanged.connect(self.view_switch.setCurrentIndex)
+        self.pages.currentChanged.connect(
+            lambda index: self.view_switch.setCurrentIndex(index) if index < self.view_switch.count() else None)
         self.pages.currentChanged.connect(self.update_navigation)
         self.pages.currentChanged.connect(self.page_changed)
         workspace.addWidget(self.pages, 1)
@@ -1761,7 +1780,7 @@ class MainWindow(QMainWindow, Async):
                 self.narrow_search_layout.addWidget(self.retry_button)
             self.search.setMaximumWidth(360 if wide else 16777215)
             self.header_layout.setSpacing(12 if wide else 8)
-            self.narrow_search_row.setVisible(not wide and self.pages.currentWidget() is not self.my_tasks)
+            self.narrow_search_row.setVisible(not wide and self.pages.currentWidget() not in (self.my_tasks, self.uot_page))
 
     def reflow_board_toolbar(self):
         filters, actions = (self.board_toolbar.itemAt(index).layout() for index in range(2))
@@ -1773,14 +1792,15 @@ class MainWindow(QMainWindow, Async):
             self.board_toolbar.setDirection(direction)
 
     def update_navigation(self, index=None):
-        personal = self.pages.currentWidget() is self.my_tasks
+        uot = self.pages.currentWidget() is self.uot_page
+        personal = uot or self.pages.currentWidget() is self.my_tasks
         self.search.setVisible(not personal)
         self.clear_search_button.setVisible(not personal)
         self.narrow_search_row.setVisible(not self._search_in_header and not personal)
         self.report_nav.setChecked(self.pages.currentWidget() is self.statistics)
         current = self.boards_list.currentItem()
-        title = 'Мои задачи' if personal else current.text() if current else 'Выберите доску'
-        node = self.my_tasks_item if personal else self.board_items.get(self.board_id)
+        node = self.uot_item if uot else self.my_tasks_item if personal else self.board_items.get(self.board_id)
+        title = ('УОТ' if uot else 'Мои задачи') if personal else current.text() if current else 'Выберите доску'
         if node is not None and self.board_tree.currentItem() is not node:
             self.board_tree.setCurrentItem(node)
         board_node = self.board_items.get(self.board_id)
@@ -1793,7 +1813,7 @@ class MainWindow(QMainWindow, Async):
                                           (board_node is not None and board_node.parent().indexOfChild(self.my_tasks_item) >= 0)
                                           else 'Рабочие доски')
             self.board_title.setText(title)
-        context = 'Redmine и Bugzilla' if project_board and not personal else 'Рабочее пространство'
+        context = 'Redmine' if uot else 'Redmine и Bugzilla' if project_board and not personal else 'Рабочее пространство'
         self.workspace_status.setText(context if self.store else 'Подключение…')
         if project_board != self.project_sections_board:
             self.project_sections_board = project_board
@@ -1811,12 +1831,14 @@ class MainWindow(QMainWindow, Async):
 
     def update_board_controls(self):
         empty_section = self.pages.currentIndex() == 0 and self.project_sections.currentIndex() != 0
-        self.view_switch.setVisible(not (self.pages.currentIndex() == 0 and
-                                         self.project_sections_board == self.board_id and self.board_id is not None))
-        can_create = getattr(self, 'permissions', {}).get('create', False)
+        uot = self.pages.currentWidget() is self.uot_page
+        self.view_switch.setVisible(not uot and not (self.pages.currentIndex() == 0 and
+                                                    self.project_sections_board == self.board_id and self.board_id is not None))
+        permissions = getattr(self, 'permissions', {})
+        can_create = permissions.get('create', False)
         project = self.project_sections_board == self.board_id and self.board_id is not None
         current_work = self.pages.currentIndex() == 0 and not empty_section
-        self.new_task_button.setVisible(not empty_section and self.pages.currentWidget() is not self.my_tasks)
+        self.new_task_button.setVisible(not empty_section and self.pages.currentWidget() not in (self.my_tasks, self.uot_page))
         self.new_task_button.setEnabled(can_create and bool(self.board_id) and (current_work or not project))
         self.ti_actions.setVisible(project and current_work)
         self.archive_ti_button.setVisible(project and current_work)
@@ -1826,6 +1848,8 @@ class MainWindow(QMainWindow, Async):
             control.setVisible(project and current_work)
         self.reflow_board_toolbar()
         ready = not self.mutating and not self.pending_action
+        self.uot_refresh_button.setVisible(permissions.get('admin', False))
+        self.uot_refresh_button.setEnabled(ready and bool(self.uot_project))
         self.refresh_ti_button.setEnabled(ready)
         self.import_sppi_button.setEnabled(ready and can_create)
 
@@ -1834,7 +1858,7 @@ class MainWindow(QMainWindow, Async):
         for action in menu.actions():
             text = action.text()
             if text in ('Роли сотрудников', 'Набор стандартных стикеров…', 'Резервная копия', 'Часовой пояс…', 'Проект поиска оснований…',
-                        'Проект СППИ…'):
+                        'Проект СППИ…', 'Проект УОТ…'):
                 action.setEnabled(permissions.get('admin', False))
             elif text == 'Выгрузить баг из Bugzilla…':
                 action.setEnabled(self.store is not None and not self.access_restricted and not self.bugzilla_loading)
@@ -1864,6 +1888,7 @@ class MainWindow(QMainWindow, Async):
         if self.board_id is not None and self.project_sections_board == self.board_id:
             menu.addAction('Проект поиска оснований…', self.edit_basis_project)
             menu.addAction('Проект СППИ…', self.edit_sppi_project)
+        menu.addAction('Проект УОТ…', self.edit_uot_project)
         menu.addSeparator()
         menu.addAction('Переименовать доску', lambda: self.board_action('rename'))
         menu.addAction('Архивировать доску', lambda: self.board_action('archive'))
@@ -2847,8 +2872,8 @@ class MainWindow(QMainWindow, Async):
 
     def select_tree_board(self, item, column):
         action = item.data(0, Qt.UserRole + 1)
-        if action == 'my_tasks':
-            self.pages.setCurrentWidget(self.my_tasks)
+        if action in ('my_tasks', 'uot'):
+            self.pages.setCurrentWidget(self.uot_page if action == 'uot' else self.my_tasks)
             return
         if action in ('create_personal', 'create_project'):
             self.create_board('personal' if action == 'create_personal' else 'projects')
@@ -3157,7 +3182,7 @@ class MainWindow(QMainWindow, Async):
             return
         f = self.filters()
         page = self.pages.currentIndex()
-        view = ('board', 'list', 'timeline', 'statistics', 'personal')[page]
+        view = ('board', 'list', 'timeline', 'statistics', 'personal', 'uot')[page]
         generation = self.generation
         bid = self.board_id
         if page == 0 and self.project_sections.currentWidget() is self.identification_page and self.project_sections_board == bid:
@@ -3201,7 +3226,9 @@ class MainWindow(QMainWindow, Async):
             self.apply_bugzilla_settings(catalogs['bugzilla'])
             self.users_button.setEnabled(True)
             self.create_board_button.setEnabled(True)
-            if page == 4:
+            if view == 'uot':
+                self.render_uot(personal)
+            elif page == 4:
                 self.my_tasks.update_data(personal)
             elif page == 3:
                 self.statistics.update_data(tasks, columns)
@@ -3304,6 +3331,10 @@ class MainWindow(QMainWindow, Async):
         self.my_tasks_item.setFirstColumnSpanned(True)
         self.my_tasks_item.setData(0, Qt.UserRole + 1, 'my_tasks')
         self.my_tasks_item.setIcon(0, symbol_icon('task', color=NAVIGATION['nav_accent']))
+        self.uot_item = QTreeWidgetItem(private, ['УОТ'])
+        self.uot_item.setFirstColumnSpanned(True)
+        self.uot_item.setData(0, Qt.UserRole + 1, 'uot')
+        self.uot_item.setIcon(0, symbol_icon('folder', color=NAVIGATION['nav_accent']))
         create = QTreeWidgetItem(private, ['＋ Создать доску'])
         create.setFirstColumnSpanned(True)
         create.setData(0, Qt.UserRole + 1, 'create_personal')
@@ -4051,6 +4082,81 @@ class MainWindow(QMainWindow, Async):
     def redmine_config_base(self):
         return self.installation_base or Path(__file__).resolve().parent.parent
 
+    def render_uot(self, snapshot):
+        project, updated, tasks = (snapshot[key] for key in ('project', 'updated', 'tasks'))
+        self.uot_project = project
+        if not project:
+            info = 'Администратор ещё не настроил проект УОТ.'
+        elif not updated:
+            info = 'Администратор ещё не выгружал задачи из проекта «{}».'.format(project['name'])
+        elif not tasks:
+            info = 'В проекте «{}» нет задач, назначенных вам.'.format(project['name'])
+        else:
+            info = 'Проект «{}» · Задач: {}'.format(project['name'], len(tasks))
+        if updated:
+            info += '\nОбновлено: ' + date_text(updated, True, self.timezone)
+        self.uot_info.setText(info)
+        self.uot_list.set_entries((task['id'], (f"#{task['id']}", task['title'], task['status'] or '—',
+                                              date_text(task['due_date']) if task['due_date'] else '—'))
+                                  for task in tasks)
+
+    def edit_uot_project(self):
+        store = self.store
+        if not store or self.access_restricted or not self.permissions.get('admin'):
+            return
+
+        def done(config, error):
+            if error:
+                self.status.setText(error_text(error))
+                return
+            project, _ = config
+            value, accepted = QInputDialog.getText(
+                self, 'Проект УОТ', 'ID проекта Redmine или название из all_project.json (пусто — отключить)',
+                text=project['name'] if project else '')
+            if not accepted or self.store is not store:
+                return
+            value = value.strip()
+
+            def save(rid):
+                selected = None
+                if value:
+                    project_id = int(value) if value.isascii() and value.isdecimal() else self.redmine_project_id(value)
+                    selected = {'id': project_id, 'name': value}
+                return store.set_uot_project(selected, rid)
+
+            self.mutate(save, 'Проект УОТ сохранён')
+
+        self.work(store.uot_refresh_config, done)
+
+    def refresh_uot(self):
+        store = self.store
+        if not store or self.access_restricted or not self.permissions.get('admin'):
+            return
+
+        def done(config, error):
+            if error:
+                self.status.setText(error_text(error))
+                return
+            if self.store is not store or self.access_restricted:
+                return
+            project, updated = config
+            if not project:
+                self.status.setText('Укажите проект УОТ в настройках.')
+                return
+            url = self.redmine_url
+            tasks = None
+
+            def update(client, rid, _statuses):
+                nonlocal tasks
+                if tasks is None:
+                    tasks = redmine.read_uot_issues(client, project['id'])
+                store.save_uot_tasks(project, updated, url, tasks, rid)
+                return []
+
+            self.redmine_operation(update, 'Задачи УОТ обновлены', busy_message='Загрузка задач УОТ из Redmine…')
+
+        self.work(store.uot_refresh_config, done)
+
     def edit_basis_project(self):
         board_id = self.board_id
         if not self.store:
@@ -4191,6 +4297,9 @@ class MainWindow(QMainWindow, Async):
             self.status.setText('CSV сохранён.')
 
     def refresh_workspace(self):
+        if self.pages.currentWidget() is self.uot_page:
+            self.refresh()
+            return
         if self.pages.currentIndex() == 0 and self.project_sections.currentWidget() is self.bugzilla_page:
             self.refresh()
             return

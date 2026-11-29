@@ -411,7 +411,8 @@ class Store:
     def authorize_write(self, c, operation, payload):
         self.actor(c)
         if operation in ('role', 'user', 'timezone', 'user_restricted', 'redmine_settings', 'redmine_basis_project',
-                         'redmine_sppi_project', 'connection_settings', 'standard_sticker'):
+                         'redmine_sppi_project', 'connection_settings', 'standard_sticker',
+                         'uot_project', 'uot_refresh'):
             self.require(c, 'admin')
         elif operation == 'board':
             self.require(c, ('create_personal_board' if payload[4] else 'create_board') if payload[1] is None else 'manage', payload[1])
@@ -538,6 +539,9 @@ class Store:
 
         def apply(c, uid):
             if redmine is not None:
+                previous = self.redmine_settings_in(c) or {}
+                if previous.get('url', '') != redmine['url']:
+                    self.clear_uot_snapshot(c)
                 c.execute("INSERT OR REPLACE INTO settings VALUES('redmine',?)",
                           (json.dumps(redmine, ensure_ascii=False),))
             if bugzilla_config is not None:
@@ -546,6 +550,56 @@ class Store:
             return {'redmine': self.redmine_settings_in(c), 'bugzilla': self.bugzilla_settings_in(c)}
 
         return self.write('connection_settings', [redmine, bugzilla_config], apply)
+
+    @staticmethod
+    def clear_uot_snapshot(c):
+        c.execute("DELETE FROM settings WHERE key='uot_updated' OR key GLOB 'uot_tasks:*'")
+
+    @staticmethod
+    def uot_config_in(c):
+        values = dict(c.execute("SELECT key,value FROM settings WHERE key IN ('uot_project','uot_updated')"))
+        return json.loads(values.get('uot_project', 'null')), values.get('uot_updated')
+
+    def uot_refresh_config(self):
+        with self.connection() as c:
+            c.execute('BEGIN')
+            self.require(c, 'admin')
+            return self.uot_config_in(c)
+
+    def set_uot_project(self, project, request_id=None):
+        if project is not None and (type(project['id']) is not int or project['id'] <= 0 or not project['name']):
+            raise ValueError('Укажите проект УОТ.')
+
+        def apply(c, uid):
+            if self.uot_config_in(c)[0] != project:
+                self.clear_uot_snapshot(c)
+                c.execute("INSERT OR REPLACE INTO settings VALUES('uot_project',?)",
+                          (json.dumps(project, ensure_ascii=False),))
+            return True
+
+        return self.write('uot_project', project, apply, request_id)
+
+    def save_uot_tasks(self, project, previous_update, url, tasks, request_id=None):
+        def apply(c, uid):
+            current = self.redmine_settings_in(c) or {}
+            if self.uot_config_in(c) != (project, previous_update) or current.get('url') != url:
+                raise ValueError('Проект или данные УОТ уже изменились. Запустите обновление повторно.')
+            employees = {}
+            for (login,) in c.execute('SELECT login FROM users WHERE restricted=0'):
+                employees.setdefault(login.casefold(), []).append(login)
+            by_login = {}
+            for task in tasks:
+                matches = employees.get(task['login'].casefold(), ())
+                if len(matches) == 1:
+                    by_login.setdefault(matches[0], []).append({key: task[key] for key in ('id', 'title', 'status', 'due_date')})
+            self.clear_uot_snapshot(c)
+            c.executemany('INSERT INTO settings VALUES(?,?)',
+                          [('uot_tasks:' + login, json.dumps(rows, ensure_ascii=False)) for login, rows in by_login.items()])
+            c.execute("INSERT INTO settings VALUES('uot_updated',?)",
+                      (dt.datetime.now(dt.timezone.utc).isoformat(timespec='microseconds'),))
+            return True
+
+        return self.write('uot_refresh', [project, previous_update, url, tasks], apply, request_id)
 
     @staticmethod
     def redmine_basis_project_in(c, board_id):
@@ -1540,6 +1594,10 @@ class Store:
             tasks, totals, personal = [], {}, []
             if view == 'personal':
                 personal = self.cards_in(c, None, {'assignee': self.login}, actor)
+            elif view == 'uot':
+                project, updated = self.uot_config_in(c)
+                row = c.execute('SELECT value FROM settings WHERE key=?', ('uot_tasks:' + actor['login'],)).fetchone()
+                personal = {'project': project, 'updated': updated, 'tasks': json.loads(row[0]) if row else []}
             elif view == 'identification' and selected is not None:
                 board = next(b for b in boards if b['id'] == selected)
                 if self.project_board(board):

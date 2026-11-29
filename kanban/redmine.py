@@ -329,6 +329,44 @@ def read_identification_cards(client, project_id):
     return cards
 
 
+def read_uot_issues(client, project_id):
+    from redminelib.exceptions import AuthError, ResourceNotFoundError
+
+    tasks = {}
+    logins = {}
+    try:
+        for issue in client.issue.filter(project_id=project_id, status_id='*'):
+            data = issue.raw()
+            if (data.get('project') or {}).get('id') != project_id:
+                continue
+            assignee_id = (data.get('assigned_to') or {}).get('id')
+            if not assignee_id:
+                continue
+            if assignee_id not in logins:
+                try:
+                    login = (client.user.get(assignee_id).raw().get('login') or '').strip()
+                except ResourceNotFoundError:
+                    client.group.get(assignee_id)
+                    logins[assignee_id] = ''
+                else:
+                    if not login:
+                        raise RedmineError('Учётной записи Redmine нужен доступ к логинам исполнителей УОТ.')
+                    logins[assignee_id] = login
+            if logins[assignee_id]:
+                tasks[data['id']] = {
+                    'id': data['id'], 'login': logins[assignee_id], 'title': data.get('subject') or '',
+                    'status': (data.get('status') or {}).get('name') or '',
+                    'due_date': data.get('due_date') or '',
+                }
+    except AuthError:
+        raise RedmineAuthError('Сеанс Redmine недействителен. Войдите заново.') from None
+    except RedmineError:
+        raise
+    except Exception:
+        raise RedmineError('Не удалось загрузить задачи УОТ. Проверьте доступ к проекту и логинам исполнителей в Redmine.') from None
+    return sorted(tasks.values(), key=lambda task: task['id'], reverse=True)
+
+
 TI_LOCATION_FIELD = 'расположение ти'
 
 

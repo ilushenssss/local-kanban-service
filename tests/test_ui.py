@@ -467,7 +467,8 @@ assert window.isVisible()
         root = next(w.board_tree.topLevelItem(i) for i in range(w.board_tree.topLevelItemCount()) if w.board_tree.topLevelItem(i).text(0) == 'Личное')
         self.assertTrue(w.create_board_button.isEnabled())
         self.assertTrue(w.create_project_item.isDisabled())
-        self.assertEqual(root.child(1).data(0, Qt.UserRole + 1), 'create_personal')
+        self.assertEqual(root.child(1).text(0), 'УОТ')
+        self.assertEqual(root.child(2).data(0, Qt.UserRole + 1), 'create_personal')
 
         def fill(dialog):
             self.assertEqual(dialog.folder.count(), 1)
@@ -2216,6 +2217,71 @@ assert window.isVisible()
             w.notifications.poll()
             wait_for(lambda: not w.notifications.loading)
             self.assertEqual(w.notification_button.text(), str(page + 1))
+
+    def test_uot_admin_import_and_employee_read_only_view(self):
+        from importlib.util import find_spec
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+
+        if not find_spec('redminelib'):
+            self.skipTest('python-redmine is optional')
+        from redminelib.exceptions import ResourceNotFoundError
+
+        url = 'https://redmine.example.test'
+        self.store.set_redmine_settings(url, {})
+        employee = Store(self.store.folder, 'colleague')
+        self.store.set_role(employee.profile()['id'], 'employee')
+
+        def open_uot(store):
+            with patch('kanban.ui.Store', return_value=store):
+                window = MainWindow(str(store.folder))
+                self.windows.append(window)
+                window.resize(900, 620)
+                window.show()
+                wait_for(lambda: not window.loading and window.uot_item is not None)
+            self.assertEqual(window.uot_item.parent().text(0), 'Личное')
+            window.select_tree_board(window.uot_item, 0)
+            wait_for(lambda: not window.loading and window.pages.currentWidget() is window.uot_page)
+            self.assertEqual(window.board_title.text(), 'УОТ')
+            self.assertFalse(window.new_task_button.isVisible())
+            return window
+
+        admin = open_uot(self.store)
+        self.assertFalse(admin.uot_refresh_button.isEnabled())
+        with patch('kanban.ui.QInputDialog.getText', return_value=('42', True)):
+            admin.edit_uot_project()
+            wait_for(admin.uot_refresh_button.isEnabled)
+        client = admin.redmine_client = Mock()
+        def user(uid):
+            if uid == 3:
+                raise ResourceNotFoundError()
+            return SimpleNamespace(raw=lambda: {'login': {1: 'tester', 2: 'colleague'}[uid]})
+
+        client.user.get.side_effect = user
+        issues = [
+            {'id': 101, 'project': {'id': 42}, 'assigned_to': {'id': 1}, 'subject': 'Задача администратора'},
+            {'id': 102, 'project': {'id': 42}, 'assigned_to': {'id': 2}, 'subject': 'Задача сотрудника',
+             'status': {'name': 'В работе'}, 'due_date': '2026-12-10'},
+            {'id': 103, 'project': {'id': 88}, 'assigned_to': {'id': 2}, 'subject': 'Чужой проект'},
+            {'id': 104, 'project': {'id': 42}, 'assigned_to': {'id': 3}, 'subject': 'Задача группы'},
+            {'id': 105, 'project': {'id': 42}, 'subject': 'Задача без исполнителя'},
+        ]
+        client.issue.filter.return_value = [SimpleNamespace(raw=lambda row=row: row) for row in issues]
+        QTest.mouseClick(admin.uot_refresh_button, Qt.LeftButton)
+        wait_for(lambda: not admin.loading and admin.uot_list.rowCount() == 1)
+        client.issue.filter.assert_called_once_with(project_id=42, status_id='*')
+        client.group.get.assert_called_once_with(3)
+        self.assertEqual(admin.uot_list.item(0, 0).text(), '#101')
+        reader = open_uot(employee)
+        self.assertFalse(reader.uot_refresh_button.isVisible())
+        self.assertEqual(reader.uot_list.rowCount(), 1)
+        self.assertEqual([reader.uot_list.item(0, col).text() for col in range(4)],
+                         ['#102', 'Задача сотрудника', 'В работе', '10.12.2026'])
+        self.assertEqual(reader.uot_list.editTriggers(), QTableWidget.NoEditTriggers)
+        client.issue.filter.side_effect = OSError('timed out')
+        admin.uot_refresh_button.click()
+        wait_for(lambda: 'Не удалось загрузить задачи УОТ' in admin.status.text())
+        self.assertEqual(admin.uot_list.item(0, 0).text(), '#101')
 
     def test_redmine_basis_chips_are_single_line_at_the_shared_chip_height(self):
         from unittest.mock import Mock
