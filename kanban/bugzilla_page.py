@@ -36,7 +36,6 @@ class BugzillaGrid(QListWidget):
         self.setFlow(QListWidget.LeftToRight)
         self.setWrapping(True)
         self.setMovement(QListWidget.Static)
-        self.setVerticalScrollMode(QListWidget.ScrollPerPixel)
 
     def resizeEvent(self, event):
         width = self.maximumViewportSize().width() - self.verticalScrollBar().sizeHint().width() - self.gap
@@ -199,9 +198,11 @@ class BugzillaPage(QWidget):
         actions.addWidget(self.refresh_button)
         self.assignee_filter = FitComboBox()
         self.assignee_filter.setAccessibleName('Фильтр багов по исполнителю')
+        self.assignee_filter.setMaximumWidth(180)
         actions.addWidget(self.assignee_filter)
         self.action_filter = FitComboBox()
         self.action_filter.setAccessibleName('Фильтр багов по дальнейшему действию')
+        self.action_filter.setMaximumWidth(180)
         actions.addWidget(self.action_filter)
         actions.addStretch()
         layout.addLayout(actions)
@@ -331,6 +332,7 @@ class BugzillaPage(QWidget):
                 item.setData(0, Qt.AccessibleDescriptionRole, accessibility)
             heading.setExpanded(True)
         for column, position in zip(views, scroll_positions):
+            column.doItemsLayout()
             column.verticalScrollBar().setValue(position)
         for column in self.columns:
             column.counter.setText(str(column.count()))

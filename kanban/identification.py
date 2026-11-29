@@ -7,7 +7,7 @@ from PyQt5.QtWidgets import (QLabel, QListView, QListWidget, QListWidgetItem, QP
                              QHBoxLayout, QStyle, QStyledItemDelegate, QVBoxLayout, QWidget)
 
 from .board_views import ProjectList, display_switch, update_filter_choices
-from .widgets import FitComboBox
+from .widgets import FitComboBox, configure_card_scrolling
 from .cards import basis_chip_layout, chip_font, CHIP_TEXT_INSET
 from .redmine import status_key
 from .theme import STICKERS, TOKENS, STAGE_COLORS, card_refresh_rect, paint_card_refresh, symbol_icon
@@ -185,6 +185,7 @@ def project_card_column(title, delegate, minimum_width=210, list_type=QListWidge
     header.addWidget(counter)
     stack.addLayout(header)
     cards = list_type()
+    configure_card_scrolling(cards)
     cards.setObjectName('Cards')
     cards.setAccessibleName(title)
     cards.counter = counter
@@ -212,6 +213,7 @@ class IdentificationPage(QWidget):
         controls.addWidget(self.message, 1)
         self.status_filter = FitComboBox()
         self.status_filter.setAccessibleName('Фильтр ИД по статусу')
+        self.status_filter.setMaximumWidth(210)
         controls.addWidget(self.status_filter)
         self.refresh_button = QPushButton(symbol_icon('refresh'), '')
         self.refresh_button.setProperty('symbol', 'refresh')
@@ -289,6 +291,8 @@ class IdentificationPage(QWidget):
         def key(card):
             return card.get('issue_id') or (card['number'], card.get('subject'))
 
+        scrollbar = column.verticalScrollBar()
+        position = scrollbar.value()
         existing = defaultdict(deque)
         for row in range(column.count()):
             item = column.item(row)
@@ -316,3 +320,5 @@ class IdentificationPage(QWidget):
         for items in existing.values():
             for item in items:
                 column.takeItem(column.row(item))
+        column.doItemsLayout()
+        scrollbar.setValue(position)

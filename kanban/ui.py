@@ -11,7 +11,7 @@ import tempfile
 import uuid
 from PyQt5.QtCore import Qt, QTimer, QObject, QRunnable, QThreadPool, pyqtSignal, QUrl, QPoint, QSize, QEvent, QTimeZone, QSignalBlocker, QSaveFile, QIODevice, QStandardPaths
 from PyQt5.QtGui import QDesktopServices, QDrag, QIcon, QPixmap
-from PyQt5.QtWidgets import (QApplication, QMainWindow, QWidget, QHBoxLayout, QVBoxLayout,
+from PyQt5.QtWidgets import (QApplication, QMainWindow, QWidget, QHBoxLayout, QVBoxLayout, QBoxLayout,
     QListWidget, QListWidgetItem, QPushButton, QLabel, QLineEdit, QTextEdit, QTextBrowser, QPlainTextEdit, QComboBox,
     QCheckBox, QDialog, QDialogButtonBox, QFormLayout, QGridLayout, QMessageBox, QInputDialog,
     QScrollArea, QFileDialog, QTabWidget, QTableWidget, QTableWidgetItem, QHeaderView, QMenu, QTabBar, QSplitter, QTreeWidget, QTreeWidgetItem, QSizePolicy)
@@ -1613,15 +1613,24 @@ class MainWindow(QMainWindow, Async):
         toolbar = QWidget()
         toolbar.setObjectName('WorkspaceToolbar')
         toolbar.setAttribute(Qt.WA_StyledBackground, True)
-        filters = QHBoxLayout(toolbar)
-        filters.setContentsMargins(0, 2, 0, 2)
+        self.board_toolbar = QBoxLayout(QBoxLayout.LeftToRight, toolbar)
+        self.board_toolbar.setContentsMargins(0, 2, 0, 2)
+        self.board_toolbar.setSpacing(8)
+        filters = QHBoxLayout()
         filters.setSpacing(8)
+        self.board_toolbar.addLayout(filters, 1)
+        board_actions = QHBoxLayout()
+        board_actions.setSpacing(8)
+        board_actions.setAlignment(Qt.AlignRight)
+        self.board_toolbar.addLayout(board_actions)
         self.assignee_filter = FitComboBox()
         self.assignee_filter.addItem('Все исполнители', '')
         self.assignee_filter.setAccessibleName('Фильтр по исполнителю')
+        self.assignee_filter.setMaximumWidth(192)
         self.label_filter = FitComboBox()
         self.label_filter.addItem('Все стикеры', '')
         self.label_filter.setAccessibleName('Фильтр по стикеру')
+        self.label_filter.setMaximumWidth(148)
         filters.addWidget(self.assignee_filter)
         filters.addWidget(self.label_filter)
         self.filter_toggle = button('Фильтры', lambda: self.advanced_filters.setVisible(not self.advanced_filters.isVisible()), filters)
@@ -1629,9 +1638,9 @@ class MainWindow(QMainWindow, Async):
         self.saved_filter_button = button('Наборы фильтров', self.saved_filter_menu, filters)
         set_symbol(self.saved_filter_button, 'bookmark')
         filters.addStretch()
-        self.archive_ti_button = icon_button('archive', 'Показать архив ТИ', lambda: self.archive_filter.toggle(), filters)
+        self.archive_ti_button = icon_button('archive', 'Показать архив ТИ', lambda: self.archive_filter.toggle(), board_actions)
         self.archive_ti_button.setCheckable(True)
-        self.board_chat_button = icon_button('chat', 'Чат доски', lambda: self.show_board_chat(self.board_id), filters)
+        self.board_chat_button = icon_button('chat', 'Чат доски', lambda: self.show_board_chat(self.board_id), board_actions)
         content.addWidget(toolbar)
         self.filter_message = QLabel()
         self.filter_message.setWordWrap(True)
@@ -1668,7 +1677,7 @@ class MainWindow(QMainWindow, Async):
         self.ti_list_view = BoardView()
         self.ti_list_view.opened.connect(self.open_task)
         self.ti_listing_data = ([], [])
-        self.project_work_views = display_switch(filters, self.scroll, self.ti_list_view, content)
+        self.project_work_views = display_switch(board_actions, self.scroll, self.ti_list_view, content)
         self.project_work_views.currentChanged.connect(self.render_ti_list)
         self.sppi_log_board = None
         self.sppi_log_lines = [ElidedLabel() for _ in range(4)]
@@ -1740,6 +1749,7 @@ class MainWindow(QMainWindow, Async):
             return
         if hasattr(self, 'messenger'):
             self.messenger.reposition()
+        self.reflow_board_toolbar()
         wide = self.width() >= 1200
         if wide != getattr(self, '_search_in_header', False):
             self._search_in_header = wide
@@ -1753,8 +1763,16 @@ class MainWindow(QMainWindow, Async):
                 self.narrow_search_layout.addWidget(self.retry_button)
             self.search.setMaximumWidth(360 if wide else 16777215)
             self.header_layout.setSpacing(12 if wide else 8)
-            self.label_filter.setMaximumWidth(16777215 if wide else 148)
             self.narrow_search_row.setVisible(not wide and self.pages.currentWidget() is not self.my_tasks)
+
+    def reflow_board_toolbar(self):
+        filters, actions = (self.board_toolbar.itemAt(index).layout() for index in range(2))
+        margins = self.board_toolbar.parentWidget().parentWidget().layout().contentsMargins()
+        available = self.width() - self.sidebar.width() - margins.left() - margins.right()
+        needed = filters.minimumSize().width() + actions.minimumSize().width() + self.board_toolbar.spacing()
+        direction = QBoxLayout.TopToBottom if needed > available else QBoxLayout.LeftToRight
+        if self.board_toolbar.direction() != direction:
+            self.board_toolbar.setDirection(direction)
 
     def update_navigation(self, index=None):
         personal = self.pages.currentWidget() is self.my_tasks
@@ -1808,6 +1826,7 @@ class MainWindow(QMainWindow, Async):
         self.board_chat_button.setEnabled(bool(self.board_id))
         for control in self.project_work_views.view_controls:
             control.setVisible(project and current_work)
+        self.reflow_board_toolbar()
         ready = not self.mutating and not self.pending_action
         self.refresh_ti_button.setEnabled(ready)
         self.import_sppi_button.setEnabled(ready and can_create)
@@ -2801,6 +2820,7 @@ class MainWindow(QMainWindow, Async):
         self.collapse_button.setToolTip('Развернуть меню' if collapsed else 'Свернуть меню')
         self.sidebar.layout().invalidate()
         self.sidebar.layout().activate()
+        self.reflow_board_toolbar()
 
     def show_sidebar_boards(self):
         menu = QMenu(self)

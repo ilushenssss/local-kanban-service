@@ -33,6 +33,7 @@ class MyTasksPage(QWidget):
         filters = QHBoxLayout()
         self.board_filter = FitComboBox()
         self.board_filter.addItem('Все доски', None)
+        self.board_filter.setMaximumWidth(160)
         self.state_filter = FitComboBox()
         self.state_filter.addItems(['Все состояния', 'Открытые', 'Завершённые'])
         self.priority_filter = FitComboBox()

@@ -2324,6 +2324,66 @@ assert window.isVisible()
         self.assertLessEqual(option.fontMetrics.horizontalAdvance(option.currentText), field.width())
         self.assertEqual(combo.currentText(), combo.itemText(1))
 
+    def test_board_switch_keeps_room_for_the_same_label_in_both_states(self):
+        from PyQt5.QtWidgets import QStyle, QStyleOptionButton
+
+        board = self.store.board_action('Разработка / Версия', column_names=['Проект ТИ'])
+        self.grant_all(board)
+        with patch('kanban.ui.Store', return_value=self.store):
+            window = MainWindow(str(self.store.folder))
+        self.windows.append(window)
+        window.resize(900, 620)
+        window.show()
+        wait_for(lambda: not window.loading and board in window.board_items)
+        window.select_tree_board(window.board_items[board], 0)
+        wait_for(lambda: not window.loading and window.project_sections_board == board)
+        for tab, pages in enumerate((window.project_work_views, window.identification_page.views,
+                                     window.bugzilla_page.views)):
+            window.project_sections.setCurrentIndex(tab)
+            wait_for(lambda: not window.loading and not window.debounce.isActive())
+            for index, control in enumerate(pages.view_controls):
+                font_weight, size = control.font().weight(), control.sizeHint()
+                QTest.mouseClick(control, Qt.LeftButton)
+                self.assertEqual(pages.currentIndex(), index)
+                self.assertEqual((control.font().weight(), control.sizeHint()), (font_weight, size))
+                self.assertTrue(window.rect().contains(control.mapTo(window, control.rect().bottomRight())))
+                option = QStyleOptionButton()
+                option.initFrom(control)
+                contents = control.style().subElementRect(QStyle.SE_PushButtonContents, option, control)
+                self.assertGreaterEqual(contents.width(), control.fontMetrics().boundingRect(control.text()).width())
+                self.assertGreaterEqual(contents.height(), control.fontMetrics().height())
+
+    def test_card_column_wheel_scrolls_by_pixels_and_keeps_offset_on_update(self):
+        from PyQt5.QtCore import QPointF
+        from PyQt5.QtGui import QWheelEvent
+        from kanban.cards import Cards, update_cards
+
+        original = self.store.board_cards(self.bid)[0]
+        cards = Cards(original['column_id'])
+        self.windows.append(cards)
+        tasks = [dict(original, id=i, title=f'Задача {i}') for i in range(1, 13)]
+        columns = {cards.column_id: cards}
+        update_cards(columns, {cards.column_id: tasks}, {}, set())
+        cards.show()
+        APP.processEvents()
+        bar = cards.verticalScrollBar()
+        pos = cards.viewport().rect().center()
+        step = QWheelEvent(QPointF(pos), QPointF(cards.viewport().mapToGlobal(pos)), QPoint(), QPoint(0, -120),
+                           Qt.NoButton, Qt.NoModifier, Qt.ScrollUpdate, False)
+        old_lines = APP.wheelScrollLines()
+        try:
+            APP.setWheelScrollLines(3)
+            APP.sendEvent(cards.viewport(), step)
+        finally:
+            APP.setWheelScrollLines(old_lines)
+        offset = bar.value()
+        self.assertEqual(cards.verticalScrollMode(), cards.ScrollPerPixel)
+        self.assertLess(0, offset)
+        self.assertLess(offset, cards.visualItemRect(cards.item(0)).height())
+        tasks[-1] = dict(tasks[-1], title='Обновлённая задача')
+        update_cards(columns, {cards.column_id: tasks}, {}, set())
+        self.assertEqual(bar.value(), offset)
+
     def test_card_reconciliation_and_narrow_themes(self):
         from kanban.cards import EXPANDED_ROLE, DETAILS_ROLE
         from kanban.theme import apply_theme, theme_settings

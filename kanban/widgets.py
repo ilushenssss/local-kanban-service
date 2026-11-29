@@ -10,6 +10,11 @@ from PyQt5.QtWidgets import (QWidget, QComboBox, QHBoxLayout, QVBoxLayout, QChec
 from .spellcheck import SpellTextEdit, SpellLineEdit, SpellItemDelegate
 
 
+def configure_card_scrolling(view):
+    view.setVerticalScrollMode(view.ScrollPerPixel)
+    view.verticalScrollBar().setSingleStep(16)
+
+
 class FitComboBox(QComboBox):
     """Use the native control while keeping its label within the edit field."""
     def label_option(self):

@@ -185,8 +185,8 @@ QPushButton[variant="icon"] { padding: 1px; min-height: 28px; min-width: 29px; b
 QPushButton[variant="icon"]:hover { background: %(hover)s; border-color: %(border)s; }
 QPushButton[variant="icon"]:checked { color: %(selected_text)s; background: %(selection)s; }
 QPushButton[variant="icon"]:focus { border-color: %(accent)s; }
-QPushButton[variant="segment"] { min-height: 18px; color: %(muted)s; background: %(column)s; padding: 6px 9px; }
-QPushButton[variant="segment"]:checked { color: %(selected_text)s; background: %(background)s; border-color: %(accent)s; font-weight: 600; }
+QPushButton[variant="segment"] { min-width: 44px; min-height: 18px; color: %(muted)s; background: %(column)s; padding: 6px 11px; font-weight: 500; }
+QPushButton[variant="segment"]:checked { color: %(selected_text)s; background: %(background)s; border-color: %(accent)s; }
 QPushButton[variant="chip"], QLabel#FactChip { background: %(selection)s; color: %(selected_text)s; border-radius: 4px; padding: 4px 7px; font-size: 12px; }
 QPushButton[variant="chip"]:hover, QPushButton[variant="chip"]:focus { border-color: %(accent)s; }
 QPushButton[variant="settings"] { text-align: left; padding: 8px 10px; }

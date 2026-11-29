@@ -8,6 +8,7 @@ from .redmine import (APPROVAL_COLORS, CHECK_SHEET_FIELD, basis_number, issue_la
                       kris_coding_lines, kris_progress_text, status_key)
 from .theme import TOKENS, STICKERS, avatar_color, card_refresh_rect, paint_card_refresh, symbol_icon
 from .bugzilla import reference_ids
+from .widgets import configure_card_scrolling
 
 EXPANDED_ROLE = Qt.UserRole + 1
 TASK_NOTICE_ROLE = Qt.UserRole + 2
@@ -499,6 +500,7 @@ class Cards(QListWidget):
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.setItemDelegate(CardDelegate(self))
         self.setResizeMode(QListWidget.Adjust)
+        configure_card_scrolling(self)
         self.setMouseTracking(True)
         self.setDragDropMode(QListWidget.DragDrop)
         self.setDefaultDropAction(Qt.MoveAction)
