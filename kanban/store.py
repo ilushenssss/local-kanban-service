@@ -17,6 +17,7 @@ from .redmine import TI_NUMBER, basis_number, issue_label, status_key, ti_sort_k
 
 
 SCHEMA_VERSION = 15
+ACTIVITY_INTERVAL_SECONDS = 60
 
 
 TASK_NOTICE_UNREAD = " AND NOT EXISTS (SELECT 1 FROM settings WHERE key='notice_read:task:' || :uid || ':' || n.id)"
@@ -299,11 +300,30 @@ class Store:
             role = self.actor(c)['role']
             admin = role == 'admin'
             fields = 'u.*' if admin else 'u.id,u.display_name,u.restricted'
+            show_activity = role in ('admin', 'manager')
+            activity_field = ',a.value AS last_active_at' if show_activity else ''
+            activity_join = "LEFT JOIN settings a ON a.key='employee_activity:' || u.id " if show_activity else ''
             users = [dict(row) for row in c.execute(
-                "SELECT " + fields + ",s.value AS avatar FROM users u "
+                "SELECT " + fields + ",s.value AS avatar" + activity_field + " FROM users u "
                 "LEFT JOIN settings s ON s.key='avatar:' || u.id "
-                "WHERE u.restricted=0 OR ? ORDER BY u.display_name,u.id", (role != 'employee',))]
-            return {'users': users, 'permissions': {'manage': admin}}
+                + activity_join + "WHERE u.restricted=0 OR ? ORDER BY u.display_name,u.id", (role != 'employee',))]
+            result = {'users': users, 'permissions': {'manage': admin, 'view_activity': show_activity}}
+            if show_activity:
+                timezone = c.execute("SELECT value FROM settings WHERE key='timezone'").fetchone()
+                result['timezone'] = timezone[0] if timezone else 'UTC'
+            return result
+
+    def record_activity(self):
+        stamp = now()
+        cutoff = (dt.datetime.fromisoformat(stamp.replace('Z', '+00:00'))
+                  - dt.timedelta(seconds=ACTIVITY_INTERVAL_SECONDS)).isoformat().replace('+00:00', 'Z')
+        with self.exclusive(), self.connection() as c:
+            c.execute('BEGIN IMMEDIATE')
+            key = 'employee_activity:{}'.format(self.actor(c)['id'])
+            c.execute('''INSERT OR REPLACE INTO settings(key,value) SELECT :key,:stamp
+                WHERE NOT EXISTS(SELECT 1 FROM settings WHERE key=:key AND value>:cutoff)''',
+                      {'key': key, 'stamp': stamp, 'cutoff': cutoff})
+            c.commit()
 
     def employee_profile(self, user_id):
         with self.connection() as c:

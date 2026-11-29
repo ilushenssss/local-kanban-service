@@ -1,20 +1,34 @@
 from PyQt5.QtCore import Qt, pyqtSignal
 from PyQt5.QtGui import QPixmap
-from PyQt5.QtWidgets import (QDialog, QDialogButtonBox, QLabel, QListWidget, QStyle,
-                             QStyleOptionViewItem, QVBoxLayout)
+from PyQt5.QtWidgets import (QDialog, QDialogButtonBox, QHeaderView, QLabel, QStyle,
+                             QStyleOptionViewItem, QTreeWidget, QVBoxLayout)
 
 from .avatars import avatar_image
 
 
-class EmployeeList(QListWidget):
+class EmployeeList(QTreeWidget):
     profile_requested = pyqtSignal(object)
+
+    def __init__(self):
+        super().__init__()
+        self.setHeaderLabels(['Сотрудник', 'Последняя активность'])
+        self.setRootIsDecorated(False)
+        self.setItemsExpandable(False)
+        self.header().setStretchLastSection(False)
+        self.header().setSectionResizeMode(0, QHeaderView.Stretch)
+        self.header().setSectionResizeMode(1, QHeaderView.ResizeToContents)
+        self.show_activity(False)
+
+    def show_activity(self, visible):
+        self.setHeaderHidden(not visible)
+        self.setColumnHidden(1, not visible)
 
     def mouseReleaseEvent(self, event):
         item = self.itemAt(event.pos())
         open_profile = item is not None and event.button() == Qt.LeftButton
-        if open_profile and item.data(Qt.CheckStateRole) is not None:
+        if open_profile and item.data(0, Qt.CheckStateRole) is not None:
             option = self.viewOptions()
-            option.rect = self.visualItemRect(item)
+            option.rect = self.visualRect(self.indexFromItem(item, 0))
             option.features |= QStyleOptionViewItem.HasCheckIndicator
             check = self.style().subElementRect(QStyle.SE_ItemViewItemCheckIndicator, option, self)
             open_profile = not check.contains(event.pos())

@@ -9,13 +9,13 @@ import sqlite3
 from pathlib import Path
 import tempfile
 import uuid
-from PyQt5.QtCore import Qt, QTimer, QObject, QRunnable, QThreadPool, pyqtSignal, QUrl, QPoint, QSize, QEvent, QTimeZone, QSignalBlocker, QSaveFile, QIODevice, QStandardPaths
+from PyQt5.QtCore import Qt, QTimer, QObject, QRunnable, QThreadPool, pyqtSignal, QUrl, QPoint, QSize, QEvent, QElapsedTimer, QTimeZone, QSignalBlocker, QSaveFile, QIODevice, QStandardPaths
 from PyQt5.QtGui import QDesktopServices, QDrag, QIcon, QPixmap
 from PyQt5.QtWidgets import (QApplication, QMainWindow, QWidget, QHBoxLayout, QVBoxLayout, QBoxLayout,
     QListWidget, QListWidgetItem, QPushButton, QLabel, QLineEdit, QTextEdit, QTextBrowser, QPlainTextEdit, QComboBox,
     QCheckBox, QDialog, QDialogButtonBox, QFormLayout, QGridLayout, QMessageBox, QInputDialog,
     QScrollArea, QFileDialog, QTabWidget, QTableWidget, QTableWidgetItem, QHeaderView, QMenu, QTabBar, QSplitter, QTreeWidget, QTreeWidgetItem, QSizePolicy)
-from .store import Store, Busy, Conflict, AccessRestricted, DatabaseTooNew
+from .store import Store, Busy, Conflict, AccessRestricted, DatabaseTooNew, ACTIVITY_INTERVAL_SECONDS
 from . import bugzilla, installation, redmine
 from .widgets import RegistrySelection, DateField, ChecklistEditor, PriorityCombo, PrioritySelector, MessageEdit, FitComboBox
 from .presentation import history_html, date_text, comments_html
@@ -252,7 +252,7 @@ class CatalogDialog(QDialog, Async):
         self.load()
 
     def open_profile(self, item):
-        user_id = item.data(Qt.UserRole)['id']
+        user_id = item.data(0, Qt.UserRole)['id']
         window = self.parentWidget()
         open_chat = getattr(window, 'open_private_chat', None)
 
@@ -271,7 +271,9 @@ class CatalogDialog(QDialog, Async):
                 self.status.setText(error_text(error) + '. Закройте и откройте справочник для повтора.')
                 return
             allowed = self.can_manage = data.get('permissions', {}).get('manage', False)
+            show_activity = data['permissions'].get('view_activity', False)
             if self.kind == 'users':
+                self.list.show_activity(show_activity)
                 for control in (self.edit_intro, self.edit_form, self.save_button, self.edit_button):
                     control.setVisible(allowed)
             self.save_button.setEnabled(allowed)
@@ -281,43 +283,50 @@ class CatalogDialog(QDialog, Async):
             self.list.clear()
             rows = sorted(data[self.kind], key=lambda x: (x.get('display_name') or x.get('name')).casefold())
             for row in rows:
-                title = row['name'] if self.kind == 'labels' else row['display_name']
-                if self.kind == 'users' and allowed:
+                if self.kind == 'labels':
+                    item = QListWidgetItem(row['name'])
+                    item.setData(Qt.UserRole, row)
+                    self.list.addItem(item)
+                    continue
+                title = row['display_name']
+                if allowed:
                     title += ' · ' + row['login']
-                item = QListWidgetItem(title)
-                item.setData(Qt.UserRole, row)
-                if self.kind == 'users':
-                    item.setSizeHint(QSize(0, 44))
-                    if row['avatar']:
-                        item.setIcon(QIcon(QPixmap.fromImage(avatar_image(row['avatar']))))
-                    if not allowed:
-                        item.setFlags(item.flags() & ~Qt.ItemIsUserCheckable)
-                        if row['restricted']:
-                            item.setToolTip('Доступ к TeamSync ограничен')
-                            item.setData(Qt.AccessibleDescriptionRole, 'Доступ к TeamSync ограничен')
-                    elif row['role'] == 'admin':
-                        item.setFlags(item.flags() & ~Qt.ItemIsUserCheckable)
-                        item.setToolTip('Доступ действующего администратора нельзя ограничить')
-                    else:
-                        item.setCheckState(Qt.Checked if row['restricted'] else Qt.Unchecked)
-                        item.setData(Qt.AccessibleDescriptionRole, 'Ограничить доступ к TeamSync')
-                self.list.addItem(item)
+                item = QTreeWidgetItem([title])
+                item.setData(0, Qt.UserRole, row)
+                item.setSizeHint(0, QSize(0, 44))
+                if show_activity:
+                    stamp = row['last_active_at']
+                    item.setText(1, date_text(stamp, True, data['timezone']) if stamp else 'Нет данных')
+                if row['avatar']:
+                    item.setIcon(0, QIcon(QPixmap.fromImage(avatar_image(row['avatar']))))
+                if not allowed:
+                    item.setFlags(item.flags() & ~Qt.ItemIsUserCheckable)
+                    if row['restricted']:
+                        item.setToolTip(0, 'Доступ к TeamSync ограничен')
+                        item.setData(0, Qt.AccessibleDescriptionRole, 'Доступ к TeamSync ограничен')
+                elif row['role'] == 'admin':
+                    item.setFlags(item.flags() & ~Qt.ItemIsUserCheckable)
+                    item.setToolTip(0, 'Доступ действующего администратора нельзя ограничить')
+                else:
+                    item.setCheckState(0, Qt.Checked if row['restricted'] else Qt.Unchecked)
+                    item.setData(0, Qt.AccessibleDescriptionRole, 'Ограничить доступ к TeamSync')
+                self.list.addTopLevelItem(item)
             self.status.setText('Записей: {}'.format(len(rows)))
         self.work(self.store.employee_directory if self.kind == 'users' else lambda: self.store.catalogs(self.board_id),
                   done)
 
-    def change_restriction(self, item):
-        if not self.can_manage:
+    def change_restriction(self, item, column):
+        if column != 0 or not self.can_manage:
             return
-        row = item.data(Qt.UserRole)
-        restricted = item.checkState() == Qt.Checked
+        row = item.data(0, Qt.UserRole)
+        restricted = item.checkState(0) == Qt.Checked
         if row['role'] == 'admin' or restricted == bool(row['restricted']):
             return
 
         def apply_check(value):
             blocker = QSignalBlocker(self.list)
-            item.setCheckState(Qt.Checked if value else Qt.Unchecked)
-            item.setData(Qt.UserRole, dict(row, restricted=value))
+            item.setCheckState(0, Qt.Checked if value else Qt.Unchecked)
+            item.setData(0, Qt.UserRole, dict(row, restricted=value))
             del blocker
 
         if self.jobs or self.retry:
@@ -350,7 +359,8 @@ class CatalogDialog(QDialog, Async):
     def edit_entry(self):
         if not self.can_manage or self.jobs or self.retry or self.delete_retry or not self.list.currentItem():
             return
-        row = self.list.currentItem().data(Qt.UserRole)
+        item = self.list.currentItem()
+        row = item.data(0, Qt.UserRole) if self.kind == 'users' else item.data(Qt.UserRole)
         self.edit_id = row['id']
         self.edit_name = row.get('name')
         if self.kind == 'users':
@@ -1354,6 +1364,7 @@ class MainWindow(QMainWindow, Async):
         self.sppi_view_board = None
         self.sppi_view_dirty = False
         self.store = None
+        self.activity_timer = QElapsedTimer()
         self.private_chats = PrivateChats(self)
         self.access_restricted = False
         self.hidden_task_dialogs = set()
@@ -1758,7 +1769,26 @@ class MainWindow(QMainWindow, Async):
         self.messenger = Messenger(self)
         self.board_chats = {None: self.messenger}
         self.notifications = Notifications(self)
+        QApplication.instance().installEventFilter(self)
         self.connect_store()
+
+    def eventFilter(self, watched, event):
+        if event.type() in (QEvent.KeyPress, QEvent.MouseButtonPress, QEvent.Wheel, QEvent.TouchBegin):
+            widget = watched
+            while isinstance(widget, QWidget):
+                if widget is self:
+                    self.record_activity()
+                    break
+                widget = widget.parentWidget()
+        return super().eventFilter(watched, event)
+
+    def record_activity(self):
+        if self.store is None or self.access_restricted:
+            return
+        if self.activity_timer.isValid() and self.activity_timer.elapsed() < ACTIVITY_INTERVAL_SECONDS * 1000:
+            return
+        self.activity_timer.start()
+        QThreadPool.globalInstance().start(Job(self.store.record_activity))
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -3056,6 +3086,7 @@ class MainWindow(QMainWindow, Async):
                 self.status.setText('Общая папка недоступна: ' + error_text(error) + '. Проверьте путь в «Настройки → Подключение…» и нажмите «Обновить».')
                 return
             self.store = store
+            self.record_activity()
             self.private_chats.start(store)
             self.private_chat_button.setEnabled(True)
             self.notifications.poll()
@@ -4793,6 +4824,7 @@ class MainWindow(QMainWindow, Async):
             if not dialog.close():
                 event.ignore()
                 return
+        QApplication.instance().removeEventFilter(self)
         self.timer.stop()
         for chat in self.board_chats.values():
             chat.timer.stop()

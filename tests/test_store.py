@@ -31,6 +31,30 @@ class StoreTest(unittest.TestCase):
     def create(self):
         r = self.s.save_task(self.base)
         return self.s.detail(r['id'])
+
+    def test_activity_is_owner_scoped_throttled_and_hidden_from_employees(self):
+        bob = Store(self.s.folder, 'bob')
+        second_session = Store(self.s.folder, 'bob')
+
+        def active_time():
+            return next(row['last_active_at'] for row in self.s.employee_directory()['users'] if row['login'] == 'bob')
+
+        self.assertIsNone(active_time())
+        with patch('kanban.store.now', return_value='2026-11-29T12:34:00Z'):
+            bob.record_activity()
+        with patch('kanban.store.now', return_value='2026-11-29T12:34:59Z'):
+            second_session.record_activity()
+        self.assertEqual(active_time(), '2026-11-29T12:34:00Z')
+        with patch('kanban.store.now', return_value='2026-11-29T12:35:00Z'):
+            second_session.record_activity()
+        self.assertEqual(active_time(), '2026-11-29T12:35:00Z')
+        self.assertTrue(all('last_active_at' not in row for row in bob.employee_directory()['users']))
+        self.assertIsNone(next(row['last_active_at'] for row in self.s.employee_directory()['users'] if row['login'] == 'alice'))
+        self.s.set_user_restricted(bob.profile()['id'], True)
+        with self.assertRaises(AccessDenied):
+            bob.record_activity()
+        self.assertEqual(active_time(), '2026-11-29T12:35:00Z')
+
     def test_only_admin_can_change_shared_redmine_settings(self):
         member = Store(self.s.folder, 'bob')
         self.assertIsNone(member.redmine_settings())

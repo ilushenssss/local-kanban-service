@@ -219,22 +219,55 @@ assert window.isVisible()
         blocked = Store(self.store.folder, 'another').profile()['id']
         self.store.set_user_restricted(blocked, True)
         manager = Store(self.store.folder, 'designer')
-        for store, blocked_visible in ((member, False), (manager, True)):
+        self.store.set_timezone('Europe/Moscow')
+        with patch('kanban.store.now', return_value='2026-11-29T12:34:00Z'):
+            member.record_activity()
+        for store, privileged in ((member, False), (manager, True), (self.store, True)):
             dialog = CatalogDialog(store, self.bid, 'users')
             self.windows.append(dialog)
             dialog.show()
             wait_for(lambda: not dialog.jobs)
-            items = [dialog.list.item(i) for i in range(dialog.list.count())]
-            self.assertEqual('another' in [item.text() for item in items], blocked_visible)
-            self.assertFalse(any(item.flags() & Qt.ItemIsUserCheckable for item in items))
-            self.assertFalse(dialog.save_button.isVisible())
-            self.assertFalse(dialog.edit_button.isVisible())
-            self.assertTrue(all(set(item.data(Qt.UserRole)) == {'id', 'display_name', 'restricted', 'avatar'} for item in items))
-            with self.assertRaises(AccessDenied):
-                store.set_user_restricted(blocked, False)
+            rows = {item.data(0, Qt.UserRole)['display_name']: item
+                    for item in (dialog.list.topLevelItem(i) for i in range(dialog.list.topLevelItemCount()))}
+            self.assertEqual('another' in rows, privileged)
+            self.assertEqual(dialog.list.isColumnHidden(1), not privileged)
+            if privileged:
+                self.assertIn('29.11.2026 в 15:34', rows['colleague'].text(1))
+                self.assertEqual(rows['another'].text(1), 'Нет данных')
+            else:
+                self.assertEqual(rows['colleague'].text(1), '')
+                self.assertNotIn('last_active_at', rows['colleague'].data(0, Qt.UserRole))
+            if store is not self.store:
+                self.assertFalse(any(item.flags() & Qt.ItemIsUserCheckable for item in rows.values()))
+                self.assertFalse(dialog.save_button.isVisible())
+                self.assertFalse(dialog.edit_button.isVisible())
+                with self.assertRaises(AccessDenied):
+                    store.set_user_restricted(blocked, False)
         with self.assertRaises(AccessDenied):
             member.employee_profile(blocked)
         self.assertEqual(manager.employee_profile(blocked)['display_name'], 'another')
+
+    def test_last_activity_updates_on_start_and_input_but_not_background_refresh(self):
+        def saved_activity():
+            users = self.store.employee_directory()['users']
+            return next(user['last_active_at'] for user in users if user['login'] == self.store.login)
+
+        with patch('kanban.ui.Store', return_value=self.store), \
+                patch('kanban.store.now', return_value='2026-11-29T12:34:00Z'):
+            window = MainWindow(str(self.store.folder))
+            self.windows.append(window)
+            window.show()
+            wait_for(lambda: not window.loading and saved_activity() == '2026-11-29T12:34:00Z')
+        with patch('kanban.store.now', return_value='2026-11-29T12:36:00Z'):
+            window.activity_timer.invalidate()
+            window.refresh()
+            wait_for(lambda: not window.loading)
+            self.assertEqual(saved_activity(), '2026-11-29T12:34:00Z')
+            QTest.keyClicks(window.search, 'test')
+            wait_for(lambda: saved_activity() == '2026-11-29T12:36:00Z')
+        with patch.object(self.store, 'record_activity') as record:
+            QTest.keyClicks(window.search, ' more')
+            self.assertFalse(record.called)
 
     def test_employee_directory_opens_profile_and_sends_ephemeral_message(self):
         colleague = Store(self.store.folder, 'colleague')
@@ -257,8 +290,8 @@ assert window.isVisible()
         wait_for(lambda: not roster.jobs)
         self.assertGreaterEqual(roster.width(), 780)
         self.assertGreaterEqual(roster.height(), 640)
-        item = next(roster.list.item(i) for i in range(roster.list.count())
-                    if roster.list.item(i).data(Qt.UserRole)['login'] == 'colleague')
+        item = next(item for item in (roster.list.topLevelItem(i) for i in range(roster.list.topLevelItemCount()))
+                    if item.data(0, Qt.UserRole)['login'] == 'colleague')
 
         def profile(dialog):
             self.assertEqual(dialog.windowTitle(), 'Профиль сотрудника')
@@ -730,18 +763,18 @@ assert window.isVisible()
         self.windows.append(dialog)
         dialog.show()
         wait_for(lambda: not dialog.jobs)
-        users = {dialog.list.item(n).data(Qt.UserRole)['login']: dialog.list.item(n)
-                 for n in range(dialog.list.count())}
+        users = {item.data(0, Qt.UserRole)['login']: item
+                 for item in (dialog.list.topLevelItem(n) for n in range(dialog.list.topLevelItemCount()))}
         self.assertFalse(users['tester'].flags() & Qt.ItemIsUserCheckable)
         item = users['colleague']
         dialog.list.setCurrentItem(item)
         with patch.object(QMessageBox, 'question', return_value=QMessageBox.No):
             QTest.keyClick(dialog.list, Qt.Key_Space)
-        self.assertEqual(item.checkState(), Qt.Unchecked)
+        self.assertEqual(item.checkState(0), Qt.Unchecked)
         with patch.object(QMessageBox, 'question', return_value=QMessageBox.Yes):
             QTest.keyClick(dialog.list, Qt.Key_Space)
             wait_for(lambda: not dialog.jobs)
-        self.assertEqual(item.checkState(), Qt.Checked)
+        self.assertEqual(item.checkState(0), Qt.Checked)
         w.notifications.poll()
         wait_for(lambda: w.access_restricted)
         self.assertFalse(w.centralWidget().isVisible())
@@ -751,7 +784,7 @@ assert window.isVisible()
         self.assertIn('ограничен администратором', w.statusBar().currentMessage())
         QTest.keyClick(dialog.list, Qt.Key_Space)
         wait_for(lambda: not dialog.jobs)
-        self.assertEqual(item.checkState(), Qt.Unchecked)
+        self.assertEqual(item.checkState(0), Qt.Unchecked)
         w.notifications.poll()
         wait_for(lambda: not w.access_restricted and not w.loading)
         self.assertTrue(w.centralWidget().isVisible())
@@ -2961,7 +2994,7 @@ assert window.isVisible()
         d.name.setText('Петров Пётр')
         QTest.mouseClick(d.save_button, Qt.LeftButton)
         wait_for(lambda: not d.jobs)
-        self.assertTrue(any('Петров Пётр' in d.list.item(i).text() for i in range(d.list.count())))
+        self.assertTrue(any('Петров Пётр' in d.list.topLevelItem(i).text(0) for i in range(d.list.topLevelItemCount())))
         self.grant_all(self.bid)
         task = self.dialog()
         self.assertTrue(any(task.assignees.combo.itemData(i) == 'petrov' for i in range(task.assignees.combo.count())))
