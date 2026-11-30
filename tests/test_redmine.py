@@ -14,6 +14,52 @@ from kanban.redmine import (APPROVAL_COLORS, department_approvals, issue_referen
 
 class RedmineTest(unittest.TestCase):
     @unittest.skipUnless(find_spec('redminelib'), 'python-redmine is optional')
+    def test_sppi_sends_release_ids_and_preserves_revision_selection(self):
+        client = Mock()
+        field = {'id': 78, 'name': 'Приоритет реализации'}
+        client.project.get.return_value.raw.return_value = {'issue_custom_fields': [field]}
+        client.version.filter.return_value = [SimpleNamespace(id=number, name=name) for number, name in (
+            (1342, '2.0-218 И-01'), (1344, '2.0-218 И-02'), (1420, '2.0-219 И-01'),
+        )]
+        client.user.get.return_value.raw.return_value = {'login': 'employee'}
+
+        def make_issue(issue_id, version, *, parent=None, children=(), status='Проект ТИ'):
+            fields = [dict(field, value=version), {'name': 'Ответственный за выпуск ТИ', 'value': 42}]
+            row = {'id': issue_id, 'project': {'id': 88}, 'custom_fields': fields, 'status': {'name': status},
+                   'children': [{'id': child} for child in children]}
+            if parent:
+                row['parent'] = {'id': parent}
+            return SimpleNamespace(id=issue_id, raw=lambda: row)
+
+        issues = {item.id: item for item in (
+            make_issue(1, 1342, children=[2]), make_issue(2, [], parent=1),
+            make_issue(3, 1420, children=[4]), make_issue(4, [1344], parent=3),
+            make_issue(5, 1420), make_issue(6, 1344, status='ТИ закрыто'),
+        )}
+        client.issue.filter.return_value = [issues[1], issues[4], issues[6]]
+        client.issue.get.side_effect = lambda number, **kwargs: issues[number]
+        summary, warnings = {}, []
+        rows = list(iter_sppi_issues(client, 88, '2.0-218', ['employee'], summary=summary,
+                                    on_fallback=warnings.append))
+        self.assertEqual([(number, parent) for number, _, parent in rows],
+                         [(1, None), (2, 'Проект ТИ'), (4, None)])
+        self.assertEqual(set(summary), {'1', '2', '4', '6'})
+        self.assertFalse(warnings)
+        client.issue.filter.assert_called_once_with(project_id=88, status_id='*', subproject_id='!*', cf_78='1342|1344')
+        self.assertCountEqual([request.args[0] for request in client.issue.get.call_args_list], (1, 2, 3, 4, 6))
+        client.version.get.assert_not_called()
+
+        client.issue.filter.reset_mock()
+        client.issue.filter.side_effect = [[issues[5]], [issues[1], issues[3], issues[5], issues[6]]]
+        fallback = list(iter_sppi_issues(client, 88, '2.0-218', ['employee'], on_fallback=warnings.append))
+        self.assertEqual([number for number, _, _ in fallback], [1, 2, 4])
+        self.assertIn('Redmine не применил фильтр', warnings[0])
+        self.assertEqual(client.issue.filter.call_args_list, [
+            call(project_id=88, status_id='*', subproject_id='!*', cf_78='1342|1344'),
+            call(project_id=88, status_id='*', parent_id='!*'),
+        ])
+
+    @unittest.skipUnless(find_spec('redminelib'), 'python-redmine is optional')
     def test_summary_receives_closed_and_unassigned_ti_for_the_release(self):
         client = Mock()
         client.version.get.return_value.name = '2.0-218 И-01'
@@ -104,7 +150,10 @@ class RedmineTest(unittest.TestCase):
             '#4 · Ответственный: Анна Иванова · Версия: 2.0-218 И-01',
             '#6 · Ответственный: — · Версия: —',
         ])
-        client.issue.filter.assert_called_once_with(project_id=88, status_id='*', parent_id='!*')
+        self.assertEqual(client.issue.filter.call_args_list, [
+            call(project_id=88, status_id='*', limit=10),
+            call(project_id=88, status_id='*', parent_id='!*'),
+        ])
         self.assertEqual(client.user.get.call_args_list, [call(42), call(43)])
         self.assertEqual(client.version.get.call_args_list, [call(1342), call(1343)])
         self.assertIn(call(8, include='children'), client.issue.get.call_args_list)

@@ -4693,7 +4693,7 @@ class MainWindow(QMainWindow, Async):
         summary = {}
         candidates = redmine.iter_sppi_issues(
             client, source_id, board_name, employees, summary=summary,
-            on_issue=lambda message: self.sppi_progress.emit(board_id, message))
+            on_issue=lambda message: self.sppi_progress.emit(board_id, message), on_fallback=errors.append)
         try:
             for issue_id, data, parent_status in candidates:
                 save(issue_id, parent_status, data=data)

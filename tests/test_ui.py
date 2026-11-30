@@ -1934,7 +1934,7 @@ assert window.isVisible()
         scan_lines = ['#{} · Ответственный: Анна Иванова · Версия: 2.0-218 И-01'.format(issue_id)
                       for issue_id in range(115, 120)]
 
-        def scan(client, project_id, board_name, employees, *, on_issue, summary):
+        def scan(client, project_id, board_name, employees, *, on_issue, summary, on_fallback):
             for line in scan_lines:
                 on_issue(line)
             yield 119, {'subject': 'ТИ из СППИ'}, None

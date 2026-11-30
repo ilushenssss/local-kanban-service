@@ -150,6 +150,9 @@ def custom_field_values(data):
             for field in data.get('custom_fields') or [] if field.get('name')}
 
 
+SPPI_RELEASE_FIELD = 'приоритет реализации'
+
+
 def resource_ids(value):
     values = value if isinstance(value, list) else [value]
     for raw in values:
@@ -183,13 +186,14 @@ def project_issues(client, project_id, cache, **filters):
     return cache[project_id]
 
 
-def sppi_family(client, root):
+def sppi_family(client, root, prefetched):
     """Yield full Redmine tasks and their parent IDs, starting at the root."""
     from redminelib.exceptions import ForbiddenError, ResourceNotFoundError
 
     root_id = root.id
     try:
-        data = dict(root.raw(), **client.issue.get(root_id, include='children').raw())
+        full_root = prefetched.get(root_id) or client.issue.get(root_id, include='children')
+        data = dict(root.raw(), **full_root.raw())
     except (ForbiddenError, ResourceNotFoundError):
         return
     yield root_id, data, None
@@ -202,12 +206,84 @@ def sppi_family(client, root):
             continue
         seen.add(child_id)
         try:
-            child = dict(child, **client.issue.get(child_id, include='children').raw())
+            full_child = prefetched.get(child_id) or client.issue.get(child_id, include='children')
+            child = dict(child, **full_child.raw())
         except (ForbiddenError, ResourceNotFoundError):
             pending.extend((parent_id, node) for node in reversed(child.get('children') or []))
             continue
         yield child_id, child, parent_id
         pending.extend((child_id, node) for node in reversed(child.get('children') or []))
+
+
+def sppi_release_filter(client, project_id, board_key, versions):
+    from redminelib.exceptions import ForbiddenError, ResourceNotFoundError, ValidationError
+
+    def field_ids(fields):
+        return {field_id for field in fields if status_key(field.get('name') or '') == SPPI_RELEASE_FIELD
+                for field_id in resource_ids(field.get('id'))}
+
+    try:
+        project = client.project.get(project_id, include='issue_custom_fields').raw()
+        fields = project.get('issue_custom_fields')
+    except (ForbiddenError, ResourceNotFoundError, ValidationError):
+        fields = None
+    ids = field_ids(fields) if isinstance(fields, list) else set()
+    if not ids:
+        sample = client.issue.filter(project_id=project_id, status_id='*', limit=10)
+        ids = field_ids(field for issue in sample for field in issue.raw().get('custom_fields') or ())
+    if len(ids) != 1:
+        return None, 'Redmine не вернул однозначный ID поля «Приоритет реализации».'
+
+    try:
+        versions.update((version.id, version.name) for version in client.version.filter(project_id=project_id))
+    except (ForbiddenError, ResourceNotFoundError):
+        return None, 'Redmine не предоставил версии проекта СППИ.'
+    matching = {number for number, name in versions.items() if board_key in status_key(name)}
+    if not matching:
+        return None, 'В списке версий СППИ не найдена версия для этой доски.'
+    return (ids.pop(), matching), ''
+
+
+def sppi_filtered_roots(client, project_id, release_filter, prefetched):
+    from redminelib.exceptions import ForbiddenError, ResourceNotFoundError, ValidationError
+
+    field_id, versions = release_filter
+    query = {f'cf_{field_id}': '|'.join(map(str, sorted(versions)))}
+    candidates = {}
+    try:
+        for issue in client.issue.filter(project_id=project_id, status_id='*', subproject_id='!*', **query):
+            data = issue.raw()
+            if (data.get('project') or {}).get('id', project_id) != project_id:
+                continue
+            release = custom_field_values(data).get(SPPI_RELEASE_FIELD)
+            if versions.isdisjoint(resource_ids(release)):
+                return None
+            candidates[issue.id] = issue
+    except (ForbiddenError, ResourceNotFoundError, ValidationError):
+        return None
+
+    roots, root_by_issue = {}, {}
+    for issue in candidates.values():
+        path = set()
+        while issue.id not in root_by_issue and issue.id not in path:
+            path.add(issue.id)
+            parent_id = (issue.raw().get('parent') or {}).get('id')
+            if not parent_id:
+                break
+            parent = candidates.get(parent_id) or prefetched.get(parent_id)
+            if parent is None:
+                try:
+                    parent = client.issue.get(parent_id, include='children')
+                except (ForbiddenError, ResourceNotFoundError):
+                    break
+                prefetched[parent_id] = parent
+            if (parent.raw().get('project') or {}).get('id', project_id) != project_id:
+                break
+            issue = parent
+        root = root_by_issue.get(issue.id, issue)
+        root_by_issue.update(dict.fromkeys(path, root))
+        roots[root.id] = root
+    return roots.values()
 
 
 def summary_fields(data):
@@ -225,7 +301,7 @@ def read_person(client, user_id):
         return {}
 
 
-def iter_sppi_issues(client, project_id, board, employees, *, on_issue=None, summary=None):
+def iter_sppi_issues(client, project_id, board, employees, *, on_issue=None, summary=None, on_fallback=None):
     from redminelib.exceptions import AuthError
 
     board_key = status_key(board)
@@ -234,13 +310,22 @@ def iter_sppi_issues(client, project_id, board, employees, *, on_issue=None, sum
     if not board_key or (not employee_keys and summary is None):
         return
     try:
+        prefetched = {}
+        release_filter, fallback = sppi_release_filter(client, project_id, board_key, versions)
+        roots = sppi_filtered_roots(client, project_id, release_filter, prefetched) if release_filter else None
+        unfiltered = roots is None
+        if unfiltered:
+            if on_fallback:
+                reason = fallback or 'Redmine не применил фильтр «Приоритет реализации».'
+                on_fallback(reason + ' Выполнен поиск по всему проекту СППИ.')
+            roots = client.issue.filter(project_id=project_id, status_id='*', parent_id='!*')
         matching = set()
-        for issue in client.issue.filter(project_id=project_id, status_id='*', parent_id='!*'):
-            if issue.raw().get('parent'):
+        for issue in roots:
+            if unfiltered and issue.raw().get('parent'):
                 continue
             family_statuses = {}
             summary_family = set()
-            for issue_id, data, parent_id in sppi_family(client, issue):
+            for issue_id, data, parent_id in sppi_family(client, issue, prefetched):
                 status = (data.get('status') or {}).get('name') or ''
                 if summary is not None:
                     source = (data.get('project') or {}).get('id')
@@ -255,7 +340,7 @@ def iter_sppi_issues(client, project_id, board, employees, *, on_issue=None, sum
                 fields = custom_field_values(data)
                 responsible = list(resource_ids(fields.get('ответственный за выпуск ти')))
                 version_labels = list(dict.fromkeys(
-                    version_names_for(client, fields.get('приоритет реализации'), versions)))
+                    version_names_for(client, fields.get(SPPI_RELEASE_FIELD), versions)))
                 release_matches = any(board_key in status_key(name) for name in version_labels)
                 if summary is not None and (release_matches or parent_id in summary_family):
                     summary_family.add(issue_id)
