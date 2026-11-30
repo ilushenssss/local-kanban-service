@@ -6,7 +6,7 @@ from PyQt5.QtGui import QColor, QFontMetrics, QTextLayout, QTextOption
 from PyQt5.QtWidgets import (QBoxLayout, QComboBox, QDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit,
                              QListWidget, QListWidgetItem, QMenu, QPlainTextEdit, QPushButton,
                              QScrollArea, QTextBrowser, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
-from .bugzilla import assignee_initials, deadline_value, is_assigned_to, is_closed, xml_value_to_json
+from .bugzilla import DEADLINE_FIELD, assignee_initials, deadline_value, is_assigned_to, is_closed, xml_value_to_json
 from .board_views import ProjectList, display_switch, update_filter_choices
 from .identification import ProjectCardDelegate, project_card_column
 from .theme import STICKERS, TOKENS, symbol_icon
@@ -301,7 +301,7 @@ class BugzillaPage(QWidget):
             lines = [title,
                      field_text(bug['cf_cr_num']),
                      field_text(bug['cf_event_1'])]
-            limit = bug.get('cf_time_limit') or ''
+            limit = bug.get(DEADLINE_FIELD) or ''
             card = (number, lines, is_linked, assignee_initials(bug), limit)
             summary = '\n'.join([number, *lines])
             if limit:
@@ -379,7 +379,7 @@ class BugEditDialog(QDialog):
         for combo in (self.action, self.assignee):
             combo.setMinimumContentsLength(18)
             combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
-        self.fields = {'cf_event_1': self.action, 'deadline': self.deadline,
+        self.fields = {'cf_event_1': self.action, DEADLINE_FIELD: self.deadline,
                        'cf_cr_num': self.ti, 'assigned_to': self.assignee}
         for label, widget in zip(('Дальнейшее действие', 'Срок', 'ТИ', 'Исполнитель'), self.fields.values()):
             widget.setAccessibleName(label)
@@ -486,17 +486,17 @@ class BugEditDialog(QDialog):
             for label, value in options:
                 if value != current:
                     widget.addItem(label, value)
-        self.deadline.set_value(deadline_value(bug.get('deadline')))
+        self.deadline.set_value(deadline_value(bug.get(DEADLINE_FIELD)))
         ti = bug.get('cf_cr_num')
         self.ti.setText(field_text(ti) if ti is not None else '')
         if editable:
             self.editable = {field for field in self.fields if field in bug}
-            self.editable.add('deadline')
+            self.editable.add(DEADLINE_FIELD)
             if not actions:
                 self.editable.discard('cf_event_1')
             if not assignees:
                 self.editable.discard('assigned_to')
-            if 'deadline' not in bug:
+            if DEADLINE_FIELD not in bug:
                 warnings = [*warnings, 'Bugzilla не вернула текущий срок. Можно выбрать новую дату.']
         self.initial = self.values()
         self.status.setText('\n'.join(warnings) if editable else 'Просмотр')
@@ -537,7 +537,7 @@ class BugEditDialog(QDialog):
             self.edit_columns.setDirection(QBoxLayout.LeftToRight if event.size().width() >= 730 else QBoxLayout.TopToBottom)
 
     def values(self):
-        return {'cf_event_1': self.action.currentData(), 'deadline': self.deadline.text(),
+        return {'cf_event_1': self.action.currentData(), DEADLINE_FIELD: self.deadline.text(),
                 'cf_cr_num': self.ti.text(), 'assigned_to': self.assignee.currentData()}
 
     def changes(self):
@@ -548,11 +548,11 @@ class BugEditDialog(QDialog):
         changes = self.changes()
         self.save_button.setEnabled(not self.pending and bool(changes))
         self.send_button.setEnabled(self.can_comment and not self.pending and bool(self.comment.toPlainText().strip()))
-        if 'deadline' not in changes:
+        if DEADLINE_FIELD not in changes:
             self.undo_deadline_button.hide()
 
     def undo_deadline_change(self):
-        self.deadline.set_value(self.initial['deadline'])
+        self.deadline.set_value(self.initial[DEADLINE_FIELD])
         self.status.setText('Изменение срока отменено. Нажмите «Сохранить», чтобы отправить остальные поля.')
 
     def set_pending(self, pending):

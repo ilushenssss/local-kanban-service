@@ -2388,9 +2388,11 @@ class MainWindow(QMainWindow, Async):
             fields = dialog.changes()
             if not fields or dialog.pending or not same_session() or not self.can_edit_bug():
                 return
+            deadline_field = bugzilla.DEADLINE_FIELD
+
             def comparable(bug, field):
                 value = bug.get(field)
-                return bugzilla.deadline_value(value) if field == 'deadline' else value
+                return bugzilla.deadline_value(value) if field == deadline_field else value
 
             original = {field: comparable(dialog.original, field) for field in fields}
             dialog.set_pending(True)
@@ -2407,11 +2409,12 @@ class MainWindow(QMainWindow, Async):
                 try:
                     updated = read()
                 except (OSError, ValueError):
-                    if 'deadline' in fields:
-                        bugzilla.require_deadline_confirmation(fields['deadline'], response, {})
+                    if deadline_field in fields:
+                        bugzilla.require_deadline_confirmation(fields[deadline_field], response, {})
                     return dict(current, **fields), None
-                if 'deadline' in fields:
-                    bugzilla.require_deadline_confirmation(fields['deadline'], response, updated)
+                if deadline_field in fields:
+                    bugzilla.require_deadline_confirmation(fields[deadline_field], response, updated)
+                    updated.setdefault(deadline_field, fields[deadline_field])
                 try:
                     store.save_bugzilla_cards(board_id, config, {number: updated}, revision=revision)
                     return updated, store.bugzilla_board_snapshot(board_id)
@@ -2423,7 +2426,7 @@ class MainWindow(QMainWindow, Async):
                     return
                 if error:
                     handle_error(dialog, error)
-                    if isinstance(error, bugzilla.BugzillaFieldPermissionError) and 'deadline' in fields and len(fields) > 1:
+                    if isinstance(error, bugzilla.BugzillaFieldPermissionError) and deadline_field in fields and len(fields) > 1:
                         dialog.undo_deadline_button.show()
                     return
                 updated, snapshot = result

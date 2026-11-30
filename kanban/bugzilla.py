@@ -34,6 +34,7 @@ class BugzillaFault(BugzillaError):
 CONNECT_TIMEOUT = 10
 BULK_RESPONSE_TIMEOUT = 60
 RESPONSE_LIMIT_MIB = 12
+DEADLINE_FIELD = 'cf_time_limit'
 
 
 def connection_settings(url, domain):
@@ -146,8 +147,9 @@ def card_fields(bug):
         card['assigned_to'] = assignee.strip()
     if isinstance(name, str) and name.strip():
         card['assigned_to_name'] = name.strip()
-    if bug.get('cf_time_limit'):
-        card['cf_time_limit'] = deadline_value(bug['cf_time_limit'])
+    deadline = deadline_value(bug.get(DEADLINE_FIELD))
+    if deadline:
+        card[DEADLINE_FIELD] = deadline
     for key in ('status', 'creation_time', 'last_change_time'):
         if bug.get(key):
             card[key] = bug[key]
@@ -280,7 +282,7 @@ def add_bug_comment(url, bug_id, comment, *, login, password):
     return result['id']
 
 
-EDITABLE_FIELDS = ('cf_event_1', 'deadline', 'cf_cr_num', 'assigned_to')
+EDITABLE_FIELDS = ('cf_event_1', DEADLINE_FIELD, 'cf_cr_num', 'assigned_to')
 
 
 def read_bug_details(url, bug_id, *, login, password):
@@ -422,9 +424,10 @@ def update_bug_fields(url, bug_id, fields, *, login, password):
     number = bug_number(bug_id)
     if not fields or fields.keys() - set(EDITABLE_FIELDS):
         raise BugzillaError('Выберите поля для изменения.')
-    if fields.get('deadline'):
+    if DEADLINE_FIELD in fields:
         try:
-            fields = dict(fields, deadline=date.fromisoformat(fields['deadline']).isoformat())
+            value = fields[DEADLINE_FIELD]
+            fields = {**fields, DEADLINE_FIELD: '' if value in (None, '') else date.fromisoformat(value).isoformat()}
         except (TypeError, ValueError):
             raise BugzillaError('Укажите срок в формате ГГГГ-ММ-ДД.') from None
     try:
@@ -432,20 +435,19 @@ def update_bug_fields(url, bug_id, fields, *, login, password):
                              login, password, number)
     except BugzillaFault as error:
         if error.code == 115:
-            if fields.keys() == {'deadline'}:
-                reason = 'У этой учётной записи нет права менять срок. Проверьте её доступ к учёту времени в Bugzilla.'
-            elif 'deadline' in fields:
-                reason = ('Bugzilla запретила изменение одного из полей. Для стандартного поля «Срок» '
-                          'нужен доступ к учёту времени в Bugzilla.')
+            if fields.keys() == {DEADLINE_FIELD}:
+                reason = f'Bugzilla запретила изменение поля срока ({DEADLINE_FIELD}). Проверьте права на это поле.'
+            elif DEADLINE_FIELD in fields:
+                reason = f'Bugzilla запретила изменение одного из полей. Проверьте права на поле срока ({DEADLINE_FIELD}).'
             else:
                 reason = 'У этой учётной записи нет права менять одно из выбранных полей в Bugzilla.'
             raise BugzillaFieldPermissionError(f'{reason} Код Bugzilla 115.') from None
-        if fields.keys() == {'deadline'}:
+        if fields.keys() == {DEADLINE_FIELD}:
             reason = {
                 50: 'Поле срока нельзя оставить пустым.',
                 56: 'Сервер отклонил дату в поле срока.',
-                104: 'Сервер не принимает поле deadline.',
-                108: 'Сервер не распознал поле deadline.',
+                104: f'Сервер не принимает поле {DEADLINE_FIELD}.',
+                108: f'Сервер не распознал поле {DEADLINE_FIELD}.',
                 109: 'У этой учётной записи нет права редактировать баг.',
             }.get(error.code)
             if reason:
@@ -458,15 +460,25 @@ def update_bug_fields(url, bug_id, fields, *, login, password):
 
 
 def deadline_value(value):
-    return str(value)[:10] if value else ''
+    if isinstance(value, client.DateTime):
+        value = value.value
+    day = re.split(r'[T ]', str(value or '').strip(), maxsplit=1)[0]
+    if day in ('', '0000-00-00', '00000000'):
+        return ''
+    if len(day) == 8 and day.isascii() and day.isdecimal():
+        day = f'{day[:4]}-{day[4:6]}-{day[6:]}'
+    try:
+        return date.fromisoformat(day).isoformat()
+    except ValueError:
+        return day
 
 
 def require_deadline_confirmation(expected, response, current):
-    if 'deadline' in current:
-        if deadline_value(current['deadline']) == expected:
+    if DEADLINE_FIELD in current:
+        if deadline_value(current[DEADLINE_FIELD]) == expected:
             return
         raise BugzillaError('Bugzilla вернула другой срок после сохранения. Проверьте поле «Срок» на странице бага.')
-    change = (response.get('changes') or {}).get('deadline') or {}
+    change = (response.get('changes') or {}).get(DEADLINE_FIELD) or {}
     if 'added' not in change or deadline_value(change['added']) != expected:
         raise BugzillaError('Bugzilla не подтвердила новый срок. Проверьте дату на странице бага перед повтором.')
 
@@ -495,7 +507,7 @@ def search_board_bugs(url, project, board, employees, *, login, password, summar
             params = {'product': item['name'], 'version': version, 'limit': 0,
                       'include_fields': ['id', 'product', 'version', 'assigned_to', 'assigned_to.real_name', 'status',
                                          'creation_time', 'last_change_time', 'assigned_to_detail',
-                                         'summary', 'cf_event_1', 'cf_cr_num', 'cf_time_limit']}
+                                         'summary', 'cf_event_1', 'cf_cr_num', DEADLINE_FIELD]}
             result = xml_request(parts, 'Bug.search', params, login, password, response_timeout=BULK_RESPONSE_TIMEOUT)
             for bug in response_list(result, 'bugs'):
                 if (project_key not in str(bug.get('product') or '').casefold()
@@ -519,7 +531,7 @@ def refresh_board_bugs(url, numbers, employees, *, login, password, keep_unavail
         params = {'ids': batch, 'permissive': True,
                   'include_fields': ['id', 'assigned_to', 'assigned_to.real_name', 'status',
                                      'creation_time', 'last_change_time', 'assigned_to_detail',
-                                     'summary', 'cf_event_1', 'cf_cr_num', 'cf_time_limit']}
+                                     'summary', 'cf_event_1', 'cf_cr_num', DEADLINE_FIELD]}
         response = xml_request(parts, 'Bug.get', params, login, password)
         for fault in response.get('faults', []):
             code = fault.get('faultCode')

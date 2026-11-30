@@ -1259,15 +1259,15 @@ assert window.isVisible()
         self.assertEqual(reopened.bugzilla_page.mine.topLevelItemCount(), 0)
         from PyQt5.QtGui import QDesktopServices
         bug = dict(updated['42'], assigned_to='anna@example.test', status='Открыто', cf_time_limit='2027-01-03')
-        edited = {'cf_event_1': 'Выпуск ТИ', 'deadline': '2026-12-31',
+        edited = {'cf_event_1': 'Выпуск ТИ', 'cf_time_limit': '2026-12-31',
                   'cf_cr_num': 'ТИ-123', 'assigned_to': 'COLLEAGUE@example.test'}
-        without_deadline = {field: value for field, value in edited.items() if field != 'deadline'}
+        without_deadline = {field: value for field, value in edited.items() if field != 'cf_time_limit'}
         from kanban.bugzilla import BugzillaFieldPermissionError
         choices = (['Событие', 'Выпуск ТИ'], {'COLLEAGUE@example.test': 'Борис Петров'}, [])
 
         def edit(dialog):
             wait_for(lambda: not dialog.pending)
-            self.assertEqual(dialog.deadline.text(), '')
+            self.assertEqual(dialog.deadline.text(), '2027-01-03')
             self.assertFalse(dialog.save_button.isEnabled())
             self.assertFalse(dialog.comment_section.isHidden())
             self.assertFalse(dialog.send_button.isEnabled())
@@ -1308,8 +1308,8 @@ assert window.isVisible()
         with patch.object(QDialog, 'exec_', new=edit), \
              patch.object(QDesktopServices, 'openUrl', return_value=True) as open_url, \
              patch('kanban.bugzilla.read_bug_details', side_effect=[
-                 bug, dict(bug, deadline=''), dict(bug, deadline=''),
-                 dict(bug, **without_deadline, deadline='', assigned_to_detail={'real_name': 'Борис Петров'})]), \
+                 bug, bug, bug,
+                 dict(bug, **without_deadline, assigned_to_detail={'real_name': 'Борис Петров'})]), \
              patch('kanban.bugzilla.bug_edit_choices', return_value=choices), \
              patch('kanban.bugzilla.read_bug_comments', return_value=[
                  {'id': 2, 'count': 0, 'text': 'Описание из Bugzilla'},
@@ -1435,10 +1435,11 @@ assert window.isVisible()
             dialog = BugEditDialog('42', lambda: None, lambda form: saved.append(form.changes()),
                                    lambda _: None, None)
             self.windows.append(dialog)
-            dialog.load({'id': 42, 'summary': 'Баг без срока в ответе'}, ([], {}, []), editable)
+            dialog.load({'id': 42, 'summary': 'Баг без срока в ответе', 'deadline': '2027-01-01'}, ([], {}, []), editable)
             dialog.show()
             editor = dialog.deadline.editor
             self.assertEqual(editor.isEnabled(), editable)
+            self.assertEqual(dialog.deadline.text(), '')
             if not editable:
                 continue
             self.assertFalse(dialog.save_button.isEnabled())
@@ -1447,7 +1448,62 @@ assert window.isVisible()
             QTest.keyClick(editor.calendarWidget(), Qt.Key_Escape)
             dialog.deadline.set_value('2026-12-31')
             dialog.save_button.click()
-        self.assertEqual(saved, [{'deadline': '2026-12-31'}])
+        self.assertEqual(saved, [{'cf_time_limit': '2026-12-31'}])
+
+    def test_bugzilla_custom_deadline_updates_and_clears_the_shared_card(self):
+        board = self.store.board_action('Разработка / Версия')
+        config = {'url': 'https://bugs.test', 'domain': 'example.test'}
+        self.store.set_connection_settings(bugzilla_config=config)
+        live = {'id': 42, 'summary': 'Баг', 'cf_time_limit': '2026-12-01T15:00:00Z', 'deadline': '2027-01-01'}
+        self.store.save_bugzilla_cards(board, config, {'42': live})
+        with patch('kanban.ui.Store', return_value=self.store):
+            window = MainWindow(str(self.store.folder))
+            self.windows.append(window)
+            window.show()
+            wait_for(lambda: not window.loading and board in window.board_items)
+        window.select_tree_board(window.board_items[board], 0)
+        wait_for(lambda: not window.loading and window.project_sections_board == board)
+        window.bugzilla_session = config['url'], 'tester@example.test', 'sample'
+        checked = [('2026-12-01', '2026-12-30'), ('2026-12-30', '')]
+        updates = []
+        hide_on_next_read = False
+
+        def read(*_args, **_kwargs):
+            nonlocal hide_on_next_read
+            result = dict(live)
+            if hide_on_next_read:
+                result.pop('cf_time_limit')
+                hide_on_next_read = False
+            return result
+
+        def update(_parts, method, params, *_args):
+            nonlocal hide_on_next_read
+            self.assertEqual(method, 'Bug.update')
+            self.assertEqual(set(params), {'ids', 'cf_time_limit'})
+            value = live['cf_time_limit'] = params['cf_time_limit']
+            updates.append(value)
+            hide_on_next_read = bool(value)
+            return {'bugs': [{'id': 42, 'changes': {'cf_time_limit': {'added': value}}}]}
+
+        def edit(dialog):
+            wait_for(lambda: not dialog.pending)
+            old, new = checked[len(updates)]
+            self.assertEqual(dialog.deadline.text(), old)
+            dialog.deadline.set_value(new)
+            dialog.save_button.click()
+            wait_for(lambda: not dialog.pending)
+            self.assertEqual(dialog.result(), QDialog.Accepted)
+            cached = self.store.bugzilla_board_snapshot(board)['cards']['42']
+            self.assertEqual(cached.get('cf_time_limit', ''), new)
+            return dialog.result()
+
+        with patch.object(QDialog, 'exec_', new=edit), \
+             patch('kanban.bugzilla.read_bug_details', side_effect=read), \
+             patch('kanban.bugzilla.bug_edit_choices', return_value=([], {}, [])), \
+             patch('kanban.bugzilla.xml_request', side_effect=update):
+            for _ in checked:
+                window.open_bugzilla_card('42')
+        self.assertEqual(updates, ['2026-12-30', ''])
 
     def test_assigned_employee_changes_kris_status_from_table_dropdown(self):
         from importlib.util import find_spec

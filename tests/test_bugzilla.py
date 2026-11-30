@@ -63,24 +63,40 @@ class BugzillaTest(unittest.TestCase):
     @patch('kanban.bugzilla.request')
     def test_deadline_update_reports_bugzilla_permission_error(self, request):
         request.return_value = client.dumps(client.Fault(115, 'private server message')).encode()
-        with self.assertRaisesRegex(bugzilla.BugzillaError, 'учёту времени.*115') as error:
-            bugzilla.update_bug_fields('https://bugs.test', 42, {'deadline': '2026-12-30'},
+        with self.assertRaisesRegex(bugzilla.BugzillaError, 'cf_time_limit.*115') as error:
+            bugzilla.update_bug_fields('https://bugs.test', 42, {'cf_time_limit': '2026-12-30'},
                                        login='user', password='secret')
         self.assertNotIn('private server message', str(error.exception))
         params, method = client.loads(request.call_args.args[4])
         self.assertEqual(method, 'Bug.update')
-        self.assertEqual(params[0]['deadline'], '2026-12-30')
+        self.assertEqual(params[0]['cf_time_limit'], '2026-12-30')
 
     def test_deadline_requires_confirmation_from_upstream(self):
         self.assertEqual(bugzilla.deadline_value(None), bugzilla.deadline_value(''))
         date = '2026-12-30'
-        response = {'changes': {'deadline': {'added': date}}}
+        response = {'changes': {'cf_time_limit': {'added': date}}}
         bugzilla.require_deadline_confirmation(date, response, {})
-        bugzilla.require_deadline_confirmation(date, {}, {'deadline': date})
+        bugzilla.require_deadline_confirmation(date, response, {'deadline': '2030-01-01'})
+        bugzilla.require_deadline_confirmation(date, {}, {'cf_time_limit': date})
+        bugzilla.require_deadline_confirmation(date, {}, {'cf_time_limit': client.DateTime('20261230T14:25:00')})
+        bugzilla.require_deadline_confirmation('', {}, {'cf_time_limit': '0000-00-00 00:00:00'})
         with self.assertRaisesRegex(bugzilla.BugzillaError, 'не подтвердила'):
             bugzilla.require_deadline_confirmation(date, {}, {})
         with self.assertRaisesRegex(bugzilla.BugzillaError, 'вернула другой срок'):
-            bugzilla.require_deadline_confirmation(date, response, {'deadline': ''})
+            bugzilla.require_deadline_confirmation(date, response, {'cf_time_limit': ''})
+
+    @patch('kanban.bugzilla.request')
+    def test_custom_deadline_is_written_and_cleared_in_xml_rpc(self, request):
+        request.return_value = client.dumps(({'bugs': [{'id': 42}]},), methodresponse=True).encode()
+        for value in ('2026-12-30', ''):
+            with self.subTest(value=value):
+                bugzilla.update_bug_fields('https://bugs.test', 42, {'cf_time_limit': value},
+                                           login='user', password='sample')
+                (params,), method = client.loads(request.call_args.args[4])
+                self.assertEqual(method, 'Bug.update')
+                self.assertEqual(params['cf_time_limit'], value)
+                self.assertNotIn('deadline', params)
+        self.assertNotIn('cf_time_limit', bugzilla.card_fields({'id': 42, 'cf_time_limit': ''}))
 
     @patch('kanban.bugzilla.xml_request')
     def test_read_comments_targets_requested_bug(self, request):
@@ -94,8 +110,8 @@ class BugzillaTest(unittest.TestCase):
     def test_update_code_115_explains_combined_field_permissions(self, request):
         request.return_value = client.dumps(client.Fault(115, 'private detail')).encode()
         auth = {'login': 'user', 'password': 'secret'}
-        fields = {'deadline': '2026-12-30', 'cf_cr_num': 'ТИ-42'}
-        with self.assertRaisesRegex(bugzilla.BugzillaFieldPermissionError, 'одного из полей.*учёту времени.*115'):
+        fields = {'cf_time_limit': '2026-12-30', 'cf_cr_num': 'ТИ-42'}
+        with self.assertRaisesRegex(bugzilla.BugzillaFieldPermissionError, 'одного из полей.*cf_time_limit.*115'):
             bugzilla.update_bug_fields('https://bugs.test', 42, fields, **auth)
         request.assert_called_once()
         with self.assertRaisesRegex(bugzilla.BugzillaFieldPermissionError, 'одно из выбранных полей.*115'):
@@ -116,7 +132,7 @@ class BugzillaTest(unittest.TestCase):
         ]
         self.assertEqual(bugzilla.bug_edit_choices(url, {'product': 'Проект'}, ['anna'], **auth),
                          (['Проверить'], {'anna@example.test': 'Анна · anna@example.test'}, []))
-        fields = {'cf_event_1': 'Проверить', 'deadline': '2026-12-25',
+        fields = {'cf_event_1': 'Проверить', 'cf_time_limit': '2026-12-25',
                   'cf_cr_num': 'ТИ-23', 'assigned_to': 'anna@example.test'}
         bugzilla.update_bug_fields(url, 42, fields, **auth)
         request.assert_called_with(bugzilla.parse_url(url), 'Bug.update', dict(fields, ids=[42]),
