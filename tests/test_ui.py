@@ -9,8 +9,8 @@ from unittest.mock import patch
 from PyQt5 import sip
 from PyQt5.QtCore import Qt, QDate, QPoint, QSettings
 from PyQt5.QtTest import QTest
-from PyQt5.QtWidgets import (QApplication, QDialog, QDialogButtonBox, QFileDialog, QInputDialog, QLineEdit, QMessageBox,
-                             QPlainTextEdit, QPushButton, QScrollArea, QTableWidget)
+from PyQt5.QtWidgets import (QApplication, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QInputDialog, QLabel,
+                             QLineEdit, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea, QTableWidget, QTextEdit)
 from kanban.store import SCHEMA_VERSION, Store
 from kanban.cards import TASK_NOTICE_ROLE
 from kanban.theme import stylesheet
@@ -1122,7 +1122,7 @@ assert window.isVisible()
         locations.start()
         self.addCleanup(locations.stop)
         save_folder(base, self.store.folder)
-        (base / 'employees.json').write_text('["anna"]', encoding='utf-8')
+        (base / 'employees_bugs.json').write_text('["anna"]', encoding='utf-8')
         board = self.store.board_action('Разработка / Версия 1')
         other = self.store.board_action('Разработка / Версия 2')
         self.grant_all(board)
@@ -2421,15 +2421,40 @@ assert window.isVisible()
         self.assertFalse(dialog.export.isEnabled())
         base = {'bug': '17', 'title': 'Задача', 'product': 'Проект', 'author': 'colleague',
                 'stamp': '2026-10-10T11:10:00Z', 'text': 'Проверил сценарий', 'url': 'https://bugs.test/show_bug.cgi?id=17#c1'}
-        dialog.set_results([dict(base, id=1), dict(base, id=2, text='Повторная проверка', url=base['url'][:-1] + '2'),
+        long_comment = 'Повторная проверка\n' + 'log' * 300
+        dialog.set_results([dict(base, id=1), dict(base, id=2, text=long_comment, url=base['url'][:-1] + '2'),
                             dict(base, id=3, bug='21')], date(2026, 10, 1), date(2026, 10, 31), 'UTC')
-        self.assertEqual(dialog.comment.toPlainText(), 'Проверил сценарий')
-        self.assertEqual(dialog.table.item(0, 4).text(), 'Не проверен')
-        dialog.set_decision(1)
-        dialog.table.setCurrentCell(1, 0)
-        dialog.set_decision(1)
-        dialog.table.setCurrentCell(2, 0)
-        dialog.set_decision(2)
+        self.assertEqual(dialog.table.rowCount(), 2)
+        self.assertEqual(dialog.table.item(0, 2).text(), '2')
+
+        def details():
+            content = dialog.comments.widget()
+            return [label.text() for label in content.findChildren(QLabel)] + [
+                body.toPlainText() for body in content.findChildren(QTextEdit)]
+
+        def mark(comment, value):
+            combo = dialog.comments.widget().findChildren(QComboBox)[comment]
+            combo.setCurrentIndex(value)
+            combo.activated.emit(value)
+
+        self.assertIn('Проверил сценарий', details())
+        self.assertIn(long_comment, details())
+        self.assertTrue(any('colleague · 10.10.2026 в 11:10' in label for label in details()))
+        APP.processEvents()
+        long_body = dialog.comments.widget().findChildren(QTextEdit)[1]
+        self.assertGreater(long_body.height(), long_body.fontMetrics().height() * 3)
+        self.assertEqual(long_body.horizontalScrollBar().maximum(), 0)
+        self.assertEqual(long_body.verticalScrollBar().maximum(), 0)
+        mark(0, 1)
+        mark(1, 1)
+        self.assertEqual(dialog.table.item(0, 3).text(), '2')
+        dialog.table.setFocus()
+        QTest.keyClick(dialog.table, Qt.Key_Down)
+        self.assertEqual(dialog.comments_title.text(), 'Комментарии к багу #21')
+        self.assertNotIn(long_comment, details())
+        mark(0, 2)
+        QTest.keyClick(dialog.table, Qt.Key_Up)
+        self.assertEqual([combo.currentIndex() for combo in dialog.comments.widget().findChildren(QComboBox)], [1, 1])
         path = Path(self.tmp.name) / 'analysis.csv'
         with patch.object(QFileDialog, 'getSaveFileName', return_value=(str(path), 'CSV')):
             dialog.export.click()
@@ -2453,7 +2478,8 @@ assert window.isVisible()
             w.show()
             wait_for(lambda: not w.loading and project in w.board_items)
         w.installation_base = Path(self.tmp.name)
-        (w.installation_base / 'employees.json').write_text('["colleague"]', encoding='utf-8')
+        (w.installation_base / 'employees.json').write_text('["redmine_user"]', encoding='utf-8')
+        (w.installation_base / 'employees_bugs.json').write_text('["colleague"]', encoding='utf-8')
         w.select_tree_board(w.board_items[project], 0)
         wait_for(lambda: not w.loading and w.project_sections_board == project)
         w.project_sections.setCurrentWidget(w.project_summary)
@@ -2468,7 +2494,7 @@ assert window.isVisible()
             dialog.end.set_value('2026-10-31')
             dialog.fetch.click()
             wait_for(lambda: dialog.rows == rows)
-            self.assertEqual(dialog.comment.toPlainText(), 'Результат проверки')
+            self.assertEqual(dialog.comments.widget().findChild(QTextEdit).toPlainText(), 'Результат проверки')
             return QDialog.Rejected
 
         with patch.object(BugAnalysisReport, 'exec_', new=review), \
@@ -2501,7 +2527,7 @@ assert window.isVisible()
             w.show()
             wait_for(lambda: board in w.board_items and not w.loading)
         w.installation_base = Path(self.tmp.name)
-        employees = w.installation_base / 'employees.json'
+        employees = w.installation_base / 'employees_bugs.json'
         employees.write_text('["colleague"]', encoding='utf-8')
         w.timer.stop()
         w.select_tree_board(w.board_items[board], 0)
@@ -2548,7 +2574,7 @@ assert window.isVisible()
         self.assertEqual(page.bug_people.rows[0][0], 'other@example.test')
         employees.unlink()
         page.apply_button.click()
-        wait_for(lambda: 'employees.json' in page.hint.text())
+        wait_for(lambda: 'employees_bugs.json' in page.hint.text())
         self.assertIn('ТИ: 1 · Баги: 0', page.hint.text())
 
     def test_uot_admin_import_and_employee_read_only_view(self):

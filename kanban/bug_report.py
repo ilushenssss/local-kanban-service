@@ -2,10 +2,13 @@
 import csv
 import datetime as dt
 from io import StringIO
+from math import ceil
 
-from PyQt5.QtCore import QIODevice, QSaveFile, Qt, pyqtSignal
-from PyQt5.QtWidgets import (QComboBox, QDialog, QFileDialog, QHBoxLayout, QHeaderView, QLabel, QPlainTextEdit,
-                             QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout)
+from PyQt5.QtCore import QIODevice, QSaveFile, QSignalBlocker, Qt, pyqtSignal
+from PyQt5.QtGui import QTextOption
+from PyQt5.QtWidgets import (QComboBox, QDialog, QFileDialog, QFrame, QHBoxLayout, QHeaderView, QLabel,
+                             QPushButton, QScrollArea, QSplitter, QTableWidget, QTableWidgetItem, QTextEdit,
+                             QVBoxLayout, QWidget)
 
 from .presentation import date_text
 from .widgets import DateField
@@ -20,6 +23,7 @@ class BugAnalysisReport(QDialog):
         self.resize(920, 645)
         self.setWindowTitle('Отчёт по анализу багов')
         self.rows, self.decisions = [], {}
+        self.bugs = []
         self.period = None
         self.timezone = 'UTC'
         root = QVBoxLayout(self)
@@ -29,7 +33,7 @@ class BugAnalysisReport(QDialog):
         self.end = DateField(end.isoformat(), 'По дату', empty_text='Выберите дату')
         for field in (self.start, self.end):
             dates.addWidget(field)
-        self.fetch = QPushButton('Загрузить комментарии')
+        self.fetch = QPushButton('Загрузить баги')
         self.fetch.setObjectName('primary')
         self.fetch.clicked.connect(self.load)
         dates.addWidget(self.fetch)
@@ -38,28 +42,35 @@ class BugAnalysisReport(QDialog):
         self.status.setTextFormat(Qt.PlainText)
         self.status.setWordWrap(True)
         root.addWidget(self.status)
-        self.table = QTableWidget(0, 5)
-        self.table.setHorizontalHeaderLabels(['Баг', 'Заголовок', 'Автор', 'Дата комментария', 'Решение'])
+        self.results = QSplitter(Qt.Vertical)
+        self.results.setChildrenCollapsible(False)
+        root.addWidget(self.results, 1)
+        self.table = QTableWidget(0, 4)
+        self.table.setAccessibleName('Баги за выбранный период')
+        self.table.setHorizontalHeaderLabels(['Баг', 'Заголовок', 'Комментариев', 'Анализов'])
         self.table.setEditTriggers(QTableWidget.NoEditTriggers)
         self.table.setSelectionBehavior(QTableWidget.SelectRows)
         self.table.setSelectionMode(QTableWidget.SingleSelection)
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
         self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.Stretch)
         self.table.verticalHeader().hide()
-        self.table.currentCellChanged.connect(self.select_comment)
-        root.addWidget(self.table, 2)
-        self.comment = QPlainTextEdit()
-        self.comment.setReadOnly(True)
-        self.comment.setPlaceholderText('Выберите строку, чтобы прочитать комментарий.')
-        self.comment.setAccessibleName('Полный текст комментария')
-        root.addWidget(self.comment, 1)
+        self.table.selectionModel().currentRowChanged.connect(self.select_bug)
+        self.results.addWidget(self.table)
+        panel = QWidget()
+        details = QVBoxLayout(panel)
+        details.setContentsMargins(0, 4, 0, 0)
+        self.comments_title = QLabel('Комментарии')
+        self.comments_title.setObjectName('SectionTitle')
+        details.addWidget(self.comments_title)
+        self.comments = QScrollArea()
+        self.comments.setAccessibleName('Комментарии выбранного бага')
+        self.comments.setWidgetResizable(True)
+        self.comments.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        details.addWidget(self.comments)
+        self.results.addWidget(panel)
+        self.results.setSizes([270, 300])
+        self.select_bug()
         actions = QHBoxLayout()
-        self.decision = QComboBox()
-        self.decision.addItems(self.DECISIONS)
-        self.decision.setAccessibleName('Решение по выбранному комментарию')
-        self.decision.setEnabled(False)
-        self.decision.activated.connect(self.set_decision)
-        actions.addWidget(self.decision)
         actions.addStretch()
         self.export = QPushButton('Скачать подтверждённый анализ (CSV)')
         self.export.setEnabled(False)
@@ -81,39 +92,94 @@ class BugAnalysisReport(QDialog):
         self.fetch.setEnabled(not loading)
         self.start.setEnabled(not loading)
         self.end.setEnabled(not loading)
+        self.results.setEnabled(not loading)
         if loading:
             self.status.setText('Загрузка комментариев из Bugzilla…')
             self.export.setEnabled(False)
+        else:
+            self.update_totals()
 
     def set_results(self, rows, start, end, timezone):
         self.rows = rows
         self.period = start, end
         self.timezone = timezone
-        self.table.clearContents()
-        self.table.setRowCount(len(rows))
-        for i, row in enumerate(rows):
-            values = ('#' + row['bug'], row['title'], row['author'], date_text(row['stamp'], True, timezone),
-                      self.DECISIONS[self.decisions.get(row['id'], 0)])
-            for column, value in enumerate(values):
-                item = QTableWidgetItem(value)
-                self.table.setItem(i, column, item)
-        self.table.setCurrentCell(0 if rows else -1, 0)
-        self.select_comment()
+        grouped = {}
+        for row in rows:
+            grouped.setdefault(row['bug'], []).append(row)
+        self.bugs = list(grouped.values())
+        with QSignalBlocker(self.table):
+            self.table.clearContents()
+            self.table.setRowCount(len(self.bugs))
+            for i, comments in enumerate(self.bugs):
+                row = comments[0]
+                values = ('#' + row['bug'], row['title'], str(len(comments)), str(self.analysis_count(comments)))
+                for column, value in enumerate(values):
+                    item = QTableWidgetItem(value)
+                    if column == 1:
+                        item.setToolTip(value)
+                    self.table.setItem(i, column, item)
+            self.table.setCurrentCell(0 if self.bugs else -1, 0)
+        self.select_bug()
         self.update_totals()
 
-    def select_comment(self):
+    def select_bug(self):
         index = self.table.currentRow()
-        row = self.rows[index] if 0 <= index < len(self.rows) else None
-        self.comment.setPlainText(row['text'] if row else '')
-        self.decision.setEnabled(row is not None)
-        self.decision.setCurrentIndex(self.decisions.get(row['id'], 0) if row else 0)
+        comments = self.bugs[index] if 0 <= index < len(self.bugs) else []
+        self.comments_title.setText(f'Комментарии к багу #{comments[0]["bug"]}' if comments else 'Комментарии')
+        content = QWidget()
+        layout = QVBoxLayout(content)
+        if not comments:
+            hint = QLabel('За выбранный период комментариев нет.' if self.period else
+                          'Загрузите баги за выбранный период.')
+            hint.setObjectName('Muted')
+            hint.setWordWrap(True)
+            layout.addWidget(hint)
+        for i, row in enumerate(comments):
+            if i:
+                separator = QFrame()
+                separator.setObjectName('BugReportSeparator')
+                separator.setFixedHeight(1)
+                layout.addWidget(separator)
+            header = QHBoxLayout()
+            stamp = date_text(row['stamp'], True, self.timezone)
+            metadata = QLabel(f'{row["author"]} · {stamp}')
+            metadata.setObjectName('fieldLabel')
+            metadata.setTextFormat(Qt.PlainText)
+            metadata.setWordWrap(True)
+            metadata.setTextInteractionFlags(Qt.TextSelectableByMouse)
+            header.addWidget(metadata, 1)
+            decision = QComboBox()
+            decision.addItems(self.DECISIONS)
+            decision.setAccessibleName(f'Решение по комментарию {i + 1} · {row["author"]} · {stamp}')
+            decision.setCurrentIndex(self.decisions.get(row['id'], 0))
+            decision.activated.connect(lambda value, comment_id=row['id']: self.set_decision(comment_id, value))
+            header.addWidget(decision, alignment=Qt.AlignTop)
+            layout.addLayout(header)
+            body = QTextEdit()
+            body.setObjectName('BugReportComment')
+            body.setAccessibleName(f'Текст комментария {i + 1} · {row["author"]}')
+            body.setReadOnly(True)
+            body.setFrameShape(QFrame.NoFrame)
+            body.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+            body.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+            body.setWordWrapMode(QTextOption.WrapAtWordBoundaryOrAnywhere)
+            body.setTabChangesFocus(True)
+            body.document().documentLayout().documentSizeChanged.connect(
+                lambda size, view=body: view.setFixedHeight(ceil(size.height())))
+            body.setPlainText(row['text'])
+            layout.addWidget(body)
+        layout.addStretch()
+        self.comments.setWidget(content)
+        self.comments.verticalScrollBar().setValue(0)
 
-    def set_decision(self, value):
+    def set_decision(self, comment_id, value):
         index = self.table.currentRow()
-        if 0 <= index < len(self.rows):
-            self.decisions[self.rows[index]['id']] = value
-            self.table.item(index, 4).setText(self.DECISIONS[value])
-            self.update_totals()
+        self.decisions[comment_id] = value
+        self.table.item(index, 3).setText(str(self.analysis_count(self.bugs[index])))
+        self.update_totals()
+
+    def analysis_count(self, comments):
+        return sum(self.decisions.get(comment['id']) == 1 for comment in comments)
 
     def selected_bugs(self):
         bugs = {}
@@ -127,7 +193,7 @@ class BugAnalysisReport(QDialog):
         self.export.setEnabled(bool(confirmed) and self.fetch.isEnabled())
         if self.period:
             self.status.setText(f'{self.period[0]:%d.%m.%Y} — {self.period[1]:%d.%m.%Y} · '
-                                f'Багов: {len({row["bug"] for row in self.rows})} · '
+                                f'Багов: {len(self.bugs)} · '
                                 f'Комментариев: {len(self.rows)} · Подтверждено багов: {confirmed}')
 
     def save_csv(self):

@@ -324,7 +324,7 @@ def department_comments(url, project, employees, domain, start, end, calendar_da
     parts = parse_url(url)
     configured = employee_names(employees)
     if not configured:
-        raise BugzillaError('Добавьте логины сотрудников отдела в employees.json.')
+        raise BugzillaError('Добавьте логины сотрудников отдела в employees_bugs.json.')
     # Widen the server-side lower bound to cover all team time zones.
     lower = max(date.min + timedelta(days=2), start) - timedelta(days=2)
     since = client.DateTime(datetime.combine(lower, datetime.min.time()))
@@ -342,7 +342,7 @@ def department_comments(url, project, employees, domain, start, end, calendar_da
         exact = {person['name'] for person in matches if person.get('name')
                  and sorted((person.get('real_name') or '').casefold().split()) == wanted}
         if len(exact) != 1:
-            raise BugzillaError(f'Не удалось однозначно найти сотрудника «{entry}». Укажите его логин в employees.json.')
+            raise BugzillaError(f'Не удалось однозначно найти сотрудника «{entry}». Укажите его логин в employees_bugs.json.')
         authors.add(employee_identity(exact.pop(), domain))
 
     ids = response_list(query('Product.get_accessible_products', {}), 'ids')
@@ -429,7 +429,7 @@ def bug_edit_choices(url, bug, employees, *, login, password):
     except BugzillaAuthError:
         raise
     except BugzillaError:
-        warnings.append('Не удалось загрузить исполнителей из Bugzilla по списку employees.json.')
+        warnings.append('Не удалось загрузить исполнителей из Bugzilla по списку employees_bugs.json.')
     return actions, assignees, warnings
 
 
@@ -499,7 +499,7 @@ def require_deadline_confirmation(expected, response, current):
 def search_board_bugs(url, project, board, employees, *, login, password, summary=None):
     names = employee_names(employees)
     if not names:
-        raise BugzillaError('В employees.json нет сотрудников для выгрузки багов.')
+        raise BugzillaError('В employees_bugs.json нет сотрудников для выгрузки багов.')
     parts = parse_url(url)
     project_key, board_key = project.casefold(), board.casefold()
     accessible = xml_request(parts, 'Product.get_accessible_products', {}, login, password,

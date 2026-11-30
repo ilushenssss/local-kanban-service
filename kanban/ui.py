@@ -1911,9 +1911,9 @@ class MainWindow(QMainWindow, Async):
             employees, warning = [], ''
             if has_bugzilla:
                 try:
-                    employees = installation.load_redmine_employees(config_base)
+                    employees = installation.load_bugzilla_employees(config_base)
                     if not employees:
-                        warning = 'Добавьте сотрудников в employees.json.'
+                        warning = 'Добавьте сотрудников в employees_bugs.json.'
                 except ValueError as error:
                     warning = str(error)
             return summarize_project(*store.project_summary_data(board_id, employees), period), warning
@@ -1962,7 +1962,7 @@ class MainWindow(QMainWindow, Async):
                 zone = QTimeZone(timezone.encode('utf-8'))
                 if not zone.isValid():
                     zone = QTimeZone.utc()
-                employees = installation.load_redmine_employees(self.redmine_config_base())
+                employees = installation.load_bugzilla_employees(self.redmine_config_base())
                 rows = bugzilla.department_comments(config['url'], project, employees, config['domain'], start, end,
                                                    lambda stamp: creation_day(stamp, zone), login=login, password=password)
                 if store.bug_report_context(board_id, config) != context:
@@ -2305,7 +2305,7 @@ class MainWindow(QMainWindow, Async):
                 raise bugzilla.BugzillaError('Настройки Bugzilla изменились. Обновите TeamSync и повторите выгрузку.')
             shared = store.bugzilla_board_snapshot(board_id) if board_id is not None else None
             if mode != 'single':
-                employees = installation.load_redmine_employees(self.redmine_config_base())
+                employees = installation.load_bugzilla_employees(self.redmine_config_base())
                 summary = {}
                 cards = bugzilla.search_board_bugs(scope[0], project, board, employees, login=login, password=password,
                                                   summary=summary)
@@ -2317,7 +2317,7 @@ class MainWindow(QMainWindow, Async):
             if board_id is None:
                 return raw, None, ''
             try:
-                employees = installation.load_redmine_employees(self.redmine_config_base())
+                employees = installation.load_bugzilla_employees(self.redmine_config_base())
             except ValueError as error:
                 return raw, None, error_text(error)
             card = bugzilla.board_card(raw, number, employees)
@@ -2383,7 +2383,7 @@ class MainWindow(QMainWindow, Async):
             if not editable or bugzilla.is_closed(bug):
                 return bug, (None, None, []), cached_deadline
             try:
-                employees = installation.load_redmine_employees(base)
+                employees = installation.load_bugzilla_employees(base)
             except ValueError:
                 employees = []
             choices = bugzilla.bug_edit_choices(config['url'], bug, employees, login=login, password=password)

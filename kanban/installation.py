@@ -35,12 +35,20 @@ def load_redmine_project_id(base, project):
 
 
 def load_redmine_employees(base):
+    return load_employees(base, 'employees.json')
+
+
+def load_bugzilla_employees(base):
+    return load_employees(base, 'employees_bugs.json')
+
+
+def load_employees(base, filename):
     try:
-        employees = json.loads((base / 'employees.json').read_text(encoding='utf-8-sig'))
+        employees = json.loads((base / filename).read_text(encoding='utf-8-sig'))
     except (OSError, ValueError):
-        raise ValueError('Проверьте файл employees.json рядом с main.pyw.') from None
+        raise ValueError(f'Проверьте файл {filename} рядом с main.pyw.') from None
     if not isinstance(employees, list) or any(not isinstance(name, str) or not name.strip() for name in employees):
-        raise ValueError('В employees.json ожидается список имён или логинов сотрудников.')
+        raise ValueError(f'В {filename} ожидается список имён или логинов сотрудников.')
     return employees
 
 
