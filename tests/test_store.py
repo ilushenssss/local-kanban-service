@@ -130,6 +130,30 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(self.s.board_snapshot(None, {}, 'uot')[-1],
                          {'project': project, 'updated': None, 'tasks': []})
 
+    def test_uot_assigns_only_unambiguous_names_when_redmine_omits_login(self):
+        url = 'https://redmine.example.test'
+        project = {'id': 42, 'name': 'УОТ'}
+        self.s.set_redmine_settings(url, {})
+        self.s.set_uot_project(project)
+        bob = Store(self.s.folder, 'bob')
+        self.s.save_user('bob', 'Иван Петров', bob.profile()['id'])
+        task = {'id': 101, 'login': '', 'name': 'Петров Иван', 'assignee_id': 12, 'title': 'Задача',
+                'status': 'Новая', 'due_date': ''}
+
+        def refresh(*tasks):
+            _, updated = self.s.uot_refresh_config()
+            return self.s.save_uot_tasks(project, updated, url, list(tasks))
+
+        self.assertEqual(refresh(task), 0)
+        self.assertEqual([row['id'] for row in bob.board_snapshot(None, {}, 'uot')[-1]['tasks']], [101])
+        self.assertEqual(refresh(task, dict(task, id=102, assignee_id=13)), 2)
+        self.assertEqual(bob.board_snapshot(None, {}, 'uot')[-1]['tasks'], [])
+        self.s.save_user('other', 'Петров Иван')
+        self.assertEqual(refresh(task), 1)
+        self.assertEqual(bob.board_snapshot(None, {}, 'uot')[-1]['tasks'], [])
+        self.assertEqual(refresh(dict(task, login='BOB'), dict(task, id=102, assignee_id=13)), 1)
+        self.assertEqual([row['id'] for row in bob.board_snapshot(None, {}, 'uot')[-1]['tasks']], [101])
+
     def test_bugzilla_cards_are_shared_only_with_board_members(self):
         board = self.s.board_action('Проект / Релиз')
         member = Store(self.s.folder, 'bob')

@@ -216,8 +216,17 @@ def summary_fields(data):
             'assignee_id': assignee.get('id'), 'assignee': assignee.get('name')}
 
 
+def read_person(client, user_id):
+    from redminelib.exceptions import ForbiddenError, ResourceNotFoundError
+
+    try:
+        return client.user.get(user_id).raw()
+    except (ForbiddenError, ResourceNotFoundError):
+        return {}
+
+
 def iter_sppi_issues(client, project_id, board, employees, *, on_issue=None, summary=None):
-    from redminelib.exceptions import AuthError, ForbiddenError, ResourceNotFoundError
+    from redminelib.exceptions import AuthError
 
     board_key = status_key(board)
     employee_keys = {status_key(name) for name in employees}
@@ -256,10 +265,7 @@ def iter_sppi_issues(client, project_id, board, employees, *, on_issue=None, sum
                 for user_id in responsible:
                     if user_id in people:
                         continue
-                    try:
-                        person = client.user.get(user_id).raw()
-                    except (ForbiddenError, ResourceNotFoundError):
-                        person = {}
+                    person = read_person(client, user_id)
                     first, last = person.get('firstname') or '', person.get('lastname') or ''
                     names = (person.get('login') or '', person.get('name') or '', f'{first} {last}', f'{last} {first}')
                     label = names[2].strip() or names[1] or names[0] or '#{} (имя недоступно)'.format(user_id)
@@ -347,40 +353,36 @@ def read_identification_cards(client, project_id):
 
 
 def read_uot_issues(client, project_id):
-    from redminelib.exceptions import AuthError, ResourceNotFoundError
+    from redminelib.exceptions import AuthError
 
     tasks = {}
-    logins = {}
+    people = {}
     try:
         for issue in client.issue.filter(project_id=project_id, status_id='*'):
             data = issue.raw()
             if (data.get('project') or {}).get('id') != project_id:
                 continue
-            assignee_id = (data.get('assigned_to') or {}).get('id')
+            assignee = data.get('assigned_to') or {}
+            assignee_id = assignee.get('id')
             if not assignee_id:
                 continue
-            if assignee_id not in logins:
-                try:
-                    login = (client.user.get(assignee_id).raw().get('login') or '').strip()
-                except ResourceNotFoundError:
-                    client.group.get(assignee_id)
-                    logins[assignee_id] = ''
-                else:
-                    if not login:
-                        raise RedmineError('Учётной записи Redmine нужен доступ к логинам исполнителей УОТ.')
-                    logins[assignee_id] = login
-            if logins[assignee_id]:
-                tasks[data['id']] = {
-                    'id': data['id'], 'login': logins[assignee_id], 'title': data.get('subject') or '',
-                    'status': (data.get('status') or {}).get('name') or '',
-                    'due_date': data.get('due_date') or '',
-                }
+            if assignee_id not in people:
+                people[assignee_id] = read_person(client, assignee_id)
+            person = people[assignee_id]
+            first, last = person.get('firstname') or '', person.get('lastname') or ''
+            name = f'{first} {last}'.strip() if first and last else person.get('name') or ''
+            tasks[data['id']] = {
+                'id': data['id'], 'login': (person.get('login') or '').strip(),
+                'assignee_id': assignee_id, 'name': name, 'assignee_label': assignee.get('name') or '',
+                'title': data.get('subject') or '', 'status': (data.get('status') or {}).get('name') or '',
+                'due_date': data.get('due_date') or '',
+            }
     except AuthError:
         raise RedmineAuthError('Сеанс Redmine недействителен. Войдите заново.') from None
     except RedmineError:
         raise
     except Exception:
-        raise RedmineError('Не удалось загрузить задачи УОТ. Проверьте доступ к проекту и логинам исполнителей в Redmine.') from None
+        raise RedmineError('Не удалось загрузить задачи УОТ. Проверьте подключение и доступ к проекту Redmine.') from None
     return sorted(tasks.values(), key=lambda task: task['id'], reverse=True)
 
 
@@ -674,10 +676,7 @@ def ti_responsible(client, issue_id, fields, cache):
     for user_id in dict.fromkeys(cache[ids_key]):
         user_key = ('responsible_user', user_id)
         if user_key not in cache:
-            try:
-                user = client.user.get(user_id).raw()
-            except (ForbiddenError, ResourceNotFoundError):
-                user = {}
+            user = read_person(client, user_id)
             parts = [(user.get(field) or '').strip() for field in ('firstname', 'lastname')]
             name = ' '.join(part for part in parts if part)
             initials = ''.join(part[0].upper() for part in parts if part)

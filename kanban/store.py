@@ -616,24 +616,49 @@ class Store:
         return self.write('uot_project', project, apply, request_id)
 
     def save_uot_tasks(self, project, previous_update, url, tasks, request_id=None):
+        def name_key(name):
+            words = status_key(name).split()
+            return tuple(sorted(words)) if len(words) >= 2 else ()
+
         def apply(c, uid):
             current = self.redmine_settings_in(c) or {}
             if self.uot_config_in(c) != (project, previous_update) or current.get('url') != url:
                 raise ValueError('Проект или данные УОТ уже изменились. Запустите обновление повторно.')
-            employees = {}
-            for (login,) in c.execute('SELECT login FROM users WHERE restricted=0'):
+            employees, names, restricted = {}, {}, set()
+            for login, display_name, blocked in c.execute('SELECT login,display_name,restricted FROM users'):
                 employees.setdefault(login.casefold(), []).append(login)
-            by_login = {}
+                names.setdefault(name_key(display_name), []).append(login)
+                if blocked:
+                    restricted.add(login)
+            source_names, source_logins = {}, {}
             for task in tasks:
-                matches = employees.get(task['login'].casefold(), ())
-                if len(matches) == 1:
+                assignee_id = task.get('assignee_id')
+                if task['login']:
+                    source_logins.setdefault(task['login'].casefold(), set()).add(assignee_id)
+                for name in (task.get('name', ''), task.get('assignee_label', '')):
+                    if key := name_key(name):
+                        source_names.setdefault(key, set()).add(assignee_id)
+            by_login = {}
+            skipped = 0
+            for task in tasks:
+                if task['login']:
+                    key = task['login'].casefold()
+                    matches = employees.get(key, ()) if len(source_logins[key]) == 1 else ()
+                else:
+                    key = name_key(task.get('name', ''))
+                    matches = names.get(key, ()) if key and len(source_names[key]) == 1 else ()
+                    if len(matches) == 1 and matches[0].casefold() in source_logins:
+                        matches = ()
+                if len(matches) == 1 and matches[0] not in restricted:
                     by_login.setdefault(matches[0], []).append({key: task[key] for key in ('id', 'title', 'status', 'due_date')})
+                else:
+                    skipped += 1
             self.clear_uot_snapshot(c)
             c.executemany('INSERT INTO settings VALUES(?,?)',
                           [('uot_tasks:' + login, json.dumps(rows, ensure_ascii=False)) for login, rows in by_login.items()])
             c.execute("INSERT INTO settings VALUES('uot_updated',?)",
                       (dt.datetime.now(dt.timezone.utc).isoformat(timespec='microseconds'),))
-            return True
+            return skipped
 
         return self.write('uot_refresh', [project, previous_update, url, tasks], apply, request_id)
 

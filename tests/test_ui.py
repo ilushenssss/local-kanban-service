@@ -2584,12 +2584,13 @@ assert window.isVisible()
 
         if not find_spec('redminelib'):
             self.skipTest('python-redmine is optional')
-        from redminelib.exceptions import ResourceNotFoundError
+        from redminelib.exceptions import ForbiddenError, ResourceNotFoundError
 
         url = 'https://redmine.example.test'
         self.store.set_redmine_settings(url, {})
         employee = Store(self.store.folder, 'colleague')
         self.store.set_role(employee.profile()['id'], 'employee')
+        self.store.save_user('colleague', 'Петров Иван', employee.profile()['id'])
 
         def open_uot(store):
             with patch('kanban.ui.Store', return_value=store):
@@ -2614,7 +2615,10 @@ assert window.isVisible()
         def user(uid):
             if uid == 3:
                 raise ResourceNotFoundError()
-            return SimpleNamespace(raw=lambda: {'login': {1: 'tester', 2: 'colleague'}[uid]})
+            if uid == 4:
+                raise ForbiddenError()
+            data = {'login': 'tester'} if uid == 1 else {'firstname': 'Иван', 'lastname': 'Петров'}
+            return SimpleNamespace(raw=lambda: data)
 
         client.user.get.side_effect = user
         issues = [
@@ -2624,14 +2628,17 @@ assert window.isVisible()
             {'id': 103, 'project': {'id': 88}, 'assigned_to': {'id': 2}, 'subject': 'Чужой проект'},
             {'id': 104, 'project': {'id': 42}, 'assigned_to': {'id': 3}, 'subject': 'Задача группы'},
             {'id': 105, 'project': {'id': 42}, 'subject': 'Задача без исполнителя'},
+            {'id': 106, 'project': {'id': 42}, 'assigned_to': {'id': 4}, 'subject': 'Исполнитель недоступен'},
             {'id': 100, 'project': {'id': 42}, 'assigned_to': {'id': 2}, 'subject': 'Длинный заголовок ' * 15,
              'status': {'name': 'На проверке'}, 'due_date': '2026-12-20'},
         ]
         client.issue.filter.return_value = [SimpleNamespace(raw=lambda row=row: row) for row in issues]
         QTest.mouseClick(admin.uot_refresh_button, Qt.LeftButton)
         wait_for(lambda: not admin.loading and 'без статуса' in admin.uot_board.columns)
+        self.assertIn('Пропущено без однозначного исполнителя: 2', admin.status.text())
         client.issue.filter.assert_called_once_with(project_id=42, status_id='*')
-        client.group.get.assert_called_once_with(3)
+        client.group.get.assert_not_called()
+        self.assertEqual([call.args for call in client.user.get.call_args_list], [(1,), (2,), (3,), (4,)])
         self.assertIs(admin.uot_views.currentWidget(), admin.uot_board)
         self.assertIn('#101', admin.uot_board.columns['без статуса'][1].item(0).text())
         next(button for button in admin.uot_views.view_controls if button.text() == 'Список').click()

@@ -4365,8 +4365,8 @@ class MainWindow(QMainWindow, Async):
                 nonlocal tasks
                 if tasks is None:
                     tasks = redmine.read_uot_issues(client, project['id'])
-                store.save_uot_tasks(project, updated, url, tasks, rid)
-                return []
+                skipped = store.save_uot_tasks(project, updated, url, tasks, rid)
+                return [f'Задачи УОТ обновлены. Пропущено без однозначного исполнителя: {skipped}.'] if skipped else []
 
             self.redmine_operation(update, 'Задачи УОТ обновлены', busy_message='Загрузка задач УОТ из Redmine…')
 
