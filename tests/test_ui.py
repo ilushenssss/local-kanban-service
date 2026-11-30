@@ -1272,7 +1272,10 @@ assert window.isVisible()
             self.assertFalse(dialog.comment_section.isHidden())
             self.assertFalse(dialog.send_button.isEnabled())
             dialog.read_comments_button.click()
-            wait_for(lambda: dialog.read_comments_button.isHidden())
+            wait_for(dialog.read_comments_button.isEnabled)
+            self.assertIn('Не удалось загрузить комментарии', dialog.discussion_state.text())
+            dialog.read_comments_button.click()
+            wait_for(lambda: dialog.comments_loaded and dialog.read_comments_button.isHidden())
             self.assertIn('Описание из Bugzilla', dialog.description.text())
             self.assertNotIn('Первая запись', dialog.comment_history.toPlainText())
             dialog.older_comments.click()
@@ -1311,12 +1314,12 @@ assert window.isVisible()
                  bug, bug, bug,
                  dict(bug, **without_deadline, assigned_to_detail={'real_name': 'Борис Петров'})]), \
              patch('kanban.bugzilla.bug_edit_choices', return_value=choices), \
-             patch('kanban.bugzilla.read_bug_comments', return_value=[
+             patch('kanban.bugzilla.read_bug_comments', side_effect=[OSError('Таймаут'), [
                  {'id': 2, 'count': 0, 'text': 'Описание из Bugzilla'},
                  {'id': 3, 'count': 1, 'text': 'Первая запись'},
                  {'id': 4, 'count': 2, 'text': 'Повторное испытание'},
                  {'id': 5, 'count': 3, 'text': 'Исправление'},
-                 {'id': 6, 'count': 4, 'text': 'Проверка'}]), \
+                 {'id': 6, 'count': 4, 'text': 'Проверка'}]]), \
              patch('kanban.bugzilla.add_bug_comment', side_effect=[OSError('Таймаут'), 7]) as send, \
              patch('kanban.bugzilla.update_bug_fields', side_effect=[BugzillaFieldPermissionError('Код Bugzilla 115.'), {}]) as save:
             card_list.itemClicked.emit(card_list.item(0))
@@ -1454,6 +1457,55 @@ assert window.isVisible()
         empty.load({'id': 42, 'cf_time_limit': ''}, ([], {}, []), True, cached_deadline='2026-12-31')
         self.assertEqual(empty.deadline.text(), '')
         self.assertEqual(empty.status.text(), '')
+
+    def test_bugzilla_discussion_shows_metadata_and_navigates_long_comments(self):
+        from kanban.bugzilla_page import BugEditDialog
+
+        sent = []
+        dialog = BugEditDialog('42', lambda: None, lambda _: None, lambda form: sent.append(form.comment.toPlainText()),
+                               None, comment_login='anna@example.test')
+        self.windows.append(dialog)
+        dialog.resize(490, 660)
+        dialog.load({'id': 42, 'summary': 'Сбой при открытии базы'}, ([], {}, []), False, can_comment=True)
+        dialog.show()
+        long_line = 'A' * 300
+        entries = [
+            {'id': index, 'count': index, 'creator': 'anna@example.test' if index == 4 else 'Борис',
+             'time': '2026-11-30T09:30:00Z',
+             'text': ('Текст {}\n    <log>\n'.format(index) + long_line + '\n') * 5}
+            for index in range(1, 5)
+        ]
+        dialog.show_comment_history([{'id': 0, 'count': '0', 'text': 'Исходное описание бага'}, *entries])
+        APP.processEvents()
+        timeline = dialog.comment_history
+        bar = timeline.verticalScrollBar()
+        self.assertEqual(dialog.comment_count.text(), '4')
+        self.assertEqual(dialog.description.text(), 'Исходное описание бага')
+        self.assertFalse(dialog.description.isVisible())
+        dialog.description_toggle.click()
+        self.assertTrue(dialog.description.isVisible())
+        dialog.description_toggle.click()
+        self.assertIn('Вы', timeline.toPlainText())
+        self.assertIn('30.11.2026 в 09:30', timeline.toPlainText())
+        self.assertIn('    <log>', timeline.toPlainText())
+        self.assertNotIn('Текст 1', timeline.toPlainText())
+        self.assertEqual(timeline.horizontalScrollBar().maximum(), 0)
+        self.assertGreater(bar.maximum(), 0)
+        dialog.older_comments.click()
+        self.assertIn('Текст 1', timeline.toPlainText())
+        self.assertEqual(bar.value(), bar.minimum())
+        dialog.show_comment_history([dict(entries[0], id='1')])
+        self.assertEqual(dialog.comment_count.text(), '4')
+        self.assertEqual(bar.value(), bar.minimum())
+        dialog.older_comments.click()
+        self.assertEqual(bar.value(), bar.maximum())
+        dialog.comment.setFocus()
+        QTest.keyClicks(dialog.comment, 'check')
+        QTest.keyClick(dialog.comment, Qt.Key_Return)
+        self.assertEqual(dialog.comment.toPlainText(), 'check\n')
+        self.assertFalse(sent)
+        QTest.keyClick(dialog.comment, Qt.Key_Return, Qt.ControlModifier)
+        self.assertEqual(sent, ['check\n'])
 
     def test_bugzilla_custom_deadline_updates_and_clears_the_shared_card(self):
         board = self.store.board_action('Разработка / Версия')

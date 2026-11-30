@@ -2400,8 +2400,9 @@ class MainWindow(QMainWindow, Async):
         def read_comments(dialog):
             if not same_session():
                 return
-            dialog.read_comments_button.setText('Загрузка комментариев…')
             dialog.read_comments_button.setEnabled(False)
+            dialog.read_comments_button.hide()
+            dialog.set_discussion_state('Загрузка комментариев из Bugzilla…')
 
             def fetch():
                 store.require_bugzilla_card(board_id, config, number)
@@ -2414,6 +2415,8 @@ class MainWindow(QMainWindow, Async):
                     dialog.read_comments_button.setText('Повторить загрузку комментариев')
                     dialog.read_comments_button.setToolTip(error_text(error))
                     dialog.read_comments_button.setEnabled(True)
+                    dialog.read_comments_button.show()
+                    dialog.set_discussion_state('Не удалось загрузить комментарии. ' + error_text(error))
                     if isinstance(error, AccessRestricted):
                         self.set_access_restricted(True)
                     return
@@ -2533,7 +2536,8 @@ class MainWindow(QMainWindow, Async):
                         warning = self.remember_password('bugzilla', comment_epoch, *scope, password)
                 dialog.comment.clear()
                 dialog.comment_status.setText('Комментарий отправлен.' + warning)
-                dialog.show_comment_history([{'id': result, 'creator': 'Вы', 'text': comment}])
+                dialog.show_comment_history([{'id': result, 'own': True, 'text': comment,
+                                               'creation_time': dt.datetime.now(dt.timezone.utc)}], posted=True)
                 dialog.set_pending(False)
 
             self.work(submit, done)
@@ -2586,7 +2590,7 @@ class MainWindow(QMainWindow, Async):
             self.work(lambda: store.redmine_tasks(board_id, include_archived=True), done)
 
         dialog = BugEditDialog(number, lambda: self.open_bugzilla_page(number), save, send_comment, self,
-                               read_comments, open_related_ti)
+                               read_comments, open_related_ti, comment_login=login)
         self.work(load, loaded)
         dialog.exec_()
         dialog.deleteLater()

@@ -1,14 +1,16 @@
 import json
+from datetime import datetime
 from html import escape
 
 from PyQt5.QtCore import QDate, QPointF, QRect, QSize, Qt, pyqtSignal
-from PyQt5.QtGui import QColor, QFontMetrics, QTextLayout, QTextOption
+from PyQt5.QtGui import QColor, QFontMetrics, QKeySequence, QTextLayout, QTextOption
 from PyQt5.QtWidgets import (QBoxLayout, QComboBox, QDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit,
                              QListWidget, QListWidgetItem, QMenu, QPlainTextEdit, QPushButton,
-                             QScrollArea, QTextBrowser, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
+                             QScrollArea, QShortcut, QTextBrowser, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 from .bugzilla import DEADLINE_FIELD, assignee_initials, deadline_value, is_assigned_to, is_closed, xml_value_to_json
 from .board_views import ProjectList, display_switch, update_filter_choices
 from .identification import ProjectCardDelegate, project_card_column
+from .presentation import date_text
 from .theme import STICKERS, TOKENS, symbol_icon
 from .widgets import DateField, FitComboBox
 
@@ -340,8 +342,21 @@ class BugzillaPage(QWidget):
         self.listing.set_entries(listing)
 
 
+class BugCommentTimeline(QTextBrowser):
+    def loadResource(self, kind, url):
+        return None
+
+    def resizeEvent(self, event):
+        bar = self.verticalScrollBar()
+        at_end = bar.value() >= bar.maximum() - 4
+        super().resizeEvent(event)
+        if at_end:
+            bar.setValue(bar.maximum())
+
+
 class BugEditDialog(QDialog):
-    def __init__(self, number, open_in_browser, save, send_comment, parent, read_comments=None, open_ti=None):
+    def __init__(self, number, open_in_browser, save, send_comment, parent, read_comments=None, open_ti=None,
+                 *, comment_login=''):
         super().__init__(parent)
         self.setWindowTitle(f'Баг #{number} · Bugzilla')
         self.setMinimumWidth(470)
@@ -352,6 +367,8 @@ class BugEditDialog(QDialog):
         self.original = {}
         self.initial = {}
         self.comment_entries = {}
+        self.comment_login = comment_login
+        self.comments_loaded = False
         layout = QVBoxLayout(self)
         layout.setContentsMargins(20, 17, 20, 15)
         subtitle = QLabel(f'Bugzilla  /  #{number}')
@@ -365,8 +382,6 @@ class BugEditDialog(QDialog):
         self.description = QLabel()
         self.description.setTextFormat(Qt.PlainText)
         self.description.setWordWrap(True)
-        self.description.hide()
-        layout.addWidget(self.description)
         self.edit_columns = QBoxLayout(QBoxLayout.LeftToRight)
         self.edit_columns.setSpacing(14)
         layout.addLayout(self.edit_columns, 1)
@@ -384,25 +399,60 @@ class BugEditDialog(QDialog):
         for label, widget in zip(('Дальнейшее действие', 'Срок', 'ТИ', 'Исполнитель'), self.fields.values()):
             widget.setAccessibleName(label)
             form.addRow(label, widget)
-        self.edit_columns.addWidget(edit_panel, 1)
+        self.description_toggle = QPushButton('Описание бага')
+        self.description_toggle.setAutoDefault(False)
+        self.description_toggle.setCheckable(True)
+        self.description_toggle.hide()
+        form.addRow(self.description_toggle)
+        description_scroll = QScrollArea()
+        description_scroll.setWidgetResizable(True)
+        description_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        description_scroll.setMaximumHeight(150)
+        description_scroll.setWidget(self.description)
+        description_scroll.hide()
+        self.description_toggle.toggled.connect(description_scroll.setVisible)
+        form.addRow(description_scroll)
+        self.edit_columns.addWidget(edit_panel, 2, Qt.AlignTop)
         self.discussion = QWidget()
+        self.discussion.setObjectName('BugDiscussion')
+        self.discussion.setAttribute(Qt.WA_StyledBackground)
         discussion_layout = QVBoxLayout(self.discussion)
-        discussion_layout.setContentsMargins(0, 0, 0, 0)
+        discussion_layout.setContentsMargins(12, 10, 12, 12)
+        discussion_header = QHBoxLayout()
         discussion_title = QLabel('Комментарии')
         discussion_title.setObjectName('SectionTitle')
-        discussion_layout.addWidget(discussion_title)
+        discussion_header.addWidget(discussion_title)
+        self.comment_count = QLabel()
+        self.comment_count.setObjectName('CountBadge')
+        self.comment_count.hide()
+        discussion_header.addWidget(self.comment_count)
+        discussion_header.addStretch()
+        discussion_layout.addLayout(discussion_header)
         self.older_comments = QPushButton()
         self.older_comments.setCheckable(True)
         self.older_comments.setAutoDefault(False)
-        self.older_comments.toggled.connect(self.render_comment_history)
+        self.older_comments.toggled.connect(
+            lambda expanded: self.render_comment_history(position='top' if expanded else 'end'))
         self.older_comments.hide()
-        discussion_layout.addWidget(self.older_comments)
-        self.comment_history = QTextBrowser()
+        discussion_layout.addWidget(self.older_comments, alignment=Qt.AlignLeft)
+        self.comment_history = BugCommentTimeline()
+        self.comment_history.setObjectName('BugCommentTimeline')
         self.comment_history.setAccessibleName('Комментарии Bugzilla')
         self.comment_history.setOpenLinks(False)
-        self.comment_history.setMinimumHeight(104)
+        self.comment_history.setOpenExternalLinks(False)
+        self.comment_history.setLineWrapMode(QTextBrowser.WidgetWidth)
+        self.comment_history.setWordWrapMode(QTextOption.WrapAtWordBoundaryOrAnywhere)
+        self.comment_history.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.comment_history.document().setDocumentMargin(8)
+        self.comment_history.setMinimumHeight(125)
         self.comment_history.hide()
         discussion_layout.addWidget(self.comment_history, 1)
+        self.discussion_state = QLabel()
+        self.discussion_state.setObjectName('Muted')
+        self.discussion_state.setTextFormat(Qt.PlainText)
+        self.discussion_state.setWordWrap(True)
+        self.discussion_state.hide()
+        discussion_layout.addWidget(self.discussion_state)
         self.read_comments_button = QPushButton('Загрузить комментарии')
         self.read_comments_button.setAutoDefault(False)
         self.read_comments_button.clicked.connect(lambda: read_comments(self) if read_comments else None)
@@ -426,7 +476,7 @@ class BugEditDialog(QDialog):
         self.comment = QPlainTextEdit()
         self.comment.setAccessibleName('Комментарий к багу')
         self.comment.setPlaceholderText('Напишите комментарий…')
-        self.comment.setMaximumHeight(130)
+        self.comment.setMaximumHeight(88)
         label.setBuddy(self.comment)
         comment_layout.addWidget(label)
         comment_layout.addWidget(self.comment)
@@ -437,11 +487,17 @@ class BugEditDialog(QDialog):
         comment_actions.addWidget(self.comment_status, 1)
         self.send_button = QPushButton('Отправить')
         self.send_button.setAutoDefault(False)
+        self.send_button.setObjectName('primary')
+        self.send_button.setToolTip('Отправить комментарий (Ctrl+Enter)')
         self.send_button.clicked.connect(lambda: send_comment(self))
+        for key in ('Ctrl+Return', 'Ctrl+Enter'):
+            shortcut = QShortcut(QKeySequence(key), self.comment)
+            shortcut.setContext(Qt.WidgetWithChildrenShortcut)
+            shortcut.activated.connect(self.send_button.click)
         comment_actions.addWidget(self.send_button)
         comment_layout.addLayout(comment_actions)
         discussion_layout.addWidget(self.comment_section)
-        self.edit_columns.addWidget(self.discussion, 1)
+        self.edit_columns.addWidget(self.discussion, 3)
         self.comment_section.hide()
         buttons = QHBoxLayout()
         page = QPushButton('Открыть в Bugzilla')
@@ -473,7 +529,7 @@ class BugEditDialog(QDialog):
         self.title.setText(str(bug.get('summary') or ''))
         description = bug.get('description') or ''
         self.description.setText(str(description))
-        self.description.setVisible(bool(description))
+        self.description_toggle.setVisible(bool(description))
         actions, assignees, warnings = choices
         original_action = bug.get('cf_event_1')
         multiple = isinstance(original_action, list)
@@ -509,35 +565,72 @@ class BugEditDialog(QDialog):
         self.read_comments_button.setEnabled(True)
         self.set_pending(False)
 
-    def show_comment_history(self, comments):
+    def set_discussion_state(self, message):
+        self.discussion_state.setText(message)
+        self.discussion_state.setVisible(bool(message))
+
+    def show_comment_history(self, comments, *, posted=False):
         for comment in comments:
-            if comment.get('count') == 0:
+            if comment.get('count') in (0, '0'):
                 description = str(comment.get('text') or '')
                 if description and not self.description.text():
                     self.description.setText(description)
-                    self.description.show()
+                    self.description_toggle.show()
             elif comment.get('id') is not None:
-                self.comment_entries[comment['id']] = comment
+                try:
+                    self.comment_entries[int(comment['id'])] = comment
+                except (TypeError, ValueError):
+                    continue
+        first_load = not self.comments_loaded
+        if not posted:
+            self.comments_loaded = True
+            self.set_discussion_state('')
         self.comment_history.show()
-        self.render_comment_history()
+        self.render_comment_history(position='end' if first_load or posted else 'keep')
 
-    def render_comment_history(self):
-        entries = sorted(self.comment_entries.values(), key=lambda entry: int(entry['id']))
+    def render_comment_history(self, *, position='keep'):
+        entries = [self.comment_entries[key] for key in sorted(self.comment_entries)]
         older = max(0, len(entries)-3)
         show_older = self.older_comments.isChecked()
         self.older_comments.setVisible(bool(older))
         self.older_comments.setText('Скрыть ранние комментарии' if show_older else f'Более ранние комментарии ({older})')
+        self.comment_count.setText(str(len(entries)))
+        self.comment_count.setAccessibleName('Комментариев: {}'.format(len(entries)))
+        self.comment_count.setVisible(self.comments_loaded or bool(entries))
         blocks = []
+        timezone = getattr(self.parentWidget(), 'timezone', 'UTC')
         for entry in entries if show_older else entries[-3:]:
-            author = escape(str(entry.get('creator') or ''))
-            body = escape(str(entry.get('text') or '')).replace('\n', '<br>')
-            blocks.append(f'<p><b>{author}</b><br>{body}</p>')
-        self.comment_history.setHtml(''.join(blocks) or '<p>Комментариев пока нет.</p>')
+            creator = str(entry.get('creator') or '').strip()
+            own = entry.get('own') or bool(creator and creator.casefold() == self.comment_login.casefold())
+            author = 'Вы' if own else escape(creator or 'Автор не указан')
+            timestamp = entry.get('creation_time') or entry.get('time')
+            if isinstance(timestamp, datetime):
+                timestamp = timestamp.isoformat()
+            stamp = escape(date_text(timestamp, True, timezone)) if timestamp else ''
+            body = escape(str(entry.get('text') or '').replace('\r\n', '\n').replace('\r', '\n'))
+            body = body.replace('\n', '<br>')
+            background = TOKENS['selection'] if own else TOKENS['background']
+            blocks.append(f'<table width="96%" align="center" cellspacing="0" cellpadding="10" bgcolor="{background}"><tr><td>'
+                          f'<b style="color:{TOKENS["text"]}">{author}</b> &nbsp; '
+                          f'<span style="color:{TOKENS["muted"]};font-size:9pt">{stamp}</span>'
+                          f'<p style="margin-top:5px;white-space:pre-wrap;color:{TOKENS["text"]}">{body}</p></td></tr></table>')
+        bar = self.comment_history.verticalScrollBar()
+        offset = bar.value()
+        at_end = offset >= bar.maximum() - 4
+        self.comment_history.setHtml('<br>'.join(blocks) or '<p>Комментариев пока нет.</p>')
+        if position == 'top':
+            bar.setValue(0)
+        elif position == 'end' or at_end:
+            bar.setValue(bar.maximum())
+        else:
+            bar.setValue(offset)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
         if hasattr(self, 'edit_columns'):
-            self.edit_columns.setDirection(QBoxLayout.LeftToRight if event.size().width() >= 730 else QBoxLayout.TopToBottom)
+            wide = event.size().width() >= 730
+            self.edit_columns.setDirection(QBoxLayout.LeftToRight if wide else QBoxLayout.TopToBottom)
+            self.edit_columns.setStretch(0, 2 if wide else 0)
 
     def values(self):
         return {'cf_event_1': self.action.currentData(), DEADLINE_FIELD: self.deadline.text(),

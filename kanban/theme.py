@@ -258,6 +258,8 @@ QTreeWidget#BugzillaGroups { background: transparent; padding: 0; }
 QWidget#Header { background: %(background)s; border-bottom: 1px solid %(border)s; }
 QSplitter::handle { background: %(border)s; }
 QLabel#ChatHeading { font-size: 14px; font-weight: 600; padding: 8px 12px; border-bottom: 1px solid %(border)s; }
+QWidget#BugDiscussion { background: %(properties)s; border: 1px solid %(border)s; border-radius: 10px; }
+QTextBrowser#BugCommentTimeline { background: %(canvas)s; border: 1px solid %(border)s; border-radius: 8px; padding: 0; }
 QWidget#side QLabel#appName { color: %(nav_strong)s; }
 QLabel#BoardName { font-size: 28px; font-weight: 700; }
 QLabel#Eyebrow { font-size: 11px; color: %(muted)s; letter-spacing: 1px; }
