@@ -13,19 +13,20 @@ from PyQt5.QtCore import Qt, QTimer, QObject, QRunnable, QThreadPool, pyqtSignal
 from PyQt5.QtGui import QDesktopServices, QDrag, QIcon, QPixmap
 from PyQt5.QtWidgets import (QApplication, QMainWindow, QWidget, QHBoxLayout, QVBoxLayout, QBoxLayout,
     QListWidget, QListWidgetItem, QPushButton, QLabel, QLineEdit, QTextEdit, QTextBrowser, QPlainTextEdit, QComboBox,
-    QCheckBox, QDialog, QDialogButtonBox, QFormLayout, QGridLayout, QMessageBox, QInputDialog,
+    QCheckBox, QDialog, QDialogButtonBox, QFormLayout, QMessageBox, QInputDialog,
     QScrollArea, QFileDialog, QTabWidget, QTableWidget, QTableWidgetItem, QHeaderView, QMenu, QTabBar, QSplitter, QTreeWidget, QTreeWidgetItem, QSizePolicy)
 from .store import Store, Busy, Conflict, AccessDenied, AccessRestricted, DatabaseTooNew, ACTIVITY_INTERVAL_SECONDS
 from . import bugzilla, installation, redmine
 from .widgets import RegistrySelection, DateField, ChecklistEditor, PriorityCombo, PrioritySelector, MessageEdit, FitComboBox, ElidedLabel
 from .presentation import history_html, date_text, comments_html
-from .cards import Cards, DEPARTMENT_CHIPS_PER_ROW, EXPANDED_ROLE, DETAILS_ROLE, set_card_notice, update_cards
+from .cards import Cards, EXPANDED_ROLE, DETAILS_ROLE, set_card_notice, update_cards
 from .identification import IdentificationPage
 from .bugzilla_page import BugEditDialog, BugzillaPage
 from .bug_report import BugAnalysisReport
 from .statistics import StatisticsPage
 from .project_summary import ProjectSummaryPage, creation_day, summarize_project
 from .uot import UotBoard, UotTaskDialog
+from .ti_details import TiOverview, ti_page, ti_panel, ti_text
 from .my_tasks import MyTasksPage
 from .board_views import BoardView, ProjectList, display_switch
 from .messenger import Messenger
@@ -114,15 +115,20 @@ class KrisApprovalTable(QTableWidget):
         vertical.hide()
         vertical.setMinimumSectionSize(48)
         vertical.setSectionResizeMode(QHeaderView.ResizeToContents)
-        vertical.sectionResized.connect(self.updateGeometry)
+        vertical.sectionResized.connect(self.fit_height)
+
+    def fit_height(self):
+        height = self.horizontalHeader().height() + self.verticalHeader().length() + 2 * self.frameWidth() + 2
+        self.setFixedHeight(height)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
         if event.size().width() != event.oldSize().width():
             width = self.viewport().width()
-            self.setColumnWidth(1, min(174, width * 25 // 100))
-            self.setColumnWidth(2, min(216, width * 36 // 100))
+            self.setColumnWidth(1, min(174, width * 23 // 100))
+            self.setColumnWidth(2, min(216, width * 38 // 100))
             self.resizeRowsToContents()
+            self.fit_height()
 
 
 class Signals(QObject):
@@ -3941,119 +3947,130 @@ class MainWindow(QMainWindow, Async):
             label = redmine.issue_label(current['tracker_name'], current['issue_id'], progress)
             dialog.setWindowTitle('{} #{} · Redmine'.format(label, current['issue_id']))
             available = self.screen().availableGeometry()
-            width = min(1200, available.width() - 24)
-            height = min(760, width * 2 // 3, available.height() - 48)
+            width = min(1040, available.width() - 24)
+            height = min(760, available.height() - 48)
             dialog.setMinimumWidth(min(430, width))
             layout = QVBoxLayout(dialog)
-            scroll = QScrollArea()
-            content = QWidget()
-            details = QVBoxLayout(content)
-            details.setContentsMargins(0, 0, 4, 0)
-            heading = QLabel(current['title'])
-            heading.setObjectName('Heading')
-            heading.setTextFormat(Qt.PlainText)
-            heading.setWordWrap(True)
-            reference = QLabel('{}  /  Redmine #{}'.format(label, current['issue_id']))
-            reference.setTextFormat(Qt.PlainText)
-            reference.setObjectName('Muted')
-            reference.setWordWrap(True)
-            details.addWidget(reference)
-            details.addWidget(heading)
-            form = QFormLayout()
-            references = current['issue_references']
+            layout.setContentsMargins(16, 10, 16, 12)
+            layout.setSpacing(10)
+            board_item = self.board_items.get(current['board_id'])
+            context = 'Карточка ТИ' + (f'  /  {board_item.text(0)}' if board_item is not None else '')
+            window_bar = QHBoxLayout()
+            window_bar.addWidget(ti_text(context, 'Muted'), 1)
+            close_top = button('×', dialog.reject, window_bar, 'chip')
+            close_top.setAccessibleName('Закрыть карточку ТИ')
+            close_top.setFixedSize(32, 32)
+            layout.addLayout(window_bar)
+
+            identity = QWidget()
+            identity.setObjectName('TiIdentity')
+            identity.setAttribute(Qt.WA_StyledBackground)
+            identity_layout = QVBoxLayout(identity)
+            identity_layout.setContentsMargins(14, 12, 14, 14)
+            identity_layout.setSpacing(8)
+            meta = QHBoxLayout()
+            meta.setSpacing(8)
+            reference = ti_text(label, 'TiReference')
+            reference.setToolTip(f'Redmine #{current["issue_id"]}')
+            reference.setTextInteractionFlags(Qt.TextSelectableByMouse)
+            meta.addWidget(reference)
+            copy = button('Копировать', lambda: copy_reference(), meta, 'chip')
+            copy.setAccessibleName('Копировать номер ТИ')
             status_combo = status_save = None
             can_edit_status = (self.board_id == current['board_id'] and not current['archived']
                                and self.permissions.get('create_external', False) and self.columns_data)
             if can_edit_status:
-                status_row = QHBoxLayout()
                 status_combo = FitComboBox()
                 status_combo.setAccessibleName('Статус задачи ТИ')
                 status_combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
-                status_combo.setMinimumContentsLength(13)
+                status_combo.setMinimumContentsLength(8)
+                status_combo.setMaximumWidth(320)
                 for column in self.columns_data:
                     status_combo.addItem(column['name'], column['id'])
                     status_combo.setItemData(status_combo.count() - 1, column['name'], Qt.ToolTipRole)
                 status_combo.setCurrentIndex(status_combo.findData(current['column_id']))
                 status_combo.setToolTip(current['status'])
-                status_row.addWidget(status_combo, 1)
+                meta.addWidget(status_combo, 1)
                 status_save = QPushButton('Сохранить статус')
                 status_save.setAutoDefault(False)
                 status_save.setEnabled(False)
-                status_row.addWidget(status_save)
-                form.addRow('Статус задачи', status_row)
             else:
-                status_label = QLabel(current['status'])
-                status_label.setTextFormat(Qt.PlainText)
-                status_label.setWordWrap(True)
-                form.addRow('Статус задачи', status_label)
-            fields = [('Лист проверки оформлен?', references.get('check_sheet') or '—'),
-                      ('КРИС ТИ', '\n'.join([redmine.kris_progress_text(progress), *redmine.kris_coding_lines(progress)]))]
-            if references.get('ti_responsible'):
-                fields.insert(0, ('Ответственный за выпуск ТИ', ', '.join(
-                    person['name'] for person in references['ti_responsible'])))
-            for label, value in fields:
-                field = QLabel(value)
-                field.setTextFormat(Qt.PlainText)
-                field.setWordWrap(True)
-                form.addRow(label, field)
-                if label == 'КРИС ТИ':
-                    kris_summary = field
-            relations = QWidget()
-            relations_layout = QVBoxLayout(relations)
-            relations_layout.setContentsMargins(0, 0, 0, 0)
+                meta.addWidget(ti_text(current['status'], 'FactChip'))
+            meta.addStretch()
+            identity_layout.addLayout(meta)
+            identity_layout.addWidget(ti_text(current['title'], 'Heading'))
+            references = current['issue_references']
+            people = references.get('ti_responsible') or []
+            initials = ''
+            if people:
+                role = 'Ответственный за выпуск ТИ'
+                name = ', '.join(person['name'] for person in people)
+                if len(people) == 1:
+                    initials = people[0].get('initials') or ''
+            else:
+                role = 'Исполнитель в Redmine'
+                name = (references.get('summary') or {}).get('assignee')
+            if name:
+                person = QHBoxLayout()
+                if initials:
+                    avatar = ti_text(initials, 'TiPersonInitials')
+                    avatar.setAlignment(Qt.AlignCenter)
+                    avatar.setFixedSize(34, 34)
+                    person.addWidget(avatar)
+                captions = QVBoxLayout()
+                captions.setSpacing(2)
+                captions.addWidget(ti_text(role, 'Muted'))
+                captions.addWidget(ti_text(name, 'fieldLabel'))
+                person.addLayout(captions, 1)
+                identity_layout.addLayout(person)
+            layout.addWidget(identity)
+
+            tabs = QTabWidget()
+            tabs.setObjectName('TiDetailTabs')
+            tabs.setAccessibleName('Разделы карточки ТИ')
+            tabs.tabBar().setExpanding(False)
+            tabs.tabBar().setUsesScrollButtons(True)
+            overview = TiOverview()
+            overview.set_progress(progress)
+            ti_page(tabs, 'Обзор', overview)
+            button('Все подзадачи', lambda: tabs.setCurrentIndex(1), overview.deadline_actions, 'quiet')
+            layout.addWidget(tabs, 1)
+
+            check = references.get('check_sheet')
+            check_panel = ti_panel(overview.records, 'Лист проверки')
+            check_badge = ti_text(check or 'Нет данных', 'FactChip')
+            check_badge.setProperty('tone', redmine.APPROVAL_COLORS.get(redmine.status_key(check or '')))
+            check_panel.addWidget(check_badge, alignment=Qt.AlignLeft)
+
+            basis_panel = ti_panel(overview.records, 'Основания')
             for value in references.get('basis', ()):
                 number = redmine.basis_number(value)
                 if number:
                     status = references.get('basis_statuses', {}).get(value)
-                    caption = '{} · {}'.format(number, status or 'Задача не найдена')
                     def basis(_=False, entry=number):
                         dialog.accept()
                         self.follow_ti_relation('basis', entry, current)
-                    chip = button(caption, basis, relations_layout, 'chip')
+                    chip = button(number, basis, basis_panel, 'chip')
+                    chip.setToolTip(status or 'Задача не найдена')
+                    basis_panel.setAlignment(chip, Qt.AlignLeft)
+                    basis_panel.addWidget(ti_text(status or 'Задача не найдена', 'Muted'))
                 else:
-                    chip = QLabel(value)
-                    chip.setTextFormat(Qt.PlainText)
-                    chip.setObjectName('FactChip')
-                    chip.setWordWrap(True)
-                    relations_layout.addWidget(chip)
-                relations_layout.setAlignment(chip, Qt.AlignLeft)
-            if relations_layout.count():
-                form.addRow('Основание', relations)
-            bugs = QGridLayout()
+                    basis_panel.addWidget(ti_text(value))
+            if not references.get('basis'):
+                basis_panel.addWidget(ti_text('Нет оснований', 'Muted'))
+
+            bug_panel = ti_panel(overview.records, 'Связанные баги')
             numbers = dict.fromkeys(number for raw in references.get('bugs', ()) for number in bugzilla.reference_ids(raw))
-            for index, number in enumerate(numbers):
+            for number in numbers:
                 def open_bug(_=False, entry=number):
                     dialog.accept()
                     self.follow_ti_relation('bug', entry, current)
-                row, column = divmod(index, 3)
-                chip = QPushButton('#' + number)
-                chip.setProperty('variant', 'chip')
-                chip.setAutoDefault(False)
-                chip.clicked.connect(open_bug)
-                bugs.addWidget(chip, row, column)
-                chip.setToolTip('Баг #{} · Bugzilla'.format(number))
-            if numbers:
-                bugs.setColumnStretch(3, 1)
-                form.addRow('Баги', bugs)
-            if current['approvals']:
-                departments = QGridLayout()
-                departments.setSpacing(6)
-                departments.setColumnStretch(DEPARTMENT_CHIPS_PER_ROW, 1)
-                for index, approval in enumerate(current['approvals']):
-                    name, status = approval['department'], approval['status']
-                    chip = ElidedLabel()
-                    chip.setTextFormat(Qt.PlainText)
-                    chip.setObjectName('FactChip')
-                    chip.setProperty('tone', redmine.APPROVAL_COLORS.get(redmine.status_key(status)))
-                    chip.setAlignment(Qt.AlignCenter)
-                    chip.setFixedWidth(76)
-                    chip.setText(name)
-                    chip.setAccessibleName(name)
-                    chip.setAccessibleDescription(status)
-                    chip.setToolTip('{} · {}'.format(name, status))
-                    row, column = divmod(index, DEPARTMENT_CHIPS_PER_ROW)
-                    departments.addWidget(chip, row, column)
-                form.addRow(departments)
+                chip = button('#' + number, open_bug, bug_panel, 'chip')
+                bug_panel.setAlignment(chip, Qt.AlignLeft)
+                chip.setToolTip(f'Баг #{number} · Bugzilla')
+            if not numbers:
+                bug_panel.addWidget(ti_text('Нет связанных багов', 'Muted'))
+
             dialog_open = True
             parent_id = (progress or {}).get('parent_id')
             subtasks = (progress or {}).get('subtasks') or []
@@ -4063,10 +4080,15 @@ class MainWindow(QMainWindow, Async):
             message.setTextFormat(Qt.PlainText)
             message.clear()
 
+            def copy_reference():
+                QApplication.clipboard().setText(label)
+                message.setText('Номер ТИ скопирован.')
+
             def update_status_button():
                 if status_combo is not None:
                     target = status_combo.currentData()
                     status_save.setEnabled(status_combo.isEnabled() and target is not None and target != current['column_id'])
+                    status_combo.setToolTip(current['status'] if target == current['column_id'] else status_combo.currentText())
 
             def set_busy(busy):
                 if status_combo is not None:
@@ -4090,7 +4112,7 @@ class MainWindow(QMainWindow, Async):
                         status, revision = result
                         current.update(status=status, column_id=target, revision=revision)
                         status_combo.setToolTip(status)
-                        archive_button.setVisible(self.can_archive_ti(current))
+                        update_ti_actions()
                     else:
                         status_combo.setCurrentIndex(status_combo.findData(current['column_id']))
                     set_busy(False)
@@ -4102,6 +4124,13 @@ class MainWindow(QMainWindow, Async):
             if status_combo is not None:
                 status_combo.currentIndexChanged.connect(update_status_button)
                 status_save.clicked.connect(save_ti_status)
+
+            def apply_active_filter():
+                for row, subtask in enumerate(subtasks):
+                    done = 'выполнено' in redmine.status_key(subtask['status'])
+                    table.setRowHidden(row, active_only.isChecked() and done)
+                table.fit_height()
+                tabs.setTabText(1, f'Подзадачи ({len(subtasks)})')
 
             def render_subtasks():
                 if table is None:
@@ -4135,6 +4164,7 @@ class MainWindow(QMainWindow, Async):
                         combo.options_requested.connect(lambda widget=combo, entry=subtask: load_options(widget, entry))
                         combo.activated[int].connect(lambda index, widget=combo, entry=subtask: save_status(widget, entry, index))
                         table.setCellWidget(row, 2, combo)
+                apply_active_filter()
                 set_busy(False)
 
             def finished(updated, error):
@@ -4143,8 +4173,7 @@ class MainWindow(QMainWindow, Async):
                     return
                 if updated is not None:
                     progress, subtasks = updated, updated['subtasks']
-                    kris_summary.setText('\n'.join([redmine.kris_progress_text(progress),
-                                                   *redmine.kris_coding_lines(progress)]))
+                    overview.set_progress(progress)
                     render_subtasks()
                 else:
                     set_busy(False)
@@ -4189,60 +4218,84 @@ class MainWindow(QMainWindow, Async):
                 message.setText('Сохранение статуса…')
                 if not self.save_kris_status(dialog, current, parent_id, subtask['id'], expected, status_id, finished):
                     finished(None, self.status.text())
+            subtask_page = QWidget()
+            subtask_layout = QVBoxLayout(subtask_page)
+            subtask_layout.setContentsMargins(10, 12, 10, 12)
+            subtask_layout.setAlignment(Qt.AlignTop)
+            subtask_scroll = ti_page(tabs, 'Подзадачи', subtask_page)
+            subtask_panel = ti_panel(subtask_layout, 'Подзадачи КРИС_ТИ')
             if subtasks:
                 table = KrisApprovalTable(len(subtasks))
+                table.setMaximumWidth(680)
+                active_only = QCheckBox('Только активные')
+                subtask_panel.addWidget(active_only)
+                centered = QHBoxLayout()
+                centered.addStretch()
+                centered.addWidget(table, 1)
+                centered.addStretch()
+                subtask_panel.addLayout(centered)
                 def scroll_to_subtask(item, _previous):
                     if item is not None:
                         rect = table.visualItemRect(item)
-                        y = table.viewport().mapTo(content, rect.center()).y()
-                        scroll.ensureVisible(scroll.horizontalScrollBar().value(), y, 0, rect.height() // 2)
+                        y = table.viewport().mapTo(subtask_page, rect.center()).y()
+                        subtask_scroll.ensureVisible(subtask_scroll.horizontalScrollBar().value(), y, 0, rect.height() // 2)
 
                 table.currentItemChanged.connect(scroll_to_subtask)
-                section = QWidget()
-                section.setMaximumWidth(680)
-                section_layout = QVBoxLayout(section)
-                section_layout.setContentsMargins(0, 0, 0, 0)
-                caption = QLabel('Согласование приложений')
-                caption.setObjectName('fieldLabel')
-                section_layout.addWidget(caption)
-                section_layout.addWidget(table)
+                active_only.toggled.connect(apply_active_filter)
                 if not parent_id:
                     message.setText('Обновите карточку ТИ, чтобы получить идентификаторы подзадач.')
                 render_subtasks()
-                centered = QHBoxLayout()
-                centered.addStretch()
-                centered.addWidget(section, 1)
-                centered.addStretch()
-                form.addRow(centered)
             else:
-                empty_text = 'Обновите ТИ по #ID, чтобы загрузить подзадачи.' if progress and 'subtasks' not in progress else '—'
-                message_label = QLabel(empty_text)
-                message_label.setWordWrap(True)
-                form.addRow('Согласование приложений', message_label)
-            form.addRow('Приложения', QLabel('—'))
-            style_form(form)
-            details.addLayout(form)
+                empty = 'Обновите ТИ, чтобы загрузить подзадачи.' if progress and 'subtasks' not in progress else 'Нет подзадач'
+                subtask_panel.addWidget(ti_text(empty, 'Muted'))
             if references.get('children'):
-                details.addWidget(QLabel('Подзадачи Redmine'))
-                children = QTextEdit()
-                children.setReadOnly(True)
-                children.setAccessibleName('Подзадачи Redmine')
-                children.setPlainText('\n'.join('#{} {} · {}'.format(child['id'], child['title'], child['status'] or '—')
-                                                for child in references['children']))
-                children.setMaximumHeight(140)
-                details.addWidget(children)
-            details.addStretch()
-            scroll.setWidgetResizable(True)
-            scroll.setWidget(content)
-            layout.addWidget(scroll, 1)
-            layout.addWidget(message)
-            if self.can_unlink_redmine_task(current):
-                button('Убрать с доски', lambda: self.unlink_redmine_task(current, dialog), layout)
-            if can_edit_status or self.can_archive_ti(current):
-                archive_button = button('Восстановить' if current['archived'] else 'Архивировать',
-                                        lambda: self.archive_ti(current, dialog), layout)
-                archive_button.setVisible(self.can_archive_ti(current))
-            button('Закрыть', dialog.accept, layout)
+                children_panel = ti_panel(subtask_layout, 'Подзадачи Redmine')
+                for child in references['children']:
+                    children_panel.addWidget(ti_text('#{} {} · {}'.format(child['id'], child['title'], child['status'] or '—')))
+
+            approval_page = QWidget()
+            approval_layout = QVBoxLayout(approval_page)
+            approval_layout.setContentsMargins(10, 12, 10, 12)
+            approval_layout.setAlignment(Qt.AlignTop)
+            approvals = current['approvals']
+            ti_page(tabs, f'Согласования ({len(approvals)})' if approvals else 'Согласования', approval_page)
+            approval_panel = ti_panel(approval_layout, 'Согласования по отделам')
+            for approval in approvals:
+                name, status = approval['department'], approval['status']
+                row = QHBoxLayout()
+                row.setSpacing(8)
+                row.addWidget(ti_text(name), 1)
+                badge = ti_text(status, 'FactChip')
+                badge.setAccessibleName(f'{name} · {status}')
+                badge.setProperty('tone', redmine.APPROVAL_COLORS.get(redmine.status_key(status)))
+                row.addWidget(badge, alignment=Qt.AlignVCenter)
+                approval_panel.addLayout(row)
+            if not approvals:
+                approval_panel.addWidget(ti_text('Нет согласований', 'Muted'))
+
+            actions = QPushButton('Действия')
+            actions.setAutoDefault(False)
+            menu = QMenu(actions)
+            remove = menu.addAction('Убрать с доски', lambda: self.unlink_redmine_task(current, dialog))
+            archive = menu.addAction('Восстановить' if current['archived'] else 'Архивировать',
+                                     lambda: self.archive_ti(current, dialog))
+            actions.setMenu(menu)
+            window_bar.insertWidget(1, actions)
+
+            def update_ti_actions():
+                remove.setVisible(self.can_unlink_redmine_task(current))
+                archive.setVisible(self.can_archive_ti(current))
+                actions.setVisible(remove.isVisible() or archive.isVisible())
+
+            update_ti_actions()
+            footer = QHBoxLayout()
+            footer.setSpacing(8)
+            footer.addWidget(message, 1)
+            footer.addStretch(1)
+            if status_save is not None:
+                footer.addWidget(status_save)
+            button('Закрыть', dialog.accept, footer)
+            layout.addLayout(footer)
             dialog.resize(width, height)
             dialog.exec_()
             dialog_open = False

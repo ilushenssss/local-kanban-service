@@ -137,6 +137,13 @@ QLabel#Heading, QLabel#title { font-size: 23px; font-weight: 600; }
 QLabel#SectionTitle, QLabel#ColumnTitle { font-size: 14px; font-weight: 600; }
 QLabel#Muted, QLabel#muted, QLabel#Status, QLabel#hint { color: %(muted)s; }
 QLabel#fieldLabel { font-weight: 600; }
+QWidget#TiIdentity { background: %(properties)s; border-left: 3px solid %(accent)s; border-radius: 6px; }
+QWidget[tiPage="true"] { background: %(canvas)s; }
+QWidget#TiPanel { background: %(background)s; border: 1px solid %(border)s; border-radius: 8px; }
+QLabel#TiReference, QLabel#TiProgressScore { font-weight: 600; color: %(secondary)s; }
+QLabel#TiProgressScore { font-size: 18px; }
+QLabel#TiPersonInitials { background: %(selection)s; color: %(selected_text)s; border-radius: 17px; font-weight: 600; }
+QTabWidget#TiDetailTabs QTabBar::tab { padding: 8px 10px; min-width: 0; }
 QWidget#ColumnPanel { background: %(column)s; border: 1px solid %(border)s; border-radius: 9px; }
 QWidget#ColumnPanel QLabel { background: transparent; border: none; }
 QLabel#ColumnTitle { padding: 4px 3px; border-radius: 5px; color: %(text)s; font-size: 13px; }
@@ -225,7 +232,8 @@ QListWidget#Checklist::item { padding: 6px; }
 QTableWidget { background: %(background)s; alternate-background-color: %(hover)s; border: 1px solid %(border)s; border-radius: 8px; gridline-color: %(border)s; selection-background-color: %(selection)s; selection-color: %(selected_text)s; }
 QHeaderView::section { background: %(hover)s; color: %(text)s; padding: 9px; border: none; border-bottom: 1px solid %(border)s; font-weight: 600; }
 QTableWidget#KrisApprovalTable::item { padding: 4px 9px; border-bottom: 1px solid %(border)s; }
-QComboBox#KrisApprovalStatus { margin: 4px; padding: 4px 5px; font-size: 12px; }
+QTableWidget#KrisApprovalTable QHeaderView::section { padding: 8px 6px; font-size: 12px; }
+QComboBox#KrisApprovalStatus { margin: 4px 2px; padding: 4px 3px; font-size: 12px; }
 QComboBox#KrisApprovalStatus::drop-down { width: 21px; }
 QComboBox#KrisApprovalStatus[tone="green"]:enabled { color: %(green_text)s; background: %(green_surface)s; }
 QComboBox#KrisApprovalStatus[tone="yellow"]:enabled { color: %(yellow_text)s; background: %(yellow_surface)s; }
