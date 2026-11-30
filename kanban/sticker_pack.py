@@ -1,12 +1,47 @@
 from pathlib import Path
 
 from PyQt5 import sip
-from PyQt5.QtCore import QSize, Qt
+from PyQt5.QtCore import QBuffer, QByteArray, QIODevice, QSize, Qt, pyqtSignal
 from PyQt5.QtGui import QIcon, QImage, QPixmap
-from PyQt5.QtWidgets import (QDialog, QFileDialog, QHBoxLayout, QLabel, QListView, QListWidget, QListWidgetItem,
+from PyQt5.QtWidgets import (QApplication, QDialog, QFileDialog, QHBoxLayout, QLabel, QListView, QListWidget, QListWidgetItem,
                              QPushButton, QVBoxLayout)
 
 from .stickers import MAX_SOURCE
+from .widgets import MessageEdit
+
+
+class StickerInput(MessageEdit):
+    imagePasted = pyqtSignal(bytes)
+
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key_V and event.modifiers() == Qt.ControlModifier:
+            source = QApplication.clipboard().mimeData()
+            if source and source.hasImage():
+                value = source.imageData()
+                image = value.toImage() if isinstance(value, QPixmap) else QImage(value)
+                data = QByteArray()
+                buffer = QBuffer(data)
+                buffer.open(QIODevice.WriteOnly)
+                if image.save(buffer, 'PNG'):
+                    self.imagePasted.emit(bytes(data))
+                event.accept()
+                return
+        super().keyPressEvent(event)
+
+
+def show_sticker(parent, image):
+    dialog = QDialog(parent)
+    dialog.setWindowTitle('Фотостикер')
+    layout = QVBoxLayout(dialog)
+    label = QLabel()
+    label.setPixmap(QPixmap.fromImage(image))
+    label.setAlignment(Qt.AlignCenter)
+    layout.addWidget(label)
+    close = QPushButton('Закрыть')
+    close.clicked.connect(dialog.accept)
+    layout.addWidget(close)
+    dialog.exec_()
+    dialog.deleteLater()
 
 
 class StickerPackDialog(QDialog):

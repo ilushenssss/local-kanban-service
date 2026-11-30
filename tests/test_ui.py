@@ -270,6 +270,12 @@ assert window.isVisible()
             self.assertFalse(record.called)
 
     def test_employee_directory_opens_profile_and_sends_ephemeral_message(self):
+        from PyQt5.QtCore import QMimeData
+        from PyQt5.QtGui import QImage
+        from kanban.private_chat import MessageSticker
+        from kanban.sticker_pack import StickerPackDialog
+        from test_stickers import image_bytes
+
         colleague = Store(self.store.folder, 'colleague')
         windows = []
         for store in (self.store, colleague):
@@ -346,6 +352,41 @@ assert window.isVisible()
         self.assertEqual(sender.private_chat_button.unread, 0)
         self.assertEqual(chat.input.toPlainText(), 'Черновик для коллеги')
         self.assertEqual(chat.timeline.bubbles[-1][1].toPlainText(), answer)
+
+        self.store.add_standard_sticker('Привет', image_bytes(160, 100))
+        inbox_dialog.close()
+
+        def choose_sticker(picker):
+            wait_for(lambda: not picker.pending and picker.list.count() == 1)
+            picker.list.setCurrentRow(0)
+            picker.primary.click()
+            return picker.result()
+
+        with patch.object(StickerPackDialog, 'exec_', new=choose_sticker):
+            chat.sticker_button.click()
+        wait_for(chat.preview.isVisible)
+        self.assertEqual(chat.send_button.text(), 'Отправить стикер')
+        chat.send_button.click()
+        wait_for(lambda: receiver.private_chat_button.unread == 1 and not chat.preview.isVisible())
+        sticker_stamp = list(chat.outgoing_stamps.values())[-1]
+        self.assertEqual(sticker_stamp.toolTip(), 'Доставлено')
+        self.assertIsInstance(inbox.timeline.bubbles[-1][1], MessageSticker)
+        self.assertEqual(inbox.timeline.bubbles[-1][1].image.width(), 160)
+        sticker_body = chat.timeline.bubbles[-1][1]
+        wait_for(lambda: sticker_body.geometry().bottom() < sticker_stamp.geometry().top())
+        receiver.private_chat_button.click()
+        wait_for(lambda: sticker_stamp.toolTip() == 'Прочитано')
+        self.assertEqual(chat.input.toPlainText(), 'Черновик для коллеги')
+
+        mime = QMimeData()
+        mime.setImageData(QImage.fromData(image_bytes(100, 70), 'PNG'))
+        APP.clipboard().setMimeData(mime)
+        QTest.keyClick(chat.input, Qt.Key_V, Qt.ControlModifier)
+        APP.clipboard().clear()
+        wait_for(chat.preview.isVisible)
+        chat.send_button.click()
+        wait_for(lambda: not chat.preview.isVisible() and inbox.timeline.bubbles[-1][1].image.width() == 100)
+        self.assertEqual(chat.input.toPlainText(), 'Черновик для коллеги')
         self.assertTrue(sender.close())
         self.assertTrue(receiver.close())
         self.assertIsNone(sender.private_chats.dialog)

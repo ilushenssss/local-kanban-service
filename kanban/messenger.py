@@ -1,34 +1,15 @@
 """Shared local team chat, separate from task discussions; no network services."""
 import uuid
-from PyQt5.QtCore import Qt, QTimer, QSize, QUrl, QByteArray, QBuffer, QIODevice, QPoint, pyqtSignal
+from PyQt5.QtCore import Qt, QTimer, QSize, QUrl, QPoint
 from PyQt5.QtGui import QImage, QPixmap, QTextDocument, QTextTable
-from PyQt5.QtWidgets import QAction, QApplication, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QTextEdit, QTextBrowser, QDialog, QDialogButtonBox, QListWidget, QSizePolicy
+from PyQt5.QtWidgets import QAction, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QTextEdit, QTextBrowser, QDialog, QDialogButtonBox, QListWidget, QSizePolicy
 from .theme import TOKENS, set_symbol
-from .widgets import ElidedLabel, MessageEdit
+from .widgets import ElidedLabel
 from .presentation import comments_html
 from .stickers import prepare_sticker
 from .avatars import avatar_resources
 from .people import open_employee_profile
-from .sticker_pack import StickerPackDialog
-
-
-class StickerInput(MessageEdit):
-    imagePasted = pyqtSignal(bytes)
-
-    def keyPressEvent(self, event):
-        if event.key() == Qt.Key_V and event.modifiers() == Qt.ControlModifier:
-            source = QApplication.clipboard().mimeData()
-            if source and source.hasImage():
-                value = source.imageData()
-                image = value.toImage() if isinstance(value, QPixmap) else QImage(value)
-                data = QByteArray()
-                buffer = QBuffer(data)
-                buffer.open(QIODevice.WriteOnly)
-                if image.save(buffer, 'PNG'):
-                    self.imagePasted.emit(bytes(data))
-                event.accept()
-                return
-        super().keyPressEvent(event)
+from .sticker_pack import StickerInput, StickerPackDialog, show_sticker
 
 
 class StickerTimeline(QTextBrowser):
@@ -461,14 +442,4 @@ class Messenger(QWidget):
             data = self.stickers[int(url.path())]
         except (ValueError, KeyError):
             return
-        dialog = QDialog(self)
-        dialog.setWindowTitle('Фотостикер')
-        layout = QVBoxLayout(dialog)
-        label = QLabel()
-        label.setPixmap(QPixmap.fromImage(QImage.fromData(data, 'PNG')))
-        label.setAlignment(Qt.AlignCenter)
-        layout.addWidget(label)
-        close = QPushButton('Закрыть')
-        close.clicked.connect(dialog.accept)
-        layout.addWidget(close)
-        dialog.exec_()
+        show_sticker(self, QImage.fromData(data, 'PNG'))

@@ -278,6 +278,8 @@ QFrame#PrivateChatBubble { background: %(background)s; border: 1px solid %(borde
 QFrame#PrivateChatBubble[outgoing="true"] { background: %(selection)s; border-color: %(selection)s; border-bottom-right-radius: 3px; }
 QFrame#PrivateChatBubble[outgoing="false"] { border-bottom-left-radius: 3px; }
 QTextEdit#PrivateChatText { background: transparent; border: none; padding: 0; }
+QToolButton#PrivateChatSticker { background: transparent; border: 1px solid transparent; border-radius: 5px; }
+QToolButton#PrivateChatSticker:focus { border-color: %(accent)s; }
 QTextEdit#BugReportComment { background: transparent; border: none; padding: 0; }
 QFrame#BugReportSeparator { background: %(border)s; }
 QLabel#PrivateChatTime { color: %(muted)s; font-size: 10px; }

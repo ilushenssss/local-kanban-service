@@ -3,8 +3,9 @@ import unittest
 from unittest.mock import patch
 from uuid import uuid4
 
-from kanban.private_chat import HEADER, PrivateChatTransport
+from kanban.private_chat import HEADER, MAX_TEXT, PROTOCOL_VERSION, STICKER_MARKER, PrivateChatTransport
 from kanban.store import Store
+from test_stickers import image_bytes
 
 
 class PrivateChatTest(unittest.TestCase):
@@ -37,6 +38,25 @@ class PrivateChatTest(unittest.TestCase):
                 self.assertEqual(receipts, [(bob_id, message_id)])
                 self.assertNotIn('public', alice.private_chat_peer(bob_id)[0])
                 self.assertNotIn(message.encode('utf-8'), alice.db.read_bytes())
+                png = image_bytes(96, 64)
+                sticker_id = uuid4().bytes
+                sender.send_sticker(bob_id, sticker_id, png)
+                sender.send_sticker(bob_id, sticker_id, png)
+                self.assertEqual(len(inbox), 2)
+                self.assertEqual(inbox[-1][2].size().width(), 96)
+                self.assertEqual(inbox[-1][3], sticker_id)
+                self.assertNotIn(png, alice.db.read_bytes())
+                header = HEADER.pack(PROTOCOL_VERSION, sender.user_id, sender.session, recipient.session)
+                for invalid in (b'a' * (MAX_TEXT + 1), STICKER_MARKER + b'broken png',
+                                STICKER_MARKER + image_bytes(600, 400)):
+                    with self.assertRaises(ValueError):
+                        recipient.receive(header + uuid4().bytes + invalid)
+                old_endpoint = {key: value for key, value in recipient.endpoint.items() if key != 'stickers'}
+                bob.publish_private_chat(old_endpoint, renew=True)
+                with self.assertRaisesRegex(ValueError, 'обновить'):
+                    sender.send_sticker(bob_id, uuid4().bytes, png)
+                sender.send(bob_id, uuid4().bytes, 'Текст в прежний клиент')
+                self.assertEqual(inbox[-1][2], 'Текст в прежний клиент')
                 alice.set_user_restricted(bob_id, True)
                 with self.assertRaisesRegex(ValueError, 'недоступен'):
                     sender.send(bob_id, uuid4().bytes, 'Доступ закрыт')

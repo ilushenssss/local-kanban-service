@@ -8,21 +8,23 @@ from math import ceil
 from uuid import uuid4
 
 from PyQt5.QtCore import QEvent, QObject, QRect, QSize, Qt, QTime, QTimer, pyqtSignal
-from PyQt5.QtGui import QColor, QPainter, QTextOption
+from PyQt5.QtGui import QColor, QIcon, QImage, QPainter, QPixmap, QTextOption
 from PyQt5.QtWidgets import (QDialog, QFrame, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
-                             QPushButton, QScrollArea, QStackedWidget, QTextEdit, QVBoxLayout, QWidget)
+                             QPushButton, QScrollArea, QStackedWidget, QTextEdit, QToolButton, QVBoxLayout, QWidget)
 
-from .widgets import MessageEdit
+from .sticker_pack import StickerInput, StickerPackDialog, show_sticker
+from .stickers import MAX_PNG, STICKER_SIDE, prepare_sticker, read_image
 from .theme import symbol_icon
 
 
 MAX_TEXT = 8192
 PROTOCOL_VERSION = 2
 HEADER = struct.Struct('!BQ16s16s')
-MAX_FRAME = HEADER.size + 16 + MAX_TEXT
+STICKER_MARKER = b'\xff'
+MAX_FRAME = HEADER.size + 16 + len(STICKER_MARKER) + MAX_PNG
 
 
-def receive_frame(conn):
+def receive_frame(conn, max_size=MAX_FRAME):
     deadline = time.monotonic() + 6
 
     def read(size):
@@ -39,7 +41,7 @@ def receive_frame(conn):
         return bytes(data)
 
     size = struct.unpack('!I', read(4))[0]
-    if not 0 < size <= MAX_FRAME:
+    if not 0 < size <= max_size:
         raise ValueError('Недопустимый размер сообщения.')
     return read(size)
 
@@ -105,7 +107,7 @@ class PrivateChatTransport:
             if self.stopped.is_set():
                 return
             self.server = PrivateChatServer(self)
-            self.endpoint = {'session': self.session.hex(), 'version': PROTOCOL_VERSION, 'addresses': list(
+            self.endpoint = {'session': self.session.hex(), 'version': PROTOCOL_VERSION, 'stickers': True, 'addresses': list(
                 dict.fromkeys([*addresses, hostname, '127.0.0.1']))[:8], 'port': self.server.server_address[1]}
             threading.Thread(target=self.server.serve_forever, kwargs={'poll_interval': 0.1}, daemon=True).start()
         try:
@@ -136,6 +138,11 @@ class PrivateChatTransport:
     def send_receipt(self, user_id, message_id):
         self.send_packet(user_id, message_id, b'')
 
+    def send_sticker(self, user_id, message_id, png):
+        if not 0 < len(png) <= MAX_PNG:
+            raise ValueError('Недопустимый размер стикера.')
+        self.send_packet(user_id, message_id, STICKER_MARKER + png)
+
     def send_packet(self, user_id, message_id, encoded):
         if self.stopped.is_set() or self.user_id is None:
             raise ValueError('Личная переписка сейчас недоступна.')
@@ -145,6 +152,8 @@ class PrivateChatTransport:
             raise ValueError('Личная переписка активна в другом сеансе TeamSync.')
         if peer.get('version') != PROTOCOL_VERSION:
             raise ValueError('Попросите сотрудника обновить и перезапустить TeamSync.')
+        if encoded.startswith(STICKER_MARKER) and peer.get('stickers') is not True:
+            raise ValueError('Для получения стикеров сотруднику нужно обновить и перезапустить TeamSync.')
         header = HEADER.pack(PROTOCOL_VERSION, self.user_id, self.session, bytes.fromhex(peer['session']))
         body = header + message_id + encoded
         for address in peer['addresses']:
@@ -154,7 +163,7 @@ class PrivateChatTransport:
                 with socket.create_connection((address, peer['port']), timeout=1.2) as conn:
                     conn.settimeout(6)
                     send_frame(conn, body)
-                    reply = receive_frame(conn)
+                    reply = receive_frame(conn, len(message_id))
                     if reply == message_id:
                         return
             except (OSError, EOFError, ValueError):
@@ -170,19 +179,27 @@ class PrivateChatTransport:
         if peer.get('version') != PROTOCOL_VERSION or peer['session'] != sender_session.hex():
             raise ValueError('Сеанс отправителя изменился.')
         body = frame[HEADER.size:]
-        if not 16 <= len(body) <= 16 + MAX_TEXT:
+        if len(body) < 16:
             raise ValueError('Недопустимый размер сообщения.')
-        message_id, text = body[:16], body[16:].decode('utf-8')
-        if not text:
+        message_id, data = body[:16], body[16:]
+        if not data:
             if self.read_receipt is not None:
                 self.read_receipt(self, sender_id, message_id)
             return message_id
+        if data.startswith(STICKER_MARKER):
+            if not 0 < len(data) - len(STICKER_MARKER) <= MAX_PNG:
+                raise ValueError('Недопустимый размер стикера.')
+            content = read_image(data[len(STICKER_MARKER):], STICKER_SIDE, png_only=True)
+        else:
+            if len(data) > MAX_TEXT:
+                raise ValueError('Недопустимый размер сообщения.')
+            content = data.decode('utf-8')
         with self.lock:
             if self.stopped.is_set():
                 raise ValueError('Сеанс личной переписки закрыт.')
             key = (sender_id, message_id)
             if key not in self.seen:
-                self.deliver(self, sender_id, name, text, message_id)
+                self.deliver(self, sender_id, name, content, message_id)
                 self.seen[key] = None
                 if len(self.seen) > 1024:
                     self.seen.popitem(last=False)
@@ -212,6 +229,27 @@ class MessageText(QTextEdit):
         event.ignore()
 
 
+class MessageSticker(QToolButton):
+    def __init__(self, image, outgoing):
+        super().__init__()
+        self.image = image
+        self.setObjectName('PrivateChatSticker')
+        self.setAutoRaise(True)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setFocusPolicy(Qt.StrongFocus)
+        self.setIcon(QIcon(QPixmap.fromImage(image)))
+        self.setAccessibleName('Открыть стикер')
+        self.setAccessibleDescription('Исходящий стикер' if outgoing else 'Входящий стикер')
+        self.setToolTip('Открыть стикер')
+        self.clicked.connect(lambda: show_sticker(self, self.image))
+
+    def fit(self, width):
+        size = self.image.size().scaled(width, 180, Qt.KeepAspectRatio)
+        size = size.boundedTo(self.image.size()).expandedTo(QSize(1, 1))
+        self.setIconSize(size)
+        self.setFixedSize(size + QSize(4, 4))
+
+
 class MessageTimeline(QScrollArea):
     def __init__(self):
         super().__init__()
@@ -231,7 +269,7 @@ class MessageTimeline(QScrollArea):
         self.follow.setSingleShot(True)
         self.follow.timeout.connect(self.scroll_to_end)
 
-    def append_message(self, text, *, outgoing):
+    def append_message(self, content, *, outgoing):
         bar = self.verticalScrollBar()
         at_end = bar.value() >= bar.maximum() - 4
         row = QWidget()
@@ -243,7 +281,7 @@ class MessageTimeline(QScrollArea):
         layout = QVBoxLayout(bubble)
         layout.setContentsMargins(12, 7, 12, 7)
         layout.setSpacing(2)
-        body = MessageText(text, outgoing)
+        body = MessageSticker(content, outgoing) if isinstance(content, QImage) else MessageText(content, outgoing)
         layout.addWidget(body)
         stamp = QLabel(QTime.currentTime().toString('HH:mm'))
         stamp.setObjectName('PrivateChatTime')
@@ -258,8 +296,13 @@ class MessageTimeline(QScrollArea):
         return stamp
 
     def fit_bubble(self, bubble, body):
-        natural = max(map(body.fontMetrics().horizontalAdvance, body.toPlainText().splitlines() or ['']))
         available = max(1, self.viewport().width() - 32)
+        if isinstance(body, MessageSticker):
+            body.fit(max(1, min(180, int(available * 0.75) - 30)))
+            bubble.setFixedWidth(max(76, body.width() + 24))
+            bubble.parentWidget().setMinimumHeight(bubble.sizeHint().height())
+            return
+        natural = max(map(body.fontMetrics().horizontalAdvance, body.toPlainText().splitlines() or ['']))
         width = min(max(76, natural + 26), max(1, int(available * 0.75)), 540)
         bubble.setFixedWidth(width)
         document = body.document()
@@ -284,6 +327,7 @@ class PrivateConversation(QWidget):
     def __init__(self, name, send, parent):
         super().__init__(parent)
         self.retry = None
+        self.pending_sticker = None
         self.pending_receipts = []
         self.ready_receipts = []
         self.receipts_in_flight = False
@@ -313,7 +357,20 @@ class PrivateConversation(QWidget):
         composer.setObjectName('PrivateChatComposer')
         compose = QVBoxLayout(composer)
         compose.setContentsMargins(14, 10, 14, 10)
-        self.input = MessageEdit()
+        self.preview = QWidget()
+        preview_row = QHBoxLayout(self.preview)
+        preview_row.setContentsMargins(0, 0, 0, 0)
+        self.preview_image = QLabel()
+        self.preview_image.setAccessibleName('Предпросмотр стикера')
+        preview_row.addWidget(self.preview_image)
+        self.remove_sticker = QPushButton('Убрать стикер')
+        self.remove_sticker.setAutoDefault(False)
+        self.remove_sticker.clicked.connect(self.clear_sticker)
+        preview_row.addWidget(self.remove_sticker)
+        preview_row.addStretch()
+        self.preview.hide()
+        compose.addWidget(self.preview)
+        self.input = StickerInput()
         self.input.setAcceptRichText(False)
         self.input.setAccessibleName('Сообщение сотруднику')
         self.input.setPlaceholderText('Написать сообщение…')
@@ -324,6 +381,9 @@ class PrivateConversation(QWidget):
         self.status.setTextFormat(Qt.PlainText)
         self.status.setWordWrap(True)
         row.addWidget(self.status, 1)
+        self.sticker_button = QPushButton('Стикеры')
+        self.sticker_button.setAutoDefault(False)
+        row.addWidget(self.sticker_button)
         self.send_button = QPushButton('Отправить')
         self.send_button.setObjectName('primary')
         self.send_button.setEnabled(False)
@@ -335,10 +395,26 @@ class PrivateConversation(QWidget):
         layout.addWidget(composer)
 
     def update_send(self):
-        self.send_button.setEnabled(not self.input.isReadOnly() and bool(self.input.toPlainText().strip()))
+        has_sticker = self.pending_sticker is not None
+        self.send_button.setText('Отправить стикер' if has_sticker else 'Отправить')
+        self.send_button.setEnabled(not self.input.isReadOnly() and (has_sticker or bool(self.input.toPlainText().strip())))
 
     def set_sending(self, sending):
         self.input.setReadOnly(sending)
+        self.sticker_button.setEnabled(not sending)
+        self.remove_sticker.setEnabled(not sending)
+        self.update_send()
+
+    def preview_sticker(self, png, image):
+        self.pending_sticker = png, image
+        self.preview_image.setPixmap(QPixmap.fromImage(image).scaled(80, 72, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+        self.preview.show()
+        self.update_send()
+
+    def clear_sticker(self):
+        self.pending_sticker = None
+        self.preview.hide()
+        self.preview_image.clear()
         self.update_send()
 
 
@@ -486,7 +562,7 @@ class PrivateChatDialog(QDialog):
 
 
 class PrivateChats(QObject):
-    delivered = pyqtSignal(object, 'qint64', str, str, object)
+    delivered = pyqtSignal(object, 'qint64', str, object, object)
     read_received = pyqtSignal(object, 'qint64', object)
     unread_changed = pyqtSignal(int)
 
@@ -559,7 +635,14 @@ class PrivateChats(QObject):
         return self.dialog
 
     def conversation(self, user_id, name):
-        return self.window_dialog().conversation(user_id, name, lambda chat: self.send(user_id, chat))
+        dialog = self.window_dialog()
+        existing = dialog.conversations.get(user_id)
+        if existing is not None:
+            return existing
+        chat = dialog.conversation(user_id, name, lambda chat: self.send(user_id, chat))
+        chat.sticker_button.clicked.connect(lambda: self.choose_sticker(chat))
+        chat.input.imagePasted.connect(lambda png: self.prepare_chat_sticker(chat, png, pasted=True))
+        return chat
 
     def open_inbox(self):
         dialog = self.window_dialog()
@@ -569,12 +652,12 @@ class PrivateChats(QObject):
         self.conversation(user_id, name)
         self.dialog.show_conversation(user_id)
 
-    def receive(self, transport, user_id, name, text, message_id):
+    def receive(self, transport, user_id, name, content, message_id):
         if self.transport is transport and not self.window.access_restricted:
             chat = self.conversation(user_id, name)
             chat.pending_receipts.append(message_id)
             self.dialog.mark_unread(user_id)
-            chat.timeline.append_message(text, outgoing=False)
+            chat.timeline.append_message(content, outgoing=False)
             QTimer.singleShot(0, self.dialog.mark_current_read)
 
     def send_receipts(self, user_id):
@@ -629,16 +712,51 @@ class PrivateChats(QObject):
         elif chat.retry and chat.retry[1] == message_id:
             chat.early_read = message_id
 
+    def choose_sticker(self, chat):
+        store = self.window.store
+        if not store or self.window.access_restricted or chat.input.isReadOnly():
+            return
+        dialog = StickerPackDialog(store, self.window.work, chat)
+        if dialog.exec_() == QDialog.Accepted and dialog.selected_sticker:
+            self.prepare_chat_sticker(chat, dialog.selected_sticker)
+        dialog.deleteLater()
+
+    def prepare_chat_sticker(self, chat, source, *, pasted=False):
+        if self.window.access_restricted or chat.input.isReadOnly():
+            return
+        dialog = self.dialog
+        chat.set_sending(True)
+        chat.status.setText('Подготовка стикера…')
+
+        def prepare():
+            png = prepare_sticker(source)[0] if pasted else source
+            return png, read_image(png, STICKER_SIDE, png_only=True)
+
+        def done(result, error):
+            if self.dialog is not dialog:
+                return
+            chat.set_sending(False)
+            if error:
+                chat.status.setText(str(error))
+            else:
+                chat.preview_sticker(*result)
+                chat.status.clear()
+
+        self.window.work(prepare, done)
+
     def send(self, user_id, chat):
-        text = chat.input.toPlainText().strip()
-        if not text:
+        if chat.input.isReadOnly():
+            return
+        sticker = chat.pending_sticker
+        payload = sticker[0] if sticker else chat.input.toPlainText().strip()
+        if not payload:
             return
         if not self.ready:
             chat.status.setText(getattr(self, 'error', '') or 'Сеанс личной переписки ещё запускается.')
             return
         transport = self.transport
-        if not chat.retry or chat.retry[0] != text:
-            chat.retry = text, uuid4().bytes
+        if not chat.retry or chat.retry[0] != payload:
+            chat.retry = payload, uuid4().bytes
         message_id = chat.retry[1]
         chat.set_sending(True)
         chat.status.setText('Отправка…')
@@ -650,12 +768,16 @@ class PrivateChats(QObject):
             if error:
                 chat.status.setText(str(error))
                 return
-            stamp = chat.timeline.append_message(text, outgoing=True)
+            stamp = chat.timeline.append_message(sticker[1] if sticker else payload, outgoing=True)
             chat.outgoing_stamps[message_id] = stamp
             self.mark_stamp(stamp, chat.early_read == message_id)
             chat.early_read = None
-            chat.input.clear()
+            if sticker:
+                chat.clear_sticker()
+            else:
+                chat.input.clear()
             chat.status.clear()
             chat.retry = None
 
-        self.window.work(lambda: transport.send(user_id, message_id, text), done)
+        deliver = transport.send_sticker if sticker else transport.send
+        self.window.work(lambda: deliver(user_id, message_id, payload), done)
