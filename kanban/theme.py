@@ -221,9 +221,6 @@ QListWidget#Boards::item { padding: 11px 12px; border-radius: 8px; margin: 3px 0
 QListWidget#Boards::item:hover { background: %(hover)s; }
 QListWidget#Boards::item:selected { background: %(selection)s; color: %(accent)s; font-weight: 600; }
 QListWidget#Cards { background: transparent; border: none; padding: 0; }
-QListWidget#UotCards { background: transparent; border: none; padding: 0; }
-QListWidget#UotCards::item { background: %(background)s; color: %(text)s; border: 1px solid %(border)s; border-radius: 8px; padding: 8px; }
-QListWidget#UotCards::item:selected { border-color: %(accent)s; }
 QListWidget#Checklist::item { padding: 6px; }
 QTableWidget { background: %(background)s; alternate-background-color: %(hover)s; border: 1px solid %(border)s; border-radius: 8px; gridline-color: %(border)s; selection-background-color: %(selection)s; selection-color: %(selected_text)s; }
 QHeaderView::section { background: %(hover)s; color: %(text)s; padding: 9px; border: none; border-bottom: 1px solid %(border)s; font-weight: 600; }

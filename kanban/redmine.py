@@ -376,6 +376,18 @@ def read_uot_issues(client, project_id):
                 'assignee_id': assignee_id, 'name': name, 'assignee_label': assignee.get('name') or '',
                 'title': data.get('subject') or '', 'status': (data.get('status') or {}).get('name') or '',
                 'due_date': data.get('due_date') or '',
+                'priority': (data.get('priority') or {}).get('name') or '',
+                'closed_at': data.get('closed_on') or '',
+                'details': {
+                    'description': data.get('description') or '',
+                    'project': data['project'].get('name') or '',
+                    'tracker': (data.get('tracker') or {}).get('name') or '',
+                    'author': (data.get('author') or {}).get('name') or '',
+                    'start_date': data.get('start_date') or '',
+                    'created_at': data.get('created_on') or '',
+                    'updated_at': data.get('updated_on') or '',
+                    'progress': data.get('done_ratio'),
+                },
             }
     except AuthError:
         raise RedmineAuthError('Сеанс Redmine недействителен. Войдите заново.') from None

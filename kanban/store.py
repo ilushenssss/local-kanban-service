@@ -589,7 +589,7 @@ class Store:
 
     @staticmethod
     def clear_uot_snapshot(c):
-        c.execute("DELETE FROM settings WHERE key='uot_updated' OR key GLOB 'uot_tasks:*'")
+        c.execute("DELETE FROM settings WHERE key='uot_updated' OR key GLOB 'uot_tasks:*' OR key GLOB 'uot_details:*'")
 
     @staticmethod
     def uot_config_in(c):
@@ -638,7 +638,7 @@ class Store:
                 for name in (task.get('name', ''), task.get('assignee_label', '')):
                     if key := name_key(name):
                         source_names.setdefault(key, set()).add(assignee_id)
-            by_login = {}
+            by_login, details_by_login = {}, {}
             skipped = 0
             for task in tasks:
                 if task['login']:
@@ -650,17 +650,47 @@ class Store:
                     if len(matches) == 1 and matches[0].casefold() in source_logins:
                         matches = ()
                 if len(matches) == 1 and matches[0] not in restricted:
-                    by_login.setdefault(matches[0], []).append({key: task[key] for key in ('id', 'title', 'status', 'due_date')})
+                    login = matches[0]
+                    card = {key: task[key] for key in ('id', 'title', 'status', 'due_date')}
+                    card.update(assignee=task.get('assignee_label') or task.get('name') or '',
+                                priority=task.get('priority', ''), closed_at=task.get('closed_at', ''))
+                    by_login.setdefault(login, []).append(card)
+                    if task.get('details'):
+                        details_by_login.setdefault(login, {})[str(task['id'])] = task['details']
                 else:
                     skipped += 1
             self.clear_uot_snapshot(c)
             c.executemany('INSERT INTO settings VALUES(?,?)',
                           [('uot_tasks:' + login, json.dumps(rows, ensure_ascii=False)) for login, rows in by_login.items()])
+            c.executemany('INSERT INTO settings VALUES(?,?)',
+                          [('uot_details:' + login, json.dumps(rows, ensure_ascii=False))
+                           for login, rows in details_by_login.items()])
             c.execute("INSERT INTO settings VALUES('uot_updated',?)",
                       (dt.datetime.now(dt.timezone.utc).isoformat(timespec='microseconds'),))
             return skipped
 
         return self.write('uot_refresh', [project, previous_update, url, tasks], apply, request_id)
+
+    @staticmethod
+    def uot_cards_in(c, actor):
+        row = c.execute('SELECT value FROM settings WHERE key=?', ('uot_tasks:' + actor['login'],)).fetchone()
+        cards = json.loads(row[0]) if row else []
+        for card in cards:
+            card['assignee'] = card.get('assignee') or actor['display_name']
+        return cards
+
+    def uot_task_context(self, issue_id):
+        with self.connection() as c:
+            c.execute('BEGIN')
+            actor = self.actor(c)
+            project, _ = self.uot_config_in(c)
+            task = next((card for card in self.uot_cards_in(c, actor) if card['id'] == issue_id), None)
+            if not project or task is None:
+                raise AccessDenied('Задача УОТ недоступна в вашем списке.')
+            row = c.execute('SELECT value FROM settings WHERE key=?', ('uot_details:' + actor['login'],)).fetchone()
+            details = json.loads(row[0]).get(str(issue_id), {}) if row else {}
+            url = (self.redmine_settings_in(c) or {}).get('url') or ''
+            return {**task, **details, 'project': details.get('project') or project['name']}, url
 
     @staticmethod
     def redmine_basis_project_in(c, board_id):
@@ -1745,8 +1775,7 @@ class Store:
                 personal = self.cards_in(c, None, {'assignee': self.login}, actor)
             elif view == 'uot':
                 project, updated = self.uot_config_in(c)
-                row = c.execute('SELECT value FROM settings WHERE key=?', ('uot_tasks:' + actor['login'],)).fetchone()
-                personal = {'project': project, 'updated': updated, 'tasks': json.loads(row[0]) if row else []}
+                personal = {'project': project, 'updated': updated, 'tasks': self.uot_cards_in(c, actor)}
             elif view == 'project_summary':
                 pass
             elif view == 'identification' and selected is not None:

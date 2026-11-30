@@ -25,7 +25,7 @@ from .bugzilla_page import BugEditDialog, BugzillaPage
 from .bug_report import BugAnalysisReport
 from .statistics import StatisticsPage
 from .project_summary import ProjectSummaryPage, creation_day, summarize_project
-from .uot import UotBoard
+from .uot import UotBoard, UotTaskDialog
 from .my_tasks import MyTasksPage
 from .board_views import BoardView, ProjectList, display_switch
 from .messenger import Messenger
@@ -1608,10 +1608,14 @@ class MainWindow(QMainWindow, Async):
         self.uot_refresh_button = button('Обновить из Redmine', self.refresh_uot, uot_header)
         self.uot_refresh_button.hide()
         self.uot_project = None
+        self.uot_opening = False
+        self.uot_dialog = None
         uot_layout.addLayout(uot_header)
-        self.uot_list = ProjectList(('Номер', 'Задача', 'Статус', 'Срок'))
+        self.uot_list = ProjectList(('Номер', 'Задача', 'Статус', 'Срок', 'Исполнитель', 'Приоритет'))
         self.uot_list.setAccessibleName('Мои задачи УОТ')
         self.uot_board = UotBoard()
+        self.uot_board.opened.connect(self.open_uot_task)
+        self.uot_list.opened.connect(self.open_uot_task)
         self.uot_views = display_switch(uot_header, self.uot_board, self.uot_list, uot_layout)
         self.pages.addTab(self.uot_page, 'УОТ')
         self.view_switch.currentIndexChanged.connect(self.pages.setCurrentIndex)
@@ -3202,6 +3206,8 @@ class MainWindow(QMainWindow, Async):
         self.access_restricted = restricted
         self.centralWidget().setVisible(not restricted)
         if restricted:
+            if self.uot_dialog is not None:
+                self.uot_dialog.close()
             self.summary_request += 1
             self.project_summary.clear_results()
             self.private_chats.stop()
@@ -4312,8 +4318,36 @@ class MainWindow(QMainWindow, Async):
         self.uot_info.setText(info)
         self.uot_board.set_tasks(tasks, self.redmine_statuses)
         self.uot_list.set_entries((task['id'], (f"#{task['id']}", task['title'], task['status'] or '—',
-                                              date_text(task['due_date']) if task['due_date'] else '—'))
+                                              date_text(task['due_date']) if task['due_date'] else '—',
+                                              task['assignee'], task.get('priority') or '—'))
                                   for task in tasks)
+
+    def open_uot_task(self, issue_id):
+        store = self.store
+        if not store or self.access_restricted or self.uot_opening or self.uot_dialog is not None:
+            return
+        self.uot_opening = True
+
+        def done(result, error):
+            self.uot_opening = False
+            if self.store is not store or self.access_restricted or self.pages.currentWidget() is not self.uot_page:
+                return
+            if isinstance(error, AccessRestricted):
+                self.set_access_restricted(True)
+                return
+            if error:
+                self.status.setText(error_text(error))
+                return
+            task, url = result
+            source = None
+            if url:
+                source = lambda: QDesktopServices.openUrl(QUrl(f'{url.rstrip("/")}/issues/{task["id"]}'))
+            dialog = UotTaskDialog(task, self.timezone, source, self)
+            self.uot_dialog = dialog
+            dialog.finished.connect(lambda: setattr(self, 'uot_dialog', None))
+            dialog.open()
+
+        self.work(lambda: store.uot_task_context(issue_id), done)
 
     def edit_uot_project(self):
         store = self.store
@@ -5018,6 +5052,8 @@ class MainWindow(QMainWindow, Async):
             if not dialog.close():
                 event.ignore()
                 return
+        if self.uot_dialog is not None:
+            self.uot_dialog.close()
         QApplication.instance().removeEventFilter(self)
         self.timer.stop()
         for chat in self.board_chats.values():

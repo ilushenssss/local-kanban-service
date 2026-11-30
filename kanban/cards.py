@@ -183,6 +183,7 @@ class CardDelegate(QStyledItemDelegate):
             p.setFont(f)
 
         done = bool(t.get('completed_at'))
+        read_only = t.get('read_only', False)
         heading = title_font(option.font)
         heading.setStrikeOut(done)
         p.setFont(heading)
@@ -190,11 +191,13 @@ class CardDelegate(QStyledItemDelegate):
         height = card_height(t, metrics)
         p.setPen(QPen(QColor(TOKENS['muted']), 1))
         p.setBrush(Qt.NoBrush)
-        p.drawEllipse(QRectF(x, y+3, 12, 12))
-        if done:
-            p.drawPolyline(QPointF(x+3, y+9), QPointF(x+5, y+11), QPointF(x+10, y+6))
+        if not read_only:
+            p.drawEllipse(QRectF(x, y+3, 12, 12))
+            if done:
+                p.drawPolyline(QPointF(x+3, y+9), QPointF(x+5, y+11), QPointF(x+10, y+6))
         p.setPen(QColor(TOKENS['muted'] if done else TOKENS['text']))
-        title_width = w - 24 - (34 if notices else 0)
+        inset = 0 if read_only else 20
+        title_width = w - inset - 4 - (34 if notices else 0)
         words = t['title'].split(); lines = []
         while words and len(lines) < 2:
             line = words.pop(0)
@@ -205,7 +208,7 @@ class CardDelegate(QStyledItemDelegate):
                     line += ' '+words.pop(0)
             lines.append(metrics.elidedText(line, Qt.ElideRight, title_width))
         for i, line in enumerate(lines):
-            p.drawText(QRect(x+20, y+i*metrics.lineSpacing(), title_width, metrics.height()), Qt.AlignTop, line)
+            p.drawText(QRect(x+inset, y+i*metrics.lineSpacing(), title_width, metrics.height()), Qt.AlignTop, line)
         if notices:
             badge_rect = QRect(x+w-30, y, 30, 18)
             p.setPen(Qt.NoPen)
@@ -217,7 +220,7 @@ class CardDelegate(QStyledItemDelegate):
         number_top = y + metrics.lineSpacing() + metrics.height() + 3
         y += title_extra_height(metrics) + TASK_NUMBER_HEIGHT
         font(11)
-        cursor = x+20
+        cursor = x+inset
         names = t.get('assignee_names') or t.get('assignees', [])
         badge_right = x+w
 
@@ -254,14 +257,15 @@ class CardDelegate(QStyledItemDelegate):
             badge('{} {}'.format(date.day,month), *(STICKERS[0] if late else (TOKENS['secondary'],TOKENS['hover'])), kind='date')
         else:
             badge('Без срока', TOKENS['secondary'], TOKENS['hover'], kind='date')
-        badge(priority, fg, bg, 'priority')
+        if priority:
+            badge(priority, fg, bg, 'priority')
         p.setPen(QColor(TOKENS['muted']))
-        p.drawText(QRect(x+20, number_top, w-20, TASK_NUMBER_HEIGHT), Qt.AlignVCenter,
+        p.drawText(QRect(x+inset, number_top, w-inset, TASK_NUMBER_HEIGHT), Qt.AlignVCenter,
                    '#{}'.format(t.get('number', '')))
         avatars = t.get('avatars', {})
         logins = t.get('assignees', [])
         for i,name in enumerate(names[:2]):
-            r = QRect(x+20+i*22, y+61, 18, 18)
+            r = QRect(x+inset+i*22, y+61, 18, 18)
             overflow = i == 1 and len(names) > 2
             data = avatars.get(logins[i]) if not overflow and i < len(logins) else None
             if data:
@@ -274,7 +278,7 @@ class CardDelegate(QStyledItemDelegate):
             initials = ('+' + str(len(names)-1)) if overflow else ''.join(part[0] for part in name.split()[:2]).upper()
             p.drawText(r,Qt.AlignCenter,initials)
         font(11)
-        name_x = x+20+min(2, len(names))*22
+        name_x = x+inset+min(2, len(names))*22
         name_width = x+w-name_x
         p.setPen(QColor(TOKENS['secondary']))
         p.drawText(QRect(name_x, y+61, name_width, 18), Qt.AlignVCenter,
@@ -302,6 +306,11 @@ class CardDelegate(QStyledItemDelegate):
         p.drawLine(x, footer-2, x+w, footer-2)
         font(10)
         p.setPen(QColor(TOKENS['muted']))
+        if read_only:
+            status = p.fontMetrics().elidedText(t['status'] or 'Без статуса', Qt.ElideRight, w)
+            p.drawText(QRect(x, footer, w, 20), Qt.AlignVCenter, status)
+            p.restore()
+            return
         cursor = x
         arrow = self.disclosure_rect(option.rect, height)
         for name, value in (('chat', t.get('comment_count', 0)), ('clip', t.get('attachment_count', 0)),
@@ -641,6 +650,9 @@ def set_card_notice(item, count):
         summary += '\nНепрочитанных уведомлений: {}'.format(count)
     hint = 'Пробел — подробности, Enter — открыть задачу'
     task = item.data(Qt.UserRole)
+    if task.get('read_only'):
+        hint = 'Enter — открыть задачу'
+        item.setData(Qt.AccessibleDescriptionRole, hint)
     cards = item.listWidget()
     if task.get('redmine_id') and isinstance(cards, Cards):
         if cards.redmine_is_compact(task):
@@ -692,9 +704,16 @@ def set_card_data(item, task, count):
     names = ', '.join(task['assignee_names']) or 'Без исполнителя'
     due = task['due_date']
     overdue = due and due < dt.date.today().isoformat() and not task['completed_at']
-    summary = '№{} {}\n{}\n{}: {} · {}'.format(
-        task['number'], task['title'], names, 'Просрочено' if overdue else 'Срок',
-        due or 'не задан', task['priority'])
+    read_only = task.get('read_only')
+    if read_only and due:
+        due = dt.date.fromisoformat(due).strftime('%d.%m.%Y')
+    summary = '{}{} {}\n{}\n{}: {}'.format(
+        '#' if read_only else '№', task['number'], task['title'], names,
+        'Просрочено' if overdue else 'Срок', due or 'не задан')
+    if task['priority']:
+        summary += ' · ' + task['priority']
+    if read_only:
+        summary += '\n' + (task['status'] or 'Без статуса')
     if task['labels']:
         summary += '\n' + ', '.join(task['labels'])
     if task.get('board_name'):

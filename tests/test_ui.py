@@ -2581,6 +2581,8 @@ assert window.isVisible()
         from importlib.util import find_spec
         from types import SimpleNamespace
         from unittest.mock import Mock
+        from kanban.cards import CardDelegate
+        from kanban.uot import UotTaskDialog
 
         if not find_spec('redminelib'):
             self.skipTest('python-redmine is optional')
@@ -2624,7 +2626,8 @@ assert window.isVisible()
         issues = [
             {'id': 101, 'project': {'id': 42}, 'assigned_to': {'id': 1}, 'subject': 'Задача администратора'},
             {'id': 102, 'project': {'id': 42}, 'assigned_to': {'id': 2}, 'subject': 'Задача сотрудника',
-             'status': {'name': 'В работе'}, 'due_date': '2026-12-10'},
+             'status': {'name': 'В работе'}, 'due_date': '2026-12-10', 'priority': {'name': 'Высокий'},
+             'description': 'Подробное описание из Redmine', 'done_ratio': 35},
             {'id': 103, 'project': {'id': 88}, 'assigned_to': {'id': 2}, 'subject': 'Чужой проект'},
             {'id': 104, 'project': {'id': 42}, 'assigned_to': {'id': 3}, 'subject': 'Задача группы'},
             {'id': 105, 'project': {'id': 42}, 'subject': 'Задача без исполнителя'},
@@ -2648,16 +2651,34 @@ assert window.isVisible()
         cards = reader.uot_board.columns['в работе'][1]
         self.assertEqual(cards.count(), 1)
         self.assertEqual(cards.item(0).data(Qt.UserRole)['id'], 102)
+        self.assertIsInstance(cards.itemDelegate(), CardDelegate)
+        self.assertIn('Иван Петров', cards.item(0).text())
+        self.assertIn('Высокий', cards.item(0).text())
         self.assertEqual(cards.counter.text(), '1')
         self.assertFalse(cards.dragEnabled())
         review_card = reader.uot_board.columns['на проверке'][1].item(0)
-        self.assertIn('…\nСрок: 20.12.2026', review_card.text())
         self.assertIn(issues[-1]['subject'], review_card.toolTip())
+        self.assertIn('20.12.2026', review_card.toolTip())
+        QTest.mouseClick(cards.viewport(), Qt.LeftButton, pos=cards.visualItemRect(cards.item(0)).center())
+        wait_for(lambda: isinstance(reader.uot_dialog, UotTaskDialog))
+        detail = reader.uot_dialog
+        body = next(field for field in detail.findChildren(QPlainTextEdit) if field.accessibleName() == 'Описание')
+        self.assertTrue(body.isReadOnly())
+        self.assertEqual(body.toPlainText(), 'Подробное описание из Redmine')
+        self.assertIn('35%', [label.text() for label in detail.findChildren(QLabel)])
+        with patch('kanban.ui.QDesktopServices.openUrl', return_value=True) as open_url:
+            next(button for button in detail.findChildren(QPushButton) if button.text() == 'Открыть в Redmine').click()
+            self.assertEqual(open_url.call_args.args[0].toString(), url + '/issues/102')
+        detail.close()
         next(button for button in reader.uot_views.view_controls if button.text() == 'Список').click()
         self.assertEqual(reader.uot_list.rowCount(), 2)
         self.assertEqual([reader.uot_list.item(0, col).text() for col in range(4)],
                          ['#102', 'Задача сотрудника', 'В работе', '10.12.2026'])
         self.assertEqual(reader.uot_list.editTriggers(), QTableWidget.NoEditTriggers)
+        reader.uot_list.setCurrentCell(0, 0)
+        QTest.keyClick(reader.uot_list, Qt.Key_Return)
+        wait_for(lambda: isinstance(reader.uot_dialog, UotTaskDialog))
+        reader.uot_dialog.close()
         self.store.set_redmine_settings(url, {'Завершено в Redmine': 'Готово'})
         issues[1]['status']['name'] = 'Завершено в Redmine'
         admin.refresh()

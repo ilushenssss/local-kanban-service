@@ -108,7 +108,8 @@ class StoreTest(unittest.TestCase):
         project = {'id': 42, 'name': 'УОТ'}
         self.s.set_uot_project(project)
         bob = Store(self.s.folder, 'bob')
-        task = {'id': 101, 'login': 'BOB', 'title': 'Назначено Бобу', 'status': 'Новая', 'due_date': ''}
+        task = {'id': 101, 'login': 'BOB', 'title': 'Назначено Бобу', 'status': 'Новая', 'due_date': '',
+                'priority': 'Высокий', 'details': {'description': 'Детали Боба', 'progress': 0}}
         for role in ('employee', 'manager'):
             self.s.set_role(bob.profile()['id'], role)
             with self.assertRaises(AccessDenied):
@@ -119,12 +120,21 @@ class StoreTest(unittest.TestCase):
         bob = Store(self.s.folder, 'bob')
         personal = bob.board_snapshot(None, {}, 'uot')[-1]
         self.assertEqual([row['id'] for row in personal['tasks']], [101])
+        self.assertNotIn('description', personal['tasks'][0])
+        detail, redmine_url = bob.uot_task_context(101)
+        self.assertEqual((detail['description'], detail['progress'], detail['priority'], redmine_url),
+                         ('Детали Боба', 0, 'Высокий', url))
+        self.assertEqual(detail['assignee'], 'bob')
+        with self.assertRaises(AccessDenied):
+            self.s.uot_task_context(101)
         self.assertEqual(self.s.board_snapshot(None, {}, 'uot')[-1]['tasks'], [])
         with self.assertRaises(ValueError):
             self.s.save_uot_tasks(project, None, url, [])
         self.assertEqual(bob.board_snapshot(None, {}, 'uot')[-1], personal)
         self.s.save_uot_tasks(project, personal['updated'], url, [dict(task, login='alice')])
         self.assertEqual(bob.board_snapshot(None, {}, 'uot')[-1]['tasks'], [])
+        with self.assertRaises(AccessDenied):
+            bob.uot_task_context(101)
         self.assertEqual([row['id'] for row in self.s.board_snapshot(None, {}, 'uot')[-1]['tasks']], [101])
         self.s.set_redmine_settings('https://other.example.test', {})
         self.assertEqual(self.s.board_snapshot(None, {}, 'uot')[-1],
