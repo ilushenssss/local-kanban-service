@@ -1868,9 +1868,19 @@ class MainWindow(QMainWindow, Async):
         self.summary_request += 1
         request = self.summary_request
         page.loading()
+        config_base = self.redmine_config_base()
+        has_bugzilla = bool(self.bugzilla_config['url'])
 
         def read():
-            return summarize_project(*store.project_summary_data(board_id), period)
+            employees, warning = [], ''
+            if has_bugzilla:
+                try:
+                    employees = installation.load_redmine_employees(config_base)
+                    if not employees:
+                        warning = 'Добавьте сотрудников в employees.json.'
+                except ValueError as error:
+                    warning = str(error)
+            return summarize_project(*store.project_summary_data(board_id, employees), period), warning
 
         def done(result, error):
             if (request != self.summary_request or not self.summary_visible() or self.store is not store
@@ -1881,7 +1891,10 @@ class MainWindow(QMainWindow, Async):
             elif error:
                 page.fail(error_text(error))
             else:
-                page.update_results(result)
+                stats, warning = result
+                page.update_results(stats)
+                if warning:
+                    page.hint.setText(page.hint.text() + '\nСводка по багам недоступна. ' + warning)
 
         self.work(read, done)
 

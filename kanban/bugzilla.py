@@ -101,6 +101,22 @@ def bugzilla_login(login, domain):
     return f'{username}@{domain}' if username and domain else username
 
 
+def employee_identity(login, domain):
+    login = login.strip()
+    return (login if '@' in login else bugzilla_login(login, domain)).casefold()
+
+
+def summary_employee_bugs(bugs, employees, domain):
+    entries = employee_names(employees)
+    logins = {employee_identity(entry, domain) for entry in entries if len(entry.split()) == 1}
+    names = {tuple(sorted(entry.split())) for entry in entries if len(entry.split()) > 1}
+    for bug in bugs:
+        login = employee_identity(bug.get('assignee_id') or '', domain)
+        name = tuple(sorted((bug.get('assignee') or '').casefold().split()))
+        if login in logins or name in names:
+            yield bug
+
+
 def is_assigned_to(bug, login):
     assignee = str(bug.get('assigned_to') or '').strip().casefold()
     login = login.strip().casefold()
@@ -300,13 +316,10 @@ def department_comments(url, project, employees, domain, start, end, calendar_da
     def query(method, params):
         return xml_request(parts, method, params, login, password, response_timeout=BULK_RESPONSE_TIMEOUT)
 
-    def identity(value):
-        return value.casefold() if '@' in value else bugzilla_login(value, domain).casefold()
-
     authors = set()
     for entry in dict.fromkeys(configured):
-        if ' ' not in entry:
-            authors.add(identity(entry))
+        if len(entry.split()) == 1:
+            authors.add(employee_identity(entry, domain))
             continue
         matches = response_list(query('User.get', {'match': [entry], 'include_fields': ['name', 'real_name']}), 'users')
         wanted = sorted(entry.split())
@@ -314,7 +327,7 @@ def department_comments(url, project, employees, domain, start, end, calendar_da
                  and sorted((person.get('real_name') or '').casefold().split()) == wanted}
         if len(exact) != 1:
             raise BugzillaError(f'Не удалось однозначно найти сотрудника «{entry}». Укажите его логин в employees.json.')
-        authors.add(identity(exact.pop()))
+        authors.add(employee_identity(exact.pop(), domain))
 
     ids = response_list(query('Product.get_accessible_products', {}), 'ids')
     if not ids:
@@ -348,7 +361,7 @@ def department_comments(url, project, employees, domain, start, end, calendar_da
                 raise BugzillaError(f'Bugzilla не вернула комментарии к багу #{number}.')
             for comment in response_list(comments, 'comments'):
                 author = (comment.get('creator') or '').strip()
-                if identity(author) not in authors or comment.get('count') in (0, '0'):
+                if employee_identity(author, domain) not in authors or comment.get('count') in (0, '0'):
                     continue
                 stamp = comment.get('creation_time') or comment.get('time')
                 if isinstance(stamp, datetime):

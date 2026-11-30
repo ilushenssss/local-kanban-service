@@ -1638,7 +1638,7 @@ class Store:
 
         return self.write('redmine_summary', [board_id, board_name, source, records, expected_url], apply)
 
-    def project_summary_data(self, board_id):
+    def project_summary_data(self, board_id, employees):
         def merge(records, key, candidate):
             previous = records.get(key)
             if previous is None or (candidate.get('updated_at') or '') >= (previous.get('updated_at') or ''):
@@ -1682,7 +1682,7 @@ class Store:
             for link in links:
                 metadata = json.loads(link['issue_references']).get('summary', {})
                 merge(ti, str(link['issue_id']), dict(metadata, status=link['status']))
-        return timezone, ti.values(), bugs.values()
+        return timezone, ti.values(), list(bugzilla.summary_employee_bugs(bugs.values(), employees, configuration['domain']))
 
     def bug_report_context(self, board_id, config):
         with self.connection() as c:

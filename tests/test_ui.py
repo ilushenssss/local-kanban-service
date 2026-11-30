@@ -2379,8 +2379,10 @@ assert window.isVisible()
         config = {'url': 'https://bugs.example.test', 'domain': 'example.test'}
         self.store.set_connection_settings(bugzilla_config=config)
         self.store.save_bugzilla_cards(board, config, {
-            '10': {'id': 10, 'creation_time': '2026-04-30', 'status': 'NEW'},
-            '11': {'id': 11, 'creation_time': '2026-04-30', 'status': 'CLOSED'},
+            '10': {'id': 10, 'creation_time': '2026-04-30', 'status': 'NEW', 'assigned_to': 'colleague@example.test'},
+            '11': {'id': 11, 'creation_time': '2026-04-30', 'status': 'CLOSED', 'assigned_to': 'colleague@example.test'},
+            '12': {'id': 12, 'creation_time': '2026-03-01', 'status': 'REOPENED', 'assigned_to': 'other@example.test'},
+            '13': {'id': 13, 'status': 'NEW'},
         })
         with patch('kanban.ui.Store', return_value=self.store):
             w = MainWindow(str(self.store.folder))
@@ -2388,6 +2390,9 @@ assert window.isVisible()
             w.resize(900, 620)
             w.show()
             wait_for(lambda: board in w.board_items and not w.loading)
+        w.installation_base = Path(self.tmp.name)
+        employees = w.installation_base / 'employees.json'
+        employees.write_text('["colleague"]', encoding='utf-8')
         w.timer.stop()
         w.select_tree_board(w.board_items[board], 0)
         wait_for(lambda: not w.loading and w.project_sections_board == board)
@@ -2400,7 +2405,8 @@ assert window.isVisible()
         page.details_button.click()
         self.assertEqual([page.details.horizontalHeaderItem(i).text() for i in range(4)],
                          ['Исполнитель', 'Всего', 'CLOSED', 'NEW'])
-        self.assertEqual([page.details.item(0, i).text() for i in range(4)], ['Без исполнителя', '2', '1', '1'])
+        self.assertEqual([page.details.item(0, i).text() for i in range(4)], ['colleague@example.test', '2', '1', '1'])
+        self.assertIn('Без даты создания · ТИ: 0 · Баги: 0', page.undated.text())
         with patch.object(self.store, 'board_snapshot', wraps=self.store.board_snapshot) as board_read:
             page.start.set_value('2026-04-30')
             page.end.set_value('2026-04-30')
@@ -2426,6 +2432,14 @@ assert window.isVisible()
             self.assertFalse(page.scroll.isVisible())
         page.apply_button.click()
         wait_for(page.scroll.isVisible)
+        employees.write_text('["other"]', encoding='utf-8')
+        page.apply_button.click()
+        wait_for(lambda: 'ТИ: 1 · Баги: 1' in page.hint.text())
+        self.assertEqual(page.bug_people.rows[0][0], 'other@example.test')
+        employees.unlink()
+        page.apply_button.click()
+        wait_for(lambda: 'employees.json' in page.hint.text())
+        self.assertIn('ТИ: 1 · Баги: 0', page.hint.text())
 
     def test_uot_admin_import_and_employee_read_only_view(self):
         from importlib.util import find_spec
