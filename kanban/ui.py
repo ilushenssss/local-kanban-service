@@ -19,7 +19,7 @@ from .store import Store, Busy, Conflict, AccessDenied, AccessRestricted, Databa
 from . import bugzilla, installation, redmine
 from .widgets import RegistrySelection, DateField, ChecklistEditor, PriorityCombo, PrioritySelector, MessageEdit, FitComboBox, ElidedLabel
 from .presentation import history_html, date_text, comments_html
-from .cards import Cards, EXPANDED_ROLE, DETAILS_ROLE, set_card_notice, update_cards
+from .cards import Cards, DEPARTMENT_CHIPS_PER_ROW, EXPANDED_ROLE, DETAILS_ROLE, set_card_notice, update_cards
 from .identification import IdentificationPage
 from .bugzilla_page import BugEditDialog, BugzillaPage
 from .bug_report import BugAnalysisReport
@@ -3888,14 +3888,22 @@ class MainWindow(QMainWindow, Async):
                 form.addRow('Баги', bugs)
             if current['approvals']:
                 departments = QGridLayout()
+                departments.setSpacing(6)
+                departments.setColumnStretch(DEPARTMENT_CHIPS_PER_ROW, 1)
                 for index, approval in enumerate(current['approvals']):
                     name, status = approval['department'], approval['status']
-                    chip = QLabel('{} · {}'.format(name, status))
+                    chip = ElidedLabel()
                     chip.setTextFormat(Qt.PlainText)
                     chip.setObjectName('FactChip')
                     chip.setProperty('tone', redmine.APPROVAL_COLORS.get(redmine.status_key(status)))
-                    chip.setWordWrap(True)
-                    departments.addWidget(chip, index // 2, index % 2)
+                    chip.setAlignment(Qt.AlignCenter)
+                    chip.setFixedWidth(76)
+                    chip.setText(name)
+                    chip.setAccessibleName(name)
+                    chip.setAccessibleDescription(status)
+                    chip.setToolTip('{} · {}'.format(name, status))
+                    row, column = divmod(index, DEPARTMENT_CHIPS_PER_ROW)
+                    departments.addWidget(chip, row, column)
                 form.addRow(departments)
             dialog_open = True
             parent_id = (progress or {}).get('parent_id')

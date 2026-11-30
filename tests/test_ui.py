@@ -2587,6 +2587,53 @@ assert window.isVisible()
         wait_for(lambda: 'Не удалось загрузить задачи УОТ' in admin.status.text())
         self.assertEqual(admin.uot_list.item(0, 0).text(), '#101')
 
+    def test_ti_details_department_chips_fit_and_show_status_in_both_themes(self):
+        from PyQt5.QtWidgets import QLabel
+        from kanban.theme import apply_theme
+
+        board = self.store.board_action('Разработка / Версия', column_names=['Проект ТИ'])
+        approvals = [
+            {'department': 'ОСП', 'status': 'Да'},
+            {'department': 'ЦЗ', 'status': 'На согласовании'},
+            {'department': '55', 'status': 'Есть замечания'},
+            {'department': '8 КБ', 'status': 'Нет'},
+            {'department': 'Длинное название отдела согласования', 'status': 'Да'},
+        ]
+        self.store.link_redmine_issue(board, 42, 'Карточка ТИ', 'Проект ТИ', 'Проект ТИ', approvals=approvals)
+        with patch('kanban.ui.Store', return_value=self.store):
+            window = MainWindow(str(self.store.folder))
+            self.windows.append(window)
+            window.show()
+            wait_for(lambda: not window.loading and board in window.board_items)
+        opened = []
+
+        def inspect(dialog):
+            dialog.resize(430, 460)
+            dialog.show()
+            APP.processEvents()
+            chips = dialog.findChildren(QLabel, 'FactChip')
+            self.assertEqual([chip.text() for chip in chips[:4]], ['ОСП', 'ЦЗ', '55', '8 КБ'])
+            self.assertEqual([chip.property('tone') for chip in chips], ['green', 'red', 'yellow', 'red', 'green'])
+            self.assertEqual(chips[-1].accessibleName(), approvals[-1]['department'])
+            self.assertIn('Да', chips[-1].toolTip())
+            self.assertTrue(chips[-1].text().endswith('…'))
+            self.assertEqual(chips[0].x(), chips[-1].x())
+            self.assertGreater(chips[-1].y(), chips[0].y() + chips[0].height())
+            for chip in chips:
+                self.assertLessEqual(chip.fontMetrics().horizontalAdvance(chip.text()), chip.contentsRect().width())
+            opened.append(True)
+            return QDialog.Accepted
+
+        try:
+            for dark in (False, True):
+                apply_theme(APP, dark)
+                with patch.object(QDialog, 'exec_', new=inspect):
+                    window.show_redmine_task({'board_id': board, 'redmine_id': 42})
+                    wait_for(lambda: not window.jobs)
+        finally:
+            apply_theme(APP, False)
+        self.assertEqual(len(opened), 2)
+
     def test_redmine_basis_chips_are_single_line_at_the_shared_chip_height(self):
         from unittest.mock import Mock
         from PyQt5.QtGui import QImage, QPainter
