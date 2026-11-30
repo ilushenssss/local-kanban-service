@@ -11,6 +11,22 @@ from kanban import bugzilla
 
 
 class BugzillaTest(unittest.TestCase):
+    @patch('kanban.bugzilla.HTTPSConnection')
+    def test_response_limit_is_twelve_mib_for_plain_and_gzip_responses(self, connection):
+        response = connection.return_value.getresponse.return_value.__enter__.return_value
+        response.status = 200
+        parts = bugzilla.parse_url('https://bugs.test')
+        maximum = b'x' * (12 * 1024 * 1024)
+        for method, encoding in (('GET', ''), ('POST', 'gzip')):
+            with self.subTest(encoding=encoding):
+                response.getheader.return_value = encoding
+                response.read.side_effect = BytesIO(compress(maximum) if encoding else maximum).read
+                self.assertEqual(bugzilla.request(parts, method, '/api', {}), maximum)
+                oversized = maximum + b'x'
+                response.read.side_effect = BytesIO(compress(oversized) if encoding else oversized).read
+                with self.assertRaisesRegex(bugzilla.BugzillaError, 'превышает 12 МБ'):
+                    bugzilla.request(parts, method, '/api', {})
+
     @patch('kanban.bugzilla.xml_request')
     def test_department_report_uses_comment_author_and_inclusive_team_dates(self, request):
         from PyQt5.QtCore import QTimeZone

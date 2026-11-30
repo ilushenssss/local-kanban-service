@@ -33,6 +33,7 @@ class BugzillaFault(BugzillaError):
 
 CONNECT_TIMEOUT = 10
 BULK_RESPONSE_TIMEOUT = 60
+RESPONSE_LIMIT_MIB = 12
 
 
 def connection_settings(url, domain):
@@ -208,7 +209,7 @@ def read_xml_response(raw, number):
 def request(parts, method, suffix, headers, body=None, *, operation=None, response_timeout=CONNECT_TIMEOUT):
     path = quote(parts.path.rstrip('/'), safe='/%') + suffix
     connection_type = HTTPSConnection if parts.scheme == 'https' else HTTPConnection
-    limit = 4 * 1024 * 1024
+    limit = RESPONSE_LIMIT_MIB * 1024 * 1024
     phase = 'подключение'
     timeout = CONNECT_TIMEOUT
     try:
@@ -240,7 +241,7 @@ def request(parts, method, suffix, headers, body=None, *, operation=None, respon
     except (OSError, HTTPException, EOFError, zlib.error):
         raise BugzillaError('Не удалось получить ответ от Bugzilla. Проверьте соединение и адрес сервера.') from None
     if len(raw) > limit:
-        raise BugzillaError('Ответ Bugzilla превышает 4 МБ.')
+        raise BugzillaError(f'Ответ Bugzilla превышает {RESPONSE_LIMIT_MIB} МБ.')
     return raw
 
 
