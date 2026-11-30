@@ -512,7 +512,7 @@ class Store:
     def require_bugzilla_comment(self, board_id, config, number):
         self.require_bugzilla_card(board_id, config, number)
 
-    def require_bugzilla_card(self, board_id, config, number, *, edit=False):
+    def require_bugzilla_card(self, board_id, config, number, *, edit=False, include_card=False):
         with self.connection() as c:
             c.execute('BEGIN')
             self.require(c, 'create_task' if edit else 'read', board_id)
@@ -523,6 +523,8 @@ class Store:
             snapshot = self.bugzilla_cards_in(c, board_id, config)
             if not snapshot or number not in snapshot['cards']:
                 raise AccessDenied('Баг больше не доступен на этой доске.')
+            if include_card:
+                return snapshot['revision'], snapshot['cards'][number]
             return snapshot['revision']
 
     def save_bugzilla_cards(self, board_id, config, cards, *, replace=False, revision=None, board_name=None,

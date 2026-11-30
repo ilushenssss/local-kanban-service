@@ -2377,15 +2377,17 @@ class MainWindow(QMainWindow, Async):
             return bugzilla.read_bug_details(config['url'], number, login=login, password=password)
 
         def load():
-            store.require_bugzilla_card(board_id, config, number)
+            _, card = store.require_bugzilla_card(board_id, config, number, include_card=True)
             bug = read()
+            cached_deadline = card.get(bugzilla.DEADLINE_FIELD)
             if not editable or bugzilla.is_closed(bug):
-                return bug, (None, None, [])
+                return bug, (None, None, []), cached_deadline
             try:
                 employees = installation.load_redmine_employees(base)
             except ValueError:
                 employees = []
-            return bug, bugzilla.bug_edit_choices(config['url'], bug, employees, login=login, password=password)
+            choices = bugzilla.bug_edit_choices(config['url'], bug, employees, login=login, password=password)
+            return bug, choices, cached_deadline
 
         def handle_error(dialog, error):
             dialog.set_pending(False)
@@ -2430,16 +2432,22 @@ class MainWindow(QMainWindow, Async):
                 value = bug.get(field)
                 return bugzilla.deadline_value(value) if field == deadline_field else value
 
-            original = {field: comparable(dialog.original, field) for field in fields}
+            deadline_from_cache = deadline_field not in dialog.original
+            original = {field: dialog.initial[field] if field == deadline_field else comparable(dialog.original, field)
+                        for field in fields}
             dialog.set_pending(True)
             dialog.status.setText('Сохранение в Bugzilla…')
 
             def submit():
-                revision = store.require_bugzilla_card(board_id, config, number, edit=True)
+                revision, card = store.require_bugzilla_card(board_id, config, number, edit=True, include_card=True)
                 current = read()
                 if bugzilla.is_closed(current):
                     raise bugzilla.BugzillaError('Баг закрыт в Bugzilla.')
-                if any(comparable(current, field) != value for field, value in original.items()):
+                comparison = current
+                if deadline_field not in current and deadline_from_cache:
+                    comparison = {**current, deadline_field: card.get(deadline_field)}
+                if any(comparable(comparison, field) != value for field, value in original.items()
+                       if field != deadline_field or field in comparison):
                     raise bugzilla.BugzillaError('Поля бага изменились в Bugzilla. Откройте карточку заново.')
                 response = bugzilla.update_bug_fields(config['url'], number, fields, login=login, password=password)
                 try:
@@ -2451,8 +2459,11 @@ class MainWindow(QMainWindow, Async):
                 if deadline_field in fields:
                     bugzilla.require_deadline_confirmation(fields[deadline_field], response, updated)
                     updated.setdefault(deadline_field, fields[deadline_field])
+                snapshot_card = updated
+                if deadline_field not in updated:
+                    snapshot_card = {**updated, deadline_field: current.get(deadline_field, card.get(deadline_field))}
                 try:
-                    store.save_bugzilla_cards(board_id, config, {number: updated}, revision=revision)
+                    store.save_bugzilla_cards(board_id, config, {number: snapshot_card}, revision=revision)
                     return updated, store.bugzilla_board_snapshot(board_id)
                 except (OSError, ValueError, Busy, sqlite3.Error):
                     return updated, None
@@ -2475,6 +2486,9 @@ class MainWindow(QMainWindow, Async):
                 self.status.setText(message)
                 dialog.status.setText(message)
                 dialog.original = updated
+                if deadline_field in updated:
+                    dialog.deadline.set_value(bugzilla.deadline_value(updated[deadline_field]))
+                    dialog.deadline.setToolTip('')
                 dialog.initial = dialog.values()
                 dialog.set_pending(False)
                 if not dialog.comment.toPlainText():
@@ -2535,10 +2549,10 @@ class MainWindow(QMainWindow, Async):
                 dialog.reject()
                 return
             self.bugzilla_session = (*scope, password)
-            bug, choices = result
+            bug, choices, cached_deadline = result
             open_bug = not bugzilla.is_closed(bug)
             dialog.load(bug, choices, editable and self.can_edit_bug() and open_bug,
-                        can_comment=self.can_comment_bug() and open_bug)
+                        can_comment=self.can_comment_bug() and open_bug, cached_deadline=cached_deadline)
             if remember:
                 warning = self.remember_password('bugzilla', epoch, *scope, password)
                 if warning:

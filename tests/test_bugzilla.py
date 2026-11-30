@@ -85,6 +85,21 @@ class BugzillaTest(unittest.TestCase):
         with self.assertRaisesRegex(bugzilla.BugzillaError, 'вернула другой срок'):
             bugzilla.require_deadline_confirmation(date, response, {'cf_time_limit': ''})
 
+    @patch('kanban.bugzilla.xml_request')
+    def test_details_request_the_custom_deadline_explicitly_if_missing(self, request):
+        url = 'https://bugs.test'
+        bug = {'id': 42, 'summary': 'Баг', 'deadline': '2027-01-01'}
+        request.side_effect = [
+            {'bugs': [bug]},
+            {'bugs': [{'id': 12, 'cf_time_limit': '2026-12-01'}, {'id': 42, 'cf_time_limit': '2026-12-30'}]},
+            {'bugs': [dict(bug, cf_time_limit='')]},
+        ]
+        self.assertEqual(bugzilla.read_bug_details(url, 42, login='user', password='sample'),
+                         dict(bug, cf_time_limit='2026-12-30'))
+        self.assertEqual(request.call_args.args[2], {'ids': ['42'], 'include_fields': ['id', 'cf_time_limit']})
+        self.assertEqual(bugzilla.read_bug_details(url, 42, login='user', password='sample')['cf_time_limit'], '')
+        self.assertEqual(request.call_count, 3)
+
     @patch('kanban.bugzilla.request')
     def test_custom_deadline_is_written_and_cleared_in_xml_rpc(self, request):
         request.return_value = client.dumps(({'bugs': [{'id': 42}]},), methodresponse=True).encode()

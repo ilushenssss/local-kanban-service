@@ -468,7 +468,7 @@ class BugEditDialog(QDialog):
         self.comment.textChanged.connect(self.update_save)
         self.set_pending(True)
 
-    def load(self, bug, choices, editable, *, can_comment=False):
+    def load(self, bug, choices, editable, *, can_comment=False, cached_deadline=None):
         self.original = bug
         self.title.setText(str(bug.get('summary') or ''))
         description = bug.get('description') or ''
@@ -486,7 +486,10 @@ class BugEditDialog(QDialog):
             for label, value in options:
                 if value != current:
                     widget.addItem(label, value)
-        self.deadline.set_value(deadline_value(bug.get(DEADLINE_FIELD)))
+        deadline = deadline_value(bug.get(DEADLINE_FIELD, cached_deadline))
+        self.deadline.set_value(deadline)
+        if DEADLINE_FIELD not in bug and deadline:
+            self.deadline.setToolTip('Последний срок, сохранённый на доске. Bugzilla не подтвердила его актуальность.')
         ti = bug.get('cf_cr_num')
         self.ti.setText(field_text(ti) if ti is not None else '')
         if editable:
@@ -496,8 +499,8 @@ class BugEditDialog(QDialog):
                 self.editable.discard('cf_event_1')
             if not assignees:
                 self.editable.discard('assigned_to')
-            if DEADLINE_FIELD not in bug:
-                warnings = [*warnings, 'Bugzilla не вернула текущий срок. Можно выбрать новую дату.']
+            if DEADLINE_FIELD not in bug and not deadline:
+                warnings = [*warnings, 'Текущий срок недоступен в Bugzilla. Можно выбрать новую дату.']
         self.initial = self.values()
         self.status.setText('\n'.join(warnings) if editable else 'Просмотр')
         self.save_button.setVisible(editable)

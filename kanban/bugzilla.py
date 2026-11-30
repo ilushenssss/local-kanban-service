@@ -287,9 +287,22 @@ EDITABLE_FIELDS = ('cf_event_1', DEADLINE_FIELD, 'cf_cr_num', 'assigned_to')
 
 def read_bug_details(url, bug_id, *, login, password):
     number = bug_number(bug_id)
-    result = xml_request(parse_url(url), 'Bug.get', {'ids': [number]}, login, password, number)
+    parts = parse_url(url)
+    params = {'ids': [number]}
+    result = xml_request(parts, 'Bug.get', params, login, password, number)
     for bug in response_list(result, 'bugs'):
         if str(bug.get('id')) == number:
+            if DEADLINE_FIELD not in bug:
+                try:
+                    extra = xml_request(parts, 'Bug.get', dict(params, include_fields=['id', DEADLINE_FIELD]),
+                                        login, password, number)
+                    for row in response_list(extra, 'bugs'):
+                        if str(row.get('id')) == number and DEADLINE_FIELD in row:
+                            return {**bug, DEADLINE_FIELD: row[DEADLINE_FIELD]}
+                except BugzillaAuthError:
+                    raise
+                except BugzillaError:
+                    pass
             return bug
     raise BugzillaError(f'Bugzilla не вернула данные бага #{number}.')
 

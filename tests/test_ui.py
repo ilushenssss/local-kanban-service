@@ -1449,6 +1449,11 @@ assert window.isVisible()
             dialog.deadline.set_value('2026-12-31')
             dialog.save_button.click()
         self.assertEqual(saved, [{'cf_time_limit': '2026-12-31'}])
+        empty = BugEditDialog('42', lambda: None, lambda _: None, lambda _: None, None)
+        self.windows.append(empty)
+        empty.load({'id': 42, 'cf_time_limit': ''}, ([], {}, []), True, cached_deadline='2026-12-31')
+        self.assertEqual(empty.deadline.text(), '')
+        self.assertEqual(empty.status.text(), '')
 
     def test_bugzilla_custom_deadline_updates_and_clears_the_shared_card(self):
         board = self.store.board_action('Разработка / Версия')
@@ -1466,29 +1471,25 @@ assert window.isVisible()
         window.bugzilla_session = config['url'], 'tester@example.test', 'sample'
         checked = [('2026-12-01', '2026-12-30'), ('2026-12-30', '')]
         updates = []
-        hide_on_next_read = False
-
         def read(*_args, **_kwargs):
-            nonlocal hide_on_next_read
             result = dict(live)
-            if hide_on_next_read:
+            if len(updates) < 2:
                 result.pop('cf_time_limit')
-                hide_on_next_read = False
             return result
 
         def update(_parts, method, params, *_args):
-            nonlocal hide_on_next_read
             self.assertEqual(method, 'Bug.update')
             self.assertEqual(set(params), {'ids', 'cf_time_limit'})
             value = live['cf_time_limit'] = params['cf_time_limit']
             updates.append(value)
-            hide_on_next_read = bool(value)
             return {'bugs': [{'id': 42, 'changes': {'cf_time_limit': {'added': value}}}]}
 
         def edit(dialog):
             wait_for(lambda: not dialog.pending)
             old, new = checked[len(updates)]
             self.assertEqual(dialog.deadline.text(), old)
+            self.assertIn('Последний срок', dialog.deadline.toolTip())
+            self.assertNotIn('Текущий срок недоступен', dialog.status.text())
             dialog.deadline.set_value(new)
             dialog.save_button.click()
             wait_for(lambda: not dialog.pending)
