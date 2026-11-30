@@ -89,6 +89,42 @@ class KrisStatusCombo(FitComboBox):
         event.ignore()
 
 
+class KrisApprovalTable(QTableWidget):
+    def __init__(self, row_count):
+        super().__init__(row_count, 3)
+        self.setObjectName('KrisApprovalTable')
+        self.setAccessibleName('Согласование приложений')
+        self.setHorizontalHeaderLabels(['Название', 'Назначена', 'Статус'])
+        self.setEditTriggers(QTableWidget.NoEditTriggers)
+        self.setSelectionBehavior(QTableWidget.SelectRows)
+        self.setSelectionMode(QTableWidget.SingleSelection)
+        self.setAlternatingRowColors(True)
+        self.setShowGrid(False)
+        self.setWordWrap(True)
+        self.setTextElideMode(Qt.ElideRight)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.setSizeAdjustPolicy(QTableWidget.AdjustToContents)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        header = self.horizontalHeader()
+        header.setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        header.setSectionResizeMode(QHeaderView.Fixed)
+        header.setSectionResizeMode(0, QHeaderView.Stretch)
+        vertical = self.verticalHeader()
+        vertical.hide()
+        vertical.setMinimumSectionSize(48)
+        vertical.setSectionResizeMode(QHeaderView.ResizeToContents)
+        vertical.sectionResized.connect(self.updateGeometry)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if event.size().width() != event.oldSize().width():
+            width = self.viewport().width()
+            self.setColumnWidth(1, min(174, width * 25 // 100))
+            self.setColumnWidth(2, min(216, width * 36 // 100))
+            self.resizeRowsToContents()
+
+
 class Signals(QObject):
     result = pyqtSignal(object, object)
 
@@ -3924,10 +3960,27 @@ class MainWindow(QMainWindow, Async):
                 with QSignalBlocker(table):
                     table.setRowCount(len(subtasks))
                     for row, subtask in enumerate(subtasks):
-                        for column, key in enumerate(('title', 'assignee', 'status')):
-                            table.setItem(row, column, QTableWidgetItem(subtask[key] or '—'))
+                        values = (subtask['title'] or '—', subtask['assignee'] or 'Не назначена', subtask['status'] or '—')
+                        for column, value in enumerate(values[:2]):
+                            item = QTableWidgetItem(value)
+                            item.setToolTip(value)
+                            if column == 0:
+                                font = table.font()
+                                font.setWeight(font.DemiBold)
+                                item.setFont(font)
+                            table.setItem(row, column, item)
+                        status_item = QTableWidgetItem()
+                        status_item.setData(Qt.AccessibleTextRole, values[2])
+                        table.setItem(row, 2, status_item)
                         combo = KrisStatusCombo()
-                        combo.addItem(subtask['status'] or '—')
+                        combo.setObjectName('KrisApprovalStatus')
+                        status = values[2]
+                        key = redmine.status_key(status)
+                        if key.startswith('выполнено'):
+                            combo.setProperty('tone', 'green')
+                        elif key == 'кодирование':
+                            combo.setProperty('tone', 'yellow')
+                        combo.addItem(status)
                         combo.setToolTip(combo.currentText())
                         combo.setAccessibleName('Статус: {}'.format(subtask['title'] or subtask.get('id') or '—'))
                         combo.options_requested.connect(lambda widget=combo, entry=subtask: load_options(widget, entry))
@@ -3988,26 +4041,7 @@ class MainWindow(QMainWindow, Async):
                 if not self.save_kris_status(dialog, current, parent_id, subtask['id'], expected, status_id, finished):
                     finished(None, self.status.text())
             if subtasks:
-                table = QTableWidget(len(subtasks), 3)
-                table.setAccessibleName('Согласование приложений')
-                table.setHorizontalHeaderLabels(['Название', 'Назначена', 'Статус'])
-                table.setEditTriggers(QTableWidget.NoEditTriggers)
-                table.setSelectionBehavior(QTableWidget.SelectRows)
-                table.setSelectionMode(QTableWidget.SingleSelection)
-                table.setAlternatingRowColors(True)
-                table.setWordWrap(True)
-                table.setTextElideMode(Qt.ElideNone)
-                table.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-                table.setSizeAdjustPolicy(QTableWidget.AdjustToContents)
-                table.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-                header = table.horizontalHeader()
-                header.setSectionResizeMode(0, QHeaderView.Stretch)
-                table.setColumnWidth(1, 114)
-                table.setColumnWidth(2, 166)
-                vertical = table.verticalHeader()
-                vertical.hide()
-                vertical.setSectionResizeMode(QHeaderView.ResizeToContents)
-                vertical.sectionResized.connect(table.updateGeometry)
+                table = KrisApprovalTable(len(subtasks))
                 def scroll_to_subtask(item, _previous):
                     if item is not None:
                         rect = table.visualItemRect(item)

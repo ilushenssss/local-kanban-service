@@ -227,6 +227,12 @@ QListWidget#UotCards::item:selected { border-color: %(accent)s; }
 QListWidget#Checklist::item { padding: 6px; }
 QTableWidget { background: %(background)s; alternate-background-color: %(hover)s; border: 1px solid %(border)s; border-radius: 8px; gridline-color: %(border)s; selection-background-color: %(selection)s; selection-color: %(selected_text)s; }
 QHeaderView::section { background: %(hover)s; color: %(text)s; padding: 9px; border: none; border-bottom: 1px solid %(border)s; font-weight: 600; }
+QTableWidget#KrisApprovalTable::item { padding: 4px 9px; border-bottom: 1px solid %(border)s; }
+QComboBox#KrisApprovalStatus { margin: 4px; padding: 4px 5px; font-size: 12px; }
+QComboBox#KrisApprovalStatus::drop-down { width: 21px; }
+QComboBox#KrisApprovalStatus[tone="green"]:enabled { color: %(green_text)s; background: %(green_surface)s; }
+QComboBox#KrisApprovalStatus[tone="yellow"]:enabled { color: %(yellow_text)s; background: %(yellow_surface)s; }
+QComboBox#KrisApprovalStatus:focus { border-color: %(accent)s; }
 QTabWidget::pane { border: none; }
 QTabBar::tab { padding: 10px 16px; min-width: 76px; min-height: 22px; font-weight: 600; color: %(muted)s; border-bottom: 2px solid transparent; }
 QTabBar::tab:selected { color: %(selected_text)s; border-bottom: 2px solid %(accent)s; }

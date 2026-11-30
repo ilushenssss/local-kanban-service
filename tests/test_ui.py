@@ -1717,7 +1717,8 @@ assert window.isVisible()
             table = dialog.findChild(QTableWidget)
             dialog_tables.append(table and (
                 [table.horizontalHeaderItem(i).text() for i in range(table.columnCount())],
-                [[table.item(r, c).text() for c in range(table.columnCount())] for r in range(table.rowCount())],
+                [[table.item(r, 0).text(), table.item(r, 1).text(), table.cellWidget(r, 2).currentText()]
+                 for r in range(table.rowCount())],
                 table.editTriggers(),
             ))
             if table:
@@ -1743,7 +1744,7 @@ assert window.isVisible()
         with patch.object(QDialog, 'exec_', new=read_dialog):
             member.open_task(item.data(Qt.UserRole))
             wait_for(lambda: bool(dialog_tables))
-        expected_rows = [[row['title'], row['assignee'] or '—', row['status']] for row in subtasks]
+        expected_rows = [[row['title'], row['assignee'] or 'Не назначена', row['status']] for row in subtasks]
         self.assertEqual(dialog_tables, [(['Название', 'Назначена', 'Статус'], expected_rows,
                                           QTableWidget.NoEditTriggers)])
         policy, table_scroll, dialog_scroll, last_row_bottom, viewport_height, current_row = scroll_geometry[0]
@@ -2633,6 +2634,57 @@ assert window.isVisible()
         finally:
             apply_theme(APP, False)
         self.assertEqual(len(opened), 2)
+
+    def test_kris_approval_table_wraps_long_text_and_fits_inside_ti_details(self):
+        from PyQt5.QtWidgets import QTableWidget
+
+        board = self.store.board_action('Разработка / Версия', column_names=['Проект ТИ'])
+        title = 'Протокол испытаний программного обеспечения испытательного стенда'
+        assignee = 'Александрова-Васильева Александра'
+        statuses = ['Кодирование', 'Выполнено', 'На дополнительном согласовании']
+        subtasks = [
+            {'id': 100 + index, 'title': title if index == 0 else 'Приложение {}'.format(index + 1),
+             'assignee': assignee if index == 0 else '', 'status': status}
+            for index, status in enumerate(statuses)
+        ]
+        self.store.link_redmine_issue(board, 42, 'Карточка ТИ', 'Проект ТИ', 'Проект ТИ',
+                                      kris_progress={'parent_id': 23, 'done': 1, 'total': 3, 'subtasks': subtasks})
+        with patch('kanban.ui.Store', return_value=self.store):
+            window = MainWindow(str(self.store.folder))
+            self.windows.append(window)
+            window.show()
+            wait_for(lambda: not window.loading and board in window.board_items)
+        opened = []
+
+        def inspect(dialog):
+            dialog.resize(460, 480)
+            dialog.show()
+            APP.processEvents()
+            table = dialog.findChild(QTableWidget, 'KrisApprovalTable')
+            self.assertFalse(table.showGrid())
+            self.assertEqual(table.verticalScrollBarPolicy(), Qt.ScrollBarAlwaysOff)
+            self.assertEqual(table.horizontalScrollBar().maximum(), 0)
+            self.assertLessEqual(table.verticalHeader().length(), table.viewport().height())
+            self.assertGreater(table.rowHeight(0), 48)
+            self.assertEqual(table.item(0, 0).toolTip(), title)
+            self.assertEqual(table.item(0, 1).toolTip(), assignee)
+            self.assertEqual(table.item(1, 1).text(), 'Не назначена')
+            self.assertEqual([table.cellWidget(row, 2).property('tone') for row in range(3)], ['yellow', 'green', None])
+            combo = table.cellWidget(2, 2)
+            option, field = combo.label_option()
+            self.assertEqual(table.item(2, 2).text(), '')
+            self.assertEqual(table.item(2, 2).data(Qt.AccessibleTextRole), statuses[2])
+            self.assertEqual(table.cellWidget(0, 2).label_option()[0].currentText, 'Кодирование')
+            self.assertEqual(combo.toolTip(), statuses[2])
+            self.assertLessEqual(option.fontMetrics.horizontalAdvance(option.currentText), field.width())
+            self.assertGreater(table.columnWidth(0), table.columnWidth(2))
+            opened.append(True)
+            return QDialog.Accepted
+
+        with patch.object(QDialog, 'exec_', new=inspect):
+            window.show_redmine_task({'board_id': board, 'redmine_id': 42})
+            wait_for(lambda: not window.jobs)
+        self.assertEqual(opened, [True])
 
     def test_redmine_basis_chips_are_single_line_at_the_shared_chip_height(self):
         from unittest.mock import Mock
