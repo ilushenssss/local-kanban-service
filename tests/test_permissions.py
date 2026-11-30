@@ -49,12 +49,32 @@ class PermissionsTest(unittest.TestCase):
         with self.admin.connection() as c:
             self.assertEqual(c.execute("SELECT COUNT(*) FROM access_history WHERE operation='user_restricted'").fetchone()[0], 2)
 
-    def test_employee_can_edit_but_not_create_archive_or_manage(self):
+    def test_employee_task_rights_are_admin_only_and_board_scoped(self):
         task = self.employee.detail(self.task['id'])
         task['title'] = 'Правка сотрудника'
+        new = {'board_id': self.bid, 'column_id': task['column_id'], 'title': 'Новая'}
+        second = self.manager.board_action('Другая доска')
+        self.manager.set_board_access(second, [self.eid], self.mid)
+        other = self.manager.save_task({'board_id': second, 'column_id': self.manager.columns(second)[0]['id'],
+                                        'title': 'Другая задача'})
+        with self.assertRaises(AccessDenied):
+            self.employee.save_task(task)
+        with self.assertRaises(AccessDenied):
+            self.employee.save_task(new)
+        with self.assertRaises(AccessDenied):
+            self.manager.set_board_access(self.bid, [self.eid], self.mid, task_editors=[self.eid])
+        self.admin.set_board_access(self.bid, [self.eid], self.mid, task_editors=[self.eid])
+        self.manager.set_board_access(self.bid, [self.eid], self.mid)
+        self.assertTrue(self.employee.catalogs(self.bid)['permissions']['create'])
+        self.assertFalse(self.employee.catalogs(second)['permissions']['edit'])
+        self.employee.save_task(new, 'create-on-granted-board')
         self.employee.save_task(task)
+        with self.assertRaises(AccessDenied):
+            self.employee.save_task(self.employee.detail(other['id']))
+        with self.assertRaises(AccessDenied):
+            self.employee.save_task({'board_id': second, 'column_id': self.manager.columns(second)[0]['id'],
+                                     'title': 'Нельзя'})
         for operation in (lambda: self.employee.board_action('Новая'),
-                          lambda: self.employee.save_task({'board_id': self.bid, 'column_id': task['column_id'], 'title': 'Новая'}),
                           lambda: self.employee.set_board_access(self.bid, [], self.mid),
                           lambda: self.employee.add_label(self.bid, 'Новая'),
                           lambda: self.employee.save_user('other', 'Другой'),
@@ -69,6 +89,16 @@ class PermissionsTest(unittest.TestCase):
         task['labels'] = ['Новая']
         with self.assertRaises(AccessDenied):
             self.employee.save_task(task)
+        self.admin.set_board_access(self.bid, [self.eid], self.mid, task_editors=[])
+        with self.assertRaises(AccessDenied):
+            self.employee.save_task(new, 'create-on-granted-board')
+        with self.assertRaises(AccessDenied):
+            self.employee.save_task(self.employee.detail(self.task['id']))
+        self.employee.comment(self.task['id'], 'Можно обсуждать задачи')
+        self.admin.set_board_access(self.bid, [self.eid], self.mid, task_editors=[self.eid])
+        self.manager.set_board_access(self.bid, [], self.mid)
+        self.manager.set_board_access(self.bid, [self.eid], self.mid)
+        self.assertFalse(self.employee.catalogs(self.bid)['permissions']['create'])
 
     def test_revoke_covers_read_write_attachment_and_retries(self):
         source = self.root / 'source.txt'

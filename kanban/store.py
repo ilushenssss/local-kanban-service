@@ -18,6 +18,7 @@ from .redmine import TI_NUMBER, basis_number, issue_label, status_key, ti_sort_k
 
 SCHEMA_VERSION = 15
 ACTIVITY_INTERVAL_SECONDS = 60
+BOARD_TASK_EDITOR = 'task_editor'
 
 
 TASK_NOTICE_UNREAD = " AND NOT EXISTS (SELECT 1 FROM settings WHERE key='notice_read:task:' || :uid || ':' || n.id)"
@@ -225,7 +226,8 @@ class Store:
         if board_id is not None:
             board = c.execute('SELECT * FROM boards WHERE id=?', (board_id,)).fetchone()
             if board and board['personal']:
-                if board['owner_id'] != actor['id'] or action not in ('read', 'edit', 'manage', 'create_task', 'archive_task'):
+                if board['owner_id'] != actor['id'] or action not in (
+                        'read', 'edit', 'manage', 'create_task', 'create_local_task', 'archive_task'):
                     raise AccessDenied('Личная доска доступна только владельцу')
                 return actor
         if action == 'create_personal_board':
@@ -235,13 +237,15 @@ class Store:
         allowed = action == 'read' and board_id is None
         if board_id is not None:
             board = c.execute('SELECT * FROM boards WHERE id=?', (board_id,)).fetchone()
-            member = c.execute('SELECT 1 FROM board_members WHERE board_id=? AND user_id=?', (board_id, actor['id'])).fetchone()
+            member = c.execute('SELECT role FROM board_members WHERE board_id=? AND user_id=?', (board_id, actor['id'])).fetchone()
             owner = board and board['owner_id'] == actor['id']
             allowed = bool(board and (member or owner))
             if action == 'manage':
                 allowed = bool(owner and actor['role'] == 'manager')
             elif action in ('create_task', 'archive_task'):
                 allowed = allowed and actor['role'] == 'manager'
+            elif action in ('create_local_task', 'edit'):
+                allowed = allowed and (actor['role'] == 'manager' or bool(member and member['role'] == BOARD_TASK_EDITOR))
         elif action == 'create_board':
             allowed = actor['role'] == 'manager'
         if not allowed:
@@ -403,11 +407,18 @@ class Store:
             if board['personal']:
                 raise AccessDenied('У личной доски нельзя менять владельца или участников')
             owner = board['owner_id']
-            rows = c.execute('SELECT u.*, EXISTS(SELECT 1 FROM board_members m WHERE m.board_id=? AND m.user_id=u.id) AS member FROM users u ORDER BY display_name', (board_id,))
+            rows = c.execute('''SELECT u.*, m.user_id IS NOT NULL AS member, COALESCE(m.role=?,0) AS task_editor
+                               FROM users u LEFT JOIN board_members m ON m.board_id=? AND m.user_id=u.id
+                               ORDER BY u.display_name''', (BOARD_TASK_EDITOR, board_id))
             return {'owner_id': owner, 'can_transfer': self.actor(c)['role'] == 'admin', 'users': [dict(r) for r in rows]}
 
-    def set_board_access(self, board_id, members, owner_id, request_id=None):
+    def set_board_access(self, board_id, members, owner_id, request_id=None, *, task_editors=None):
         members = sorted(set(members))
+        task_editors = sorted(set(task_editors)) if task_editors is not None else None
+        payload = [board_id, members, owner_id]
+        if task_editors is not None:
+            payload.append(task_editors)
+
         def apply(c, uid):
             self.require(c, 'manage', board_id)
             board = c.execute('SELECT * FROM boards WHERE id=?', (board_id,)).fetchone()
@@ -418,15 +429,26 @@ class Store:
             owner = c.execute('SELECT role FROM users WHERE id=?', (owner_id,)).fetchone()
             if not owner or owner['role'] not in ('admin', 'manager'):
                 raise ValueError('Владелец должен быть менеджером или администратором')
+            if task_editors is not None and not set(task_editors).issubset(members):
+                raise ValueError('Право на задачи можно выдать только участнику доски')
+            old_roles = dict(c.execute('SELECT user_id,role FROM board_members WHERE board_id=?', (board_id,)))
+            roles = []
             for member in members:
-                if not c.execute('SELECT 1 FROM users WHERE id=?', (member,)).fetchone():
+                person = c.execute('SELECT role FROM users WHERE id=?', (member,)).fetchone()
+                if not person:
                     raise ValueError('Сотрудник не найден')
+                role = old_roles.get(member, 'editor')
+                if task_editors is not None:
+                    if member in task_editors and person['role'] != 'employee':
+                        raise ValueError('Дополнительное право предназначено для сотрудников')
+                    role = BOARD_TASK_EDITOR if member in task_editors else 'editor'
+                roles.append((board_id, member, role))
             c.execute('UPDATE boards SET owner_id=? WHERE id=?', (owner_id, board_id))
             c.execute('DELETE FROM board_members WHERE board_id=?', (board_id,))
-            c.executemany('INSERT INTO board_members(board_id,user_id) VALUES(?,?)', [(board_id, x) for x in members])
-            self.audit_access(c, 'board_access', [board_id, members, owner_id])
+            c.executemany('INSERT INTO board_members(board_id,user_id,role) VALUES(?,?,?)', roles)
+            self.audit_access(c, 'board_access', payload)
             return True
-        return self.write('access', [board_id, members, owner_id], apply, request_id)
+        return self.write('access', payload, apply, request_id)
 
     def authorize_write(self, c, operation, payload):
         self.actor(c)
@@ -438,6 +460,8 @@ class Store:
             self.require(c, ('create_personal_board' if payload[4] else 'create_board') if payload[1] is None else 'manage', payload[1])
         elif operation in ('columns', 'label', 'label_change', 'access'):
             self.require(c, 'manage', payload[0])
+            if operation == 'access' and len(payload) > 3:
+                self.require(c, 'admin')
         elif operation == 'personal_restore':
             self.require(c, 'manage', payload)
         elif operation in ('team_message', 'team_sticker', 'team_read'):
@@ -453,11 +477,11 @@ class Store:
                 raise ValueError(f'{service} доступны только на активной проектной доске')
         elif operation in ('task', 'card_task'):
             old = self.task_row(c, payload['id']) if payload.get('id') else None
-            self.require(c, 'edit' if old else 'create_task', payload['board_id'])
+            self.require(c, 'edit' if old else 'create_local_task', payload['board_id'])
             if old and old['board_id'] != payload['board_id']:
                 raise AccessDenied('Перенос между досками не поддерживается')
-            if old and old['archived'] != bool(payload.get('archived', False)):
-                self.require(c, 'archive_task', old['board_id'])
+            if bool(old and old['archived']) != bool(payload.get('archived', False)):
+                self.require(c, 'archive_task', payload['board_id'])
         elif operation in ('comment', 'attachment', 'read', 'task_notice_read', 'subscribe'):
             task = self.task_row(c, payload[0])
             if operation in ('task_notice_read', 'subscribe'):
@@ -1011,8 +1035,21 @@ class Store:
         if is_personal:
             users = [u for u in users if u['id'] == actor['id']]
         labels = [dict(r) for r in c.execute('SELECT l.id,l.name,COUNT(t.task_id) AS task_count FROM labels l LEFT JOIN task_labels t ON t.label_id=l.id WHERE l.board_id=? GROUP BY l.id ORDER BY l.name COLLATE NOCASE', (board_id,))]
-        permissions = {'admin': actor['role'] == 'admin', 'personal': is_personal, 'share': not is_personal, 'create_board': actor['role'] in ('admin', 'manager'), 'create': is_personal or actor['role'] in ('admin', 'manager'),
-                       'manage': is_personal or actor['role'] == 'admin' or bool(board and board['owner_id'] == actor['id'] and actor['role'] == 'manager')}
+        elevated = is_personal or actor['role'] in ('admin', 'manager')
+        task_editor = elevated or bool(c.execute('SELECT 1 FROM board_members WHERE board_id=? AND user_id=? AND role=?',
+                                                 (board_id, actor['id'], BOARD_TASK_EDITOR)).fetchone())
+        permissions = {
+            'admin': actor['role'] == 'admin',
+            'personal': is_personal,
+            'share': not is_personal,
+            'create_board': actor['role'] in ('admin', 'manager'),
+            'create': task_editor,
+            'edit': task_editor,
+            'archive': elevated,
+            'create_external': elevated,
+            'manage': is_personal or actor['role'] == 'admin'
+                      or bool(board and board['owner_id'] == actor['id'] and actor['role'] == 'manager'),
+        }
         return {'users': users, 'labels': labels, 'permissions': permissions}
 
     def save_user(self, login, display_name, user_id=None, request_id=None):

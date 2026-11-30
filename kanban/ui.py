@@ -485,6 +485,13 @@ class AccessDialog(QDialog, Async):
         root.addWidget(hint)
         self.list = QListWidget()
         root.addWidget(self.list, 1)
+        self.task_editors = set()
+        self.task_right = QCheckBox('Создавать и изменять задачи на этой доске')
+        self.task_right.setToolTip('Действует только на этой доске')
+        self.task_right.hide()
+        self.task_right.toggled.connect(self.set_task_right)
+        root.addWidget(self.task_right)
+        self.list.itemChanged.connect(self.membership_changed)
         self.choice = FitComboBox()
         form = QFormLayout()
         form.addRow('Владелец доски' if board_id else 'Роль сотрудника', self.choice)
@@ -503,6 +510,38 @@ class AccessDialog(QDialog, Async):
     def select_user(self, item, previous):
         if item and self.board_id is None:
             self.choice.setCurrentIndex(self.choice.findData(item.data(Qt.UserRole)['role']))
+        if self.board_id is not None:
+            self.update_task_right()
+
+    def update_task_right(self):
+        item = self.list.currentItem()
+        row = item.data(Qt.UserRole) if item else None
+        eligible = bool(row and row['role'] == 'employee' and item.checkState() == Qt.Checked)
+        self.task_right.setEnabled(eligible and not row['restricted'])
+        with QSignalBlocker(self.task_right):
+            self.task_right.setChecked(eligible and row['id'] in self.task_editors)
+
+    def membership_changed(self, item):
+        self.update_access_row(item, item.data(Qt.UserRole))
+        self.update_task_right()
+
+    def set_task_right(self, granted):
+        item = self.list.currentItem()
+        if not item:
+            return
+        row = item.data(Qt.UserRole)
+        if granted:
+            self.task_editors.add(row['id'])
+        else:
+            self.task_editors.discard(row['id'])
+        self.update_access_row(item, row)
+
+    def update_access_row(self, item, row):
+        caption = row['display_name'] + ' · ' + row['login'] + ' · ' + self.ROLE_NAMES[row['role']]
+        if self.board_id and row['id'] in self.task_editors and item.checkState() == Qt.Checked:
+            caption += ' · Может изменять задачи'
+        if item.text() != caption:
+            item.setText(caption)
 
     def load(self):
         self.save_button.setEnabled(False)
@@ -520,8 +559,10 @@ class AccessDialog(QDialog, Async):
             else:
                 rows = data['users']
                 self.choice.setEnabled(data['can_transfer'])
+                self.task_right.setVisible(data['can_transfer'])
+                self.task_editors = {row['id'] for row in rows if row['task_editor'] and row['role'] == 'employee'}
             for row in rows:
-                item = QListWidgetItem(row['display_name'] + ' · ' + row['login'] + ' · ' + self.ROLE_NAMES[row['role']])
+                item = QListWidgetItem()
                 item.setData(Qt.UserRole, row)
                 if self.board_id:
                     item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
@@ -530,9 +571,13 @@ class AccessDialog(QDialog, Async):
                         item.setFlags(item.flags() & ~Qt.ItemIsUserCheckable)
                     if row['role'] in ('manager', 'admin'):
                         self.choice.addItem(row['display_name'] + ' · ' + row['login'], row['id'])
+                self.update_access_row(item, row)
                 self.list.addItem(item)
             if self.board_id:
                 self.choice.setCurrentIndex(self.choice.findData(data['owner_id']))
+                if self.list.count():
+                    self.list.setCurrentRow(0)
+                self.update_task_right()
             elif self.list.count():
                 self.list.setCurrentRow(0)
             self.save_button.setEnabled(True)
@@ -545,7 +590,8 @@ class AccessDialog(QDialog, Async):
         if self.board_id:
             members = [self.list.item(i).data(Qt.UserRole)['id'] for i in range(self.list.count()) if self.list.item(i).checkState() == Qt.Checked]
             owner = self.choice.currentData()
-            action = lambda: self.store.set_board_access(self.board_id, members, owner)
+            editors = self.task_editors.intersection(members) if self.choice.isEnabled() else None
+            action = lambda: self.store.set_board_access(self.board_id, members, owner, task_editors=editors)
             text = 'Сохранить выбранный доступ к доске? Снятые отметки отзовут доступ сотрудников.'
         else:
             row = self.list.currentItem().data(Qt.UserRole)
@@ -881,6 +927,19 @@ class TaskDialog(QDialog, Async):
             self.history.verticalScrollBar().setValue(scroll)
             self.history_markup = markup
 
+    def can_save_task(self):
+        key = 'edit' if self.data.get('id') else 'create'
+        return self.catalog_data.get('permissions', {}).get(key, False)
+
+    def apply_task_permissions(self):
+        editable = self.can_save_task()
+        self.title.setReadOnly(not editable)
+        self.description.setReadOnly(not editable)
+        for field in (self.assignees, self.labels, self.priority, self.due, self.column, self.checklist):
+            field.setEnabled(editable)
+        self.archived.setEnabled(editable and self.catalog_data.get('permissions', {}).get('archive', False))
+        self.save_button.setEnabled(editable and not self.pending)
+
     def load_catalogs(self):
         if self.catalog_pending:
             return
@@ -890,13 +949,14 @@ class TaskDialog(QDialog, Async):
         def done(data, error):
             self.catalog_pending = False
             if error:
-                self.save_button.setEnabled(self.catalog_ready and not self.pending)
+                if isinstance(error, AccessDenied):
+                    self.catalog_data['permissions'] = {}
+                self.apply_task_permissions()
                 self.status.setText('Справочники недоступны: ' + error_text(error) + '. Откройте справочник для повтора.')
                 return
             self.catalog_ready = True
-            self.save_button.setEnabled(not self.pending)
             self.catalog_data = data
-            self.archived.setEnabled(data.get('permissions', {}).get('create', False))
+            self.apply_task_permissions()
             columns = data['columns']
             if columns != self.columns:
                 selected, caption = self.column.currentData(), self.column.currentText()
@@ -946,7 +1006,7 @@ class TaskDialog(QDialog, Async):
 
     def busy(self, enabled):
         self.pending = enabled
-        self.save_button.setEnabled(not enabled and self.catalog_ready)
+        self.save_button.setEnabled(not enabled and self.can_save_task())
         self.comment_button.setEnabled(not enabled and bool(self.data.get('id')))
         self.file_button.setEnabled(not enabled and bool(self.data.get('id')))
         self.subscribe_button.setEnabled(not enabled and bool(self.data.get('id')))
@@ -956,6 +1016,9 @@ class TaskDialog(QDialog, Async):
     def save(self):
         if not self.catalog_ready:
             self.status.setText('Дождитесь загрузки справочников')
+            return
+        if not self.can_save_task():
+            self.status.setText('Нет права создавать или изменять задачи на этой доске')
             return
         if self.checklist.has_draft():
             self.checklist.add_entry()
@@ -2005,8 +2068,8 @@ class MainWindow(QMainWindow, Async):
         self.view_switch.setVisible(not uot and not (self.pages.currentIndex() == 0 and
                                                     self.project_sections_board == self.board_id and self.board_id is not None))
         permissions = getattr(self, 'permissions', {})
-        can_create = permissions.get('create', False)
         project = self.project_sections_board == self.board_id and self.board_id is not None
+        can_create = permissions.get('create_external' if project else 'create', False)
         current_work = self.pages.currentIndex() == 0 and not empty_section
         self.new_task_button.setVisible(not empty_section and self.pages.currentWidget() not in (self.my_tasks, self.uot_page))
         self.new_task_button.setEnabled(can_create and bool(self.board_id) and (current_work or not project))
@@ -2340,7 +2403,7 @@ class MainWindow(QMainWindow, Async):
                 and self.board_id == self.project_sections_board)
 
     def can_edit_bug(self):
-        return self.can_comment_bug() and getattr(self, 'permissions', {}).get('create', False)
+        return self.can_comment_bug() and getattr(self, 'permissions', {}).get('create_external', False)
 
     def open_bugzilla_page(self, number):
         if self.access_restricted:
@@ -3194,7 +3257,7 @@ class MainWindow(QMainWindow, Async):
         if self.project_sections_board == self.board_id:
             return
         if not getattr(self, 'permissions', {}).get('create', False):
-            self.status.setText('Создавать задачи могут менеджер и администратор')
+            self.status.setText('Нет права создавать задачи на этой доске')
             return
         if not self.store or not self.board_id:
             return
@@ -3669,6 +3732,8 @@ class MainWindow(QMainWindow, Async):
             cards.counter.setText(str(count) + (' / ' + str(limit) if limit else '') + (' Лимит превышен' if warning else ''))
             cards.counter.setToolTip('Лимит превышен' if warning else 'Количество задач')
             cards.add_task.setEnabled(self.permissions.get('create', False))
+            cards.setDragEnabled(self.permissions.get('edit', False))
+            cards.setAcceptDrops(self.permissions.get('edit', False))
             if cards.column_options is not None:
                 cards.column_options.setVisible(self.permissions.get('manage', False))
         update_cards({cards.column_id: cards for cards in self.card_lists}, tasks_by_column,
@@ -4160,12 +4225,12 @@ class MainWindow(QMainWindow, Async):
 
     def can_unlink_redmine_task(self, task):
         return (not self.access_restricted and task['board_id'] == self.board_id
-                and not task.get('archived') and self.permissions.get('create', False)
+                and not task.get('archived') and self.permissions.get('archive', False)
                 and task.get('source') in ('manual', 'legacy'))
 
     def can_archive_ti(self, task):
         return (not self.access_restricted and task['board_id'] == self.board_id
-                and self.permissions.get('create', False)
+                and self.permissions.get('archive', False)
                 and (task.get('archived') or any(column['id'] == task['column_id']
                     and redmine.status_key(column['name']) == 'ти открыто' for column in self.columns_data)))
 
@@ -4566,7 +4631,7 @@ class MainWindow(QMainWindow, Async):
     def import_sppi_ti(self):
         if not self.store or self.board_id is None or self.project_sections_board != self.board_id:
             return
-        if not self.permissions.get('create'):
+        if not self.permissions.get('create_external'):
             self.status.setText('Выгружать ТИ из СППИ могут менеджер и администратор')
             return
         board_id = self.board_id
@@ -4756,13 +4821,14 @@ class MainWindow(QMainWindow, Async):
         self.redmine_operation(add, 'Задача Redmine добавлена')
 
     def new_task(self):
-        if not getattr(self, 'permissions', {}).get('create', False):
-            self.status.setText('Создавать задачи могут менеджер и администратор')
+        project = self.project_sections_board == self.board_id
+        if not getattr(self, 'permissions', {}).get('create_external' if project else 'create', False):
+            self.status.setText('Нет права создавать задачи на этой доске')
             return
         if not self.board_id or not self.columns_data:
             self.status.setText('Сначала создайте или выберите доску')
             return
-        if self.project_sections_board == self.board_id:
+        if project:
             if self.pages.currentIndex() == 0 and self.project_sections.currentIndex() == 0:
                 self.add_redmine_task()
             return
@@ -4942,6 +5008,8 @@ class MainWindow(QMainWindow, Async):
         menu.exec_(self.cursor().pos())
 
     def move_task(self, task_id, column_id, before_id=None):
+        if not self.permissions.get('edit', False):
+            return
         task = next((cards.item(i).data(Qt.UserRole) for cards in self.card_lists for i in range(cards.count()) if cards.item(i).data(Qt.UserRole)['id'] == task_id), None)
         if not task or task.get('redmine_id'):
             return
@@ -4971,8 +5039,8 @@ class MainWindow(QMainWindow, Async):
                 menu.addAction('Убрать с доски', lambda: self.unlink_redmine_task(task))
             menu.exec_(cards.viewport().mapToGlobal(point))
             return
-        menu.addAction('Переместить в…', self.move_selected)
-        menu.addAction('Восстановить' if item.data(Qt.UserRole)['archived'] else 'Архивировать', self.archive_selected).setEnabled(getattr(self, 'permissions', {}).get('create', False))
+        menu.addAction('Переместить в…', self.move_selected).setEnabled(self.permissions.get('edit', False))
+        menu.addAction('Восстановить' if task['archived'] else 'Архивировать', self.archive_selected).setEnabled(self.permissions.get('archive', False))
         self.drag_state_changed(True)
         try:
             menu.exec_(cards.viewport().mapToGlobal(point))
@@ -4980,6 +5048,8 @@ class MainWindow(QMainWindow, Async):
             self.drag_state_changed(False)
 
     def move_selected(self):
+        if not self.permissions.get('edit', False):
+            return
         task = self.selected_task()
         if task and task.get('redmine_id'):
             return
@@ -5011,6 +5081,8 @@ class MainWindow(QMainWindow, Async):
         self.work(lambda: self.store.task_context(task['id']), done)
 
     def archive_selected(self):
+        if not self.permissions.get('archive', False):
+            return
         task = self.selected_task()
         if task and task.get('redmine_id'):
             return

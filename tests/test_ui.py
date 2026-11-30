@@ -827,6 +827,42 @@ assert window.isVisible()
         self.assertFalse(employee_dialog.save_button.isEnabled())
         self.assertIn('Недостаточно прав', employee_dialog.status.text())
 
+    def test_admin_grants_board_task_rights_and_employee_form_updates(self):
+        from kanban.ui import AccessDialog
+
+        employee = Store(self.store.folder, 'colleague')
+        employee_id = employee.profile()['id']
+        self.store.set_role(employee_id, 'employee')
+        self.store.set_board_access(self.bid, [employee_id], self.store.profile()['id'])
+        task = self.store.save_task({'board_id': self.bid, 'column_id': self.store.columns(self.bid)[0]['id'],
+                                     'title': 'Проверка прав на доске'})
+        detail, columns = employee.task_context(task['id'])
+        task_dialog = TaskDialog(employee, columns, detail)
+        access = AccessDialog(self.store, self.bid)
+        self.windows.extend((task_dialog, access))
+        task_dialog.show()
+        access.show()
+        wait_for(lambda: task_dialog.catalog_ready and not access.jobs)
+        self.assertTrue(task_dialog.title.isReadOnly())
+        self.assertFalse(task_dialog.save_button.isEnabled())
+
+        with patch.object(QMessageBox, 'question', return_value=QMessageBox.Yes):
+            for granted in (True, False):
+                row = next(i for i in range(access.list.count())
+                           if access.list.item(i).data(Qt.UserRole)['id'] == employee_id)
+                access.list.setCurrentRow(row)
+                self.assertTrue(access.task_right.isEnabled())
+                self.assertNotEqual(access.task_right.isChecked(), granted)
+                access.task_right.click()
+                access.save()
+                wait_for(lambda: not access.jobs)
+                task_dialog.load_catalogs()
+                wait_for(lambda: not task_dialog.catalog_pending)
+                self.assertEqual(task_dialog.save_button.isEnabled(), granted)
+                self.assertEqual(task_dialog.title.isReadOnly(), not granted)
+                self.assertFalse(task_dialog.archived.isEnabled())
+                self.assertEqual(task_dialog.due.isEnabled(), granted)
+
     def tearDown(self):
         for w in list(self.windows):
             if sip.isdeleted(w):

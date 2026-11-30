@@ -64,6 +64,8 @@ class TaskNotificationsTest(unittest.TestCase):
         self.assertFalse(self.bob.task_updates(cursor)['events'])
 
     def test_assignment_creator_and_removed_assignee_recipients(self):
+        self.creator.set_board_access(self.board, [self.aid, self.bid, self.oid], self.creator.profile()['id'],
+                                      task_editors=[self.aid])
         baseline = self.alice.task_updates()['cursor']
         task = self.create()
         assigned = self.alice.task_updates(baseline)
