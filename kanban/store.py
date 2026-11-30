@@ -13,7 +13,7 @@ import time
 import uuid
 
 from . import bugzilla
-from .redmine import TI_NUMBER, basis_number, issue_label, status_key, ti_sort_key, validate_url
+from .redmine import TI_NUMBER, basis_number, column_name, issue_label, status_key, ti_sort_key, validate_url
 
 
 SCHEMA_VERSION = 15
@@ -466,9 +466,9 @@ class Store:
             self.require(c, 'manage', payload)
         elif operation in ('team_message', 'team_sticker', 'team_read'):
             self.chat_board(c, payload[0])
-        elif operation in ('redmine_link', 'redmine_unlink', 'redmine_archive', 'redmine_refresh', 'redmine_identification',
+        elif operation in ('redmine_link', 'redmine_unlink', 'redmine_archive', 'redmine_refresh', 'redmine_identification', 'redmine_ti_status',
                            'redmine_kris_progress', 'bugzilla_cards', 'redmine_summary'):
-            permission = {'redmine_link': 'create_task', 'redmine_unlink': 'archive_task',
+            permission = {'redmine_link': 'create_task', 'redmine_unlink': 'archive_task', 'redmine_ti_status': 'create_task',
                           'redmine_archive': 'archive_task', 'redmine_summary': 'create_task'}.get(operation, 'read')
             self.require(c, permission, payload[0])
             board = c.execute('SELECT name,personal,archived FROM boards WHERE id=?', (payload[0],)).fetchone()
@@ -1603,6 +1603,44 @@ class Store:
             if not belongs_to_ti:
                 raise ValueError('Связь с КРИС_ТИ изменилась. Откройте карточку ТИ заново.')
             return actor['role'], row['revision']
+
+    def ti_status_target_in(self, c, board_id, issue_id, expected, column_id, column):
+        board = c.execute('SELECT name,personal,archived FROM boards WHERE id=?', (board_id,)).fetchone()
+        if not board or not self.project_board(board) or issue_id in self.archived_ti_in(c, board_id):
+            raise ValueError('Смена статуса доступна для ТИ на активной доске вне архива.')
+        row = c.execute('''SELECT status,column_id,revision,issue_references FROM redmine_links
+                           WHERE board_id=? AND issue_id=?''', (board_id, issue_id)).fetchone()
+        if not row or (row['status'], row['column_id']) != expected:
+            raise ValueError('Карточка ТИ изменилась. Откройте её заново.')
+        if self.redmine_column(c, board_id, column) != column_id:
+            raise ValueError('Колонки доски изменились. Откройте карточку заново.')
+        return row
+
+    def require_ti_status_target(self, board_id, issue_id, expected, column_id, column):
+        with self.connection() as c:
+            c.execute('BEGIN')
+            self.require(c, 'create_task', board_id)
+            self.ti_status_target_in(c, board_id, issue_id, expected, column_id, column)
+
+    def save_ti_status(self, board_id, issue_id, expected, column_id, column, result, url, request_id):
+        status, updated_at = result
+
+        def apply(c, uid):
+            row = self.ti_status_target_in(c, board_id, issue_id, expected, column_id, column)
+            config = self.redmine_settings_in(c)
+            if config is not None and (config['url'] != url or
+                                       status_key(column_name(status, config['statuses'])) != status_key(column)):
+                raise ValueError('Настройки Redmine изменились.')
+            references = json.loads(row['issue_references'])
+            if updated_at:
+                references.setdefault('summary', {})['updated_at'] = updated_at
+            c.execute('''UPDATE redmine_links SET status=?, column_id=?, issue_references=?, revision=revision+1
+                         WHERE board_id=? AND issue_id=?''',
+                      (status, column_id, json.dumps(references, ensure_ascii=False), board_id, issue_id))
+            return row['revision'] + 1
+
+        return self.write('redmine_ti_status', [board_id, issue_id, expected, column_id, column, result, url],
+                          apply, request_id)
 
     def board_task_id(self, board_id, number):
         with self.connection() as c:

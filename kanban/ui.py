@@ -3961,11 +3961,35 @@ class MainWindow(QMainWindow, Async):
             details.addWidget(heading)
             form = QFormLayout()
             references = current['issue_references']
-            fields = [('Статус задачи', current['status']),
-                      ('Лист проверки оформлен?', references.get('check_sheet') or '—'),
+            status_combo = status_save = None
+            can_edit_status = (self.board_id == current['board_id'] and not current['archived']
+                               and self.permissions.get('create_external', False) and self.columns_data)
+            if can_edit_status:
+                status_row = QHBoxLayout()
+                status_combo = FitComboBox()
+                status_combo.setAccessibleName('Статус задачи ТИ')
+                status_combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+                status_combo.setMinimumContentsLength(13)
+                for column in self.columns_data:
+                    status_combo.addItem(column['name'], column['id'])
+                    status_combo.setItemData(status_combo.count() - 1, column['name'], Qt.ToolTipRole)
+                status_combo.setCurrentIndex(status_combo.findData(current['column_id']))
+                status_combo.setToolTip(current['status'])
+                status_row.addWidget(status_combo, 1)
+                status_save = QPushButton('Сохранить статус')
+                status_save.setAutoDefault(False)
+                status_save.setEnabled(False)
+                status_row.addWidget(status_save)
+                form.addRow('Статус задачи', status_row)
+            else:
+                status_label = QLabel(current['status'])
+                status_label.setTextFormat(Qt.PlainText)
+                status_label.setWordWrap(True)
+                form.addRow('Статус задачи', status_label)
+            fields = [('Лист проверки оформлен?', references.get('check_sheet') or '—'),
                       ('КРИС ТИ', '\n'.join([redmine.kris_progress_text(progress), *redmine.kris_coding_lines(progress)]))]
             if references.get('ti_responsible'):
-                fields.insert(1, ('Ответственный за выпуск ТИ', ', '.join(
+                fields.insert(0, ('Ответственный за выпуск ТИ', ', '.join(
                     person['name'] for person in references['ti_responsible'])))
             for label, value in fields:
                 field = QLabel(value)
@@ -4039,9 +4063,45 @@ class MainWindow(QMainWindow, Async):
             message.setTextFormat(Qt.PlainText)
             message.clear()
 
+            def update_status_button():
+                if status_combo is not None:
+                    target = status_combo.currentData()
+                    status_save.setEnabled(status_combo.isEnabled() and target is not None and target != current['column_id'])
+
             def set_busy(busy):
+                if status_combo is not None:
+                    status_combo.setEnabled(not busy)
+                    update_status_button()
                 for row, subtask in enumerate(subtasks):
                     table.cellWidget(row, 2).setEnabled(bool(parent_id and subtask.get('id') and not busy))
+
+            def save_ti_status():
+                target = status_combo.currentData()
+                if not status_save.isEnabled():
+                    return
+                column = status_combo.currentText()
+                set_busy(True)
+                message.setText('Сохранение статуса ТИ…')
+
+                def saved(result, error):
+                    if not dialog_open or self.access_restricted:
+                        return
+                    if result is not None:
+                        status, revision = result
+                        current.update(status=status, column_id=target, revision=revision)
+                        status_combo.setToolTip(status)
+                        archive_button.setVisible(self.can_archive_ti(current))
+                    else:
+                        status_combo.setCurrentIndex(status_combo.findData(current['column_id']))
+                    set_busy(False)
+                    message.setText(error or 'Статус ТИ обновлён.')
+
+                if not self.save_ti_status(dialog, current, target, column, saved):
+                    saved(None, self.status.text())
+
+            if status_combo is not None:
+                status_combo.currentIndexChanged.connect(update_status_button)
+                status_save.clicked.connect(save_ti_status)
 
             def render_subtasks():
                 if table is None:
@@ -4178,9 +4238,10 @@ class MainWindow(QMainWindow, Async):
             layout.addWidget(message)
             if self.can_unlink_redmine_task(current):
                 button('Убрать с доски', lambda: self.unlink_redmine_task(current, dialog), layout)
-            if self.can_archive_ti(current):
-                button('Восстановить' if current['archived'] else 'Архивировать',
-                       lambda: self.archive_ti(current, dialog), layout)
+            if can_edit_status or self.can_archive_ti(current):
+                archive_button = button('Восстановить' if current['archived'] else 'Архивировать',
+                                        lambda: self.archive_ti(current, dialog), layout)
+                archive_button.setVisible(self.can_archive_ti(current))
             button('Закрыть', dialog.accept, layout)
             dialog.resize(width, height)
             dialog.exec_()
@@ -4189,6 +4250,23 @@ class MainWindow(QMainWindow, Async):
 
         self.work(lambda: self.store.redmine_tasks(task['board_id'], issue_id=task['redmine_id'],
                                                    include_archived=True), done)
+
+    def save_ti_status(self, dialog, task, target, column, completed):
+        board_id, issue_id = task['board_id'], task['issue_id']
+        expected = task['status'], task['column_id']
+        store, url = self.store, self.redmine_url
+
+        def apply(client, rid, statuses):
+            store.require_ti_status_target(board_id, issue_id, expected, target, column)
+            result = redmine.change_ti_status(client, issue_id, expected[0], column, statuses)
+            try:
+                revision = store.save_ti_status(board_id, issue_id, expected, target, column, result, url, rid)
+            except (ValueError, OSError, sqlite3.Error, Busy):
+                return None, ['Статус изменён в Redmine. Не удалось обновить доску. Обновите карточку по #ID.']
+            return (result[0], revision), []
+
+        return self.redmine_operation(apply, 'Статус ТИ обновлён', completed=completed,
+                                      busy_message='Сохранение статуса ТИ…', owner=dialog)
 
     def load_kris_status_options(self, dialog, task, parent_id, subtask_id, completed):
         board_id, ti_id = task['board_id'], task['issue_id']

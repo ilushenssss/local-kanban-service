@@ -259,6 +259,25 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(totals, {columns[1]['id']: 1})
         self.assertEqual(member.board_snapshot(board, {'query': 'Основная задача КРИС'}, 'board')[3], tasks)
 
+    def test_ti_status_write_checks_board_rights_and_rejects_a_stale_status(self):
+        url = 'https://redmine.example.test'
+        self.s.set_redmine_settings(url, {'Утверждено': 'ТИ открыто'})
+        board = self.s.board_action('Разработка / Версия', column_names=['Проект ТИ', 'ТИ открыто'])
+        member = Store(self.s.folder, 'bob')
+        self.s.set_board_access(board, [member.profile()['id']], self.s.profile()['id'])
+        self.s.link_redmine_issue(board, 42, 'Задача', 'Проект ТИ', 'Проект ТИ')
+        first, second = self.s.columns(board)
+        args = (board, 42, ('Проект ТИ', first['id']), second['id'], 'ТИ открыто')
+        result = ('Утверждено', '2026-11-30T10:00:00Z')
+        with self.assertRaises(AccessDenied):
+            member.require_ti_status_target(*args)
+        with self.assertRaises(AccessDenied):
+            member.save_ti_status(*args, result, url, 'unauthorized')
+        self.s.require_ti_status_target(*args)
+        self.s.save_ti_status(*args, result, url, 'changed')
+        with self.assertRaisesRegex(ValueError, 'изменилась'):
+            self.s.require_ti_status_target(*args)
+
     def test_kris_status_progress_respects_board_access_and_revision(self):
         board = self.s.board_action('Проект / ТИ', column_names=['Проект ТИ'])
         member = Store(self.s.folder, 'bob')

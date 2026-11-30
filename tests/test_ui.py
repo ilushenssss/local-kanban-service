@@ -1635,6 +1635,66 @@ assert window.isVisible()
                 window.open_bugzilla_card('42')
         self.assertEqual(updates, ['2026-12-30', ''])
 
+    def test_ti_card_changes_status_using_the_board_columns(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+
+        url = 'https://redmine.example.test'
+        self.store.set_redmine_settings(url, {'Утверждено': 'ТИ открыто'})
+        names = ['Проект ТИ', 'ТИ открыто', 'Нет перехода']
+        board = self.store.board_action('Разработка / ТИ', column_names=names)
+        self.store.link_redmine_issue(board, 42, 'Карточка ТИ', names[0], names[0],
+                                      issue_references={'check_sheet': 'Да', 'summary': {'created_at': '2026-11-01'}})
+        with patch('kanban.ui.Store', return_value=self.store):
+            window = MainWindow(str(self.store.folder))
+            self.windows.append(window)
+            window.show()
+            wait_for(lambda: not window.loading and board in window.board_items)
+        window.select_tree_board(window.board_items[board], 0)
+        wait_for(lambda: not window.loading and window.board_id == board and bool(window.card_lists))
+        client = window.redmine_client = Mock()
+        approved = {'id': 2, 'name': 'Утверждено'}
+        issue = {'status': {'id': 1, 'name': names[0]}, 'allowed_statuses': [approved]}
+        client.issue.get.return_value = SimpleNamespace(raw=lambda: issue)
+
+        def update(issue_id, status_id):
+            issue.update(status=approved, updated_on='2026-11-30T10:00:00Z')
+            return True
+
+        client.issue.update.side_effect = update
+        opened = []
+
+        def inspect(dialog):
+            dialog.show()
+            combo = next(widget for widget in dialog.findChildren(QComboBox)
+                         if widget.accessibleName() == 'Статус задачи ТИ')
+            save = next(button for button in dialog.findChildren(QPushButton) if button.text() == 'Сохранить статус')
+            self.assertEqual([combo.itemText(i) for i in range(combo.count())], names)
+            self.assertEqual(combo.currentText(), names[0])
+            self.assertFalse(save.isEnabled())
+            combo.setCurrentIndex(2)
+            save.click()
+            wait_for(lambda: combo.isEnabled() and combo.currentIndex() == 0)
+            client.issue.update.assert_not_called()
+            self.assertTrue(any('не разрешает переход' in label.text() for label in dialog.findChildren(QLabel)))
+            combo.setCurrentIndex(1)
+            save.click()
+            wait_for(lambda: combo.isEnabled() and not save.isEnabled())
+            self.assertEqual(combo.toolTip(), 'Утверждено')
+            opened.append(True)
+            dialog.hide()
+            return QDialog.Accepted
+
+        with patch.object(QDialog, 'exec_', new=inspect):
+            window.open_task(window.card_lists[0].item(0).data(Qt.UserRole))
+            wait_for(lambda: opened and not window.loading and not window.mutating)
+        client.issue.update.assert_called_once_with(42, status_id=2)
+        self.assertEqual(window.card_lists[1].item(0).data(Qt.UserRole)['redmine_id'], 42)
+        saved = self.store.redmine_tasks(board)[0]
+        self.assertEqual(saved['status'], 'Утверждено')
+        self.assertEqual(saved['issue_references']['check_sheet'], 'Да')
+        self.assertEqual(saved['issue_references']['summary']['updated_at'], '2026-11-30T10:00:00Z')
+
     def test_assigned_employee_changes_kris_status_from_table_dropdown(self):
         from importlib.util import find_spec
         from types import SimpleNamespace

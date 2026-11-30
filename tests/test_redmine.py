@@ -14,6 +14,25 @@ from kanban.redmine import (APPROVAL_COLORS, department_approvals, issue_referen
 
 class RedmineTest(unittest.TestCase):
     @unittest.skipUnless(find_spec('redminelib'), 'python-redmine is optional')
+    def test_ti_status_uses_the_board_mapping_and_verifies_redmine(self):
+        client = Mock()
+        initial = {'id': 1, 'name': 'Проект ТИ'}
+        target = {'id': 2, 'name': 'Утверждено'}
+        issue = {'status': initial, 'allowed_statuses': [initial]}
+        client.issue.get.return_value.raw.return_value = issue
+        mapping = {'утверждено': 'ТИ открыто'}
+
+        with self.assertRaisesRegex(redmine.RedmineError, 'не разрешает'):
+            redmine.change_ti_status(client, 42, 'Проект ТИ', 'ТИ открыто', mapping)
+        client.issue.update.assert_not_called()
+        issue.pop('allowed_statuses')
+        client.issue_status.all.return_value = [SimpleNamespace(raw=lambda: target)]
+        with self.assertRaisesRegex(redmine.RedmineError, 'не подтвердил выбранный статус'):
+            redmine.change_ti_status(client, 42, 'Проект ТИ', 'ТИ открыто', mapping)
+        client.issue.update.assert_called_once_with(42, status_id=2)
+        client.issue.get.assert_called_with(42)
+
+    @unittest.skipUnless(find_spec('redminelib'), 'python-redmine is optional')
     def test_sppi_sends_release_ids_and_preserves_revision_selection(self):
         client = Mock()
         field = {'id': 78, 'name': 'Приоритет реализации'}
