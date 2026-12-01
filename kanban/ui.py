@@ -15,7 +15,8 @@ from PyQt5.QtGui import QDesktopServices, QDrag, QIcon, QPixmap
 from PyQt5.QtWidgets import (QApplication, QMainWindow, QWidget, QHBoxLayout, QVBoxLayout, QBoxLayout,
     QListWidget, QListWidgetItem, QPushButton, QLabel, QLineEdit, QTextEdit, QTextBrowser, QPlainTextEdit, QComboBox,
     QCheckBox, QDialog, QDialogButtonBox, QFormLayout, QMessageBox, QInputDialog,
-    QScrollArea, QFileDialog, QTabWidget, QTableWidget, QTableWidgetItem, QHeaderView, QMenu, QTabBar, QSplitter, QTreeWidget, QTreeWidgetItem, QSizePolicy)
+    QScrollArea, QFileDialog, QTabWidget, QTableWidget, QTableWidgetItem, QHeaderView, QMenu, QTabBar, QSplitter,
+    QStackedWidget, QTreeWidget, QTreeWidgetItem, QSizePolicy)
 from .store import Store, Busy, Conflict, AccessDenied, AccessRestricted, DatabaseTooNew, ACTIVITY_INTERVAL_SECONDS
 from . import bugzilla, installation, redmine
 from .widgets import RegistrySelection, DateField, ChecklistEditor, PriorityCombo, PrioritySelector, MessageEdit, FitComboBox, ElidedLabel
@@ -1497,8 +1498,17 @@ class MainWindow(QMainWindow, Async):
         self.setWindowTitle('TeamSync')
         self.resize(1400, 850)
         self.setMinimumSize(900, 600)
-        central = QWidget()
-        self.setCentralWidget(central)
+        central = self.workspace_page = QWidget()
+        self.window_pages = QStackedWidget()
+        self.window_pages.addWidget(central)
+        self.restricted_page = QLabel('Доступ в TeamSync ограничен администратором')
+        self.restricted_page.setTextFormat(Qt.PlainText)
+        self.restricted_page.setAlignment(Qt.AlignCenter)
+        self.restricted_page.setWordWrap(True)
+        self.restricted_page.setStyleSheet(
+            'QLabel { background-color: white; color: black; font-size: 36px; font-weight: bold; padding: 36px; }')
+        self.window_pages.addWidget(self.restricted_page)
+        self.setCentralWidget(self.window_pages)
         root = QHBoxLayout(central)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
@@ -3348,7 +3358,7 @@ class MainWindow(QMainWindow, Async):
         if restricted == self.access_restricted:
             return
         self.access_restricted = restricted
-        self.centralWidget().setVisible(not restricted)
+        self.window_pages.setCurrentWidget(self.restricted_page if restricted else self.workspace_page)
         if restricted:
             self.uot_snapshot = None
             if self.uot_dialog is not None:
@@ -3369,12 +3379,9 @@ class MainWindow(QMainWindow, Async):
             for dialog in self.findChildren(QDialog):
                 if dialog.isVisible():
                     dialog.hide()
-            self.statusBar().showMessage(str(AccessRestricted()))
-            self.statusBar().show()
         else:
             if self.store:
                 self.private_chats.start(self.store)
-            self.statusBar().hide()
             self.render_bugzilla_cards()
             visible = {self.board_tabs.tabData(i) for i in range(self.board_tabs.count())}
             for dialog in self.hidden_task_dialogs & self.dialogs:
