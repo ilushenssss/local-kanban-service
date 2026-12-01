@@ -200,21 +200,21 @@ def uot_period(task):
     return (start if start.isValid() else end), (end if end.isValid() else start)
 
 
-def uot_bar_style(task, mapped, today):
+def uot_bar_tone(task, mapped, today):
     status = status_key(task.get('status') or '')
     stage = status_key(mapped or '')
     if uot_overdue(task, today.toPyDate()):
-        return 'red', mapped or 'Просрочено'
+        return 'red'
     if task.get('closed_at') or status == 'готово' or re.match(
             r'закрыт|выполнен|заверш[её]н|реш[её]н|отклон[её]н|closed|resolved|done|rejected', status):
-        return 'green', mapped or 'Завершено'
+        return 'green'
     if stage in ('готово', 'завершено'):
-        return 'green', mapped
+        return 'green'
     if re.search(r'провер|согласовани|готово к|review|feedback|testing|approval', stage or status):
-        return 'yellow', mapped or 'На проверке'
+        return 'yellow'
     if re.search(r'в работе|в процессе|progress|assigned|назначен', stage or status):
-        return 'blue', mapped or 'В работе'
-    return 'neutral', mapped or 'Новые'
+        return 'blue'
+    return 'neutral'
 
 
 class UotGanttGrid(QWidget):
@@ -252,8 +252,7 @@ class UotGanttGrid(QWidget):
             x = left * self.width() // self.days
             width = max(1, right * self.width() // self.days - x - 4)
             button.setGeometry(x + 2, self.HEADER_HEIGHT + row * self.ROW_HEIGHT + (self.ROW_HEIGHT - 25) // 2, width, 25)
-            button.setText(button.fontMetrics().elidedText(caption, Qt.ElideRight, max(0, width - 10))
-                           if right - left > 1 and width >= 32 else '')
+            button.setText(button.fontMetrics().elidedText(caption, Qt.ElideRight, max(0, width - 10)))
 
     def paintEvent(self, event):
         p = QPainter(self)
@@ -445,8 +444,8 @@ class UotTimeline(QWidget):
                 outside += 1
                 continue
             status = task.get('status') or ''
-            tone, caption = uot_bar_style(task, mapping.get(status_key(status), ''), self.today)
-            rows.append((task, start, end, tone, caption))
+            tone = uot_bar_tone(task, mapping.get(status_key(status), ''), self.today)
+            rows.append((task, start, end, tone, status or 'Без статуса'))
         rows.sort(key=lambda row: (row[1].toJulianDay(), row[0]['id']))
         content = QWidget()
         layout = QVBoxLayout(content)
