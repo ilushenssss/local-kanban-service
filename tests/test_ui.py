@@ -834,6 +834,37 @@ assert window.isVisible()
         self.assertTrue(w.centralWidget().isVisible())
         self.assertTrue(task_dialog.isVisible())
 
+    def test_settings_opens_fresh_local_html_for_an_employee(self):
+        employee = Store(self.store.folder, 'colleague')
+        self.store.set_role(employee.profile()['id'], 'employee')
+        self.grant_all(self.bid)
+        local = Path(self.tmp.name) / 'local'
+        output = local / 'TeamSync' / 'html' / 'boards.html'
+        with patch('kanban.ui.Store', return_value=employee):
+            window = MainWindow(str(self.store.folder))
+            self.windows.append(window)
+            window.show()
+            wait_for(lambda: not window.loading and self.bid in window.board_items)
+
+        def choose(dialog):
+            action = next(button for button in dialog.findChildren(QPushButton)
+                          if button.text() == 'Открыть рабочие доски в HTML')
+            action.click()
+            return dialog.result()
+
+        with patch('kanban.ui.QStandardPaths.writableLocation', return_value=str(local)), \
+             patch('kanban.ui.QDesktopServices.openUrl', return_value=True) as open_url, \
+             patch.object(QDialog, 'exec_', new=choose):
+            window.workspace_menu()
+            wait_for(lambda: not window.html_exporting and open_url.call_count == 1)
+            self.assertTrue(output.exists())
+            self.assertEqual(open_url.call_args.args[0].toLocalFile(), str(output))
+            self.store.save_task({'board_id': self.bid, 'column_id': self.columns[0]['id'],
+                                  'title': 'Задача после первой выгрузки'})
+            window.workspace_menu()
+            wait_for(lambda: not window.html_exporting and open_url.call_count == 2)
+            self.assertIn('Задача после первой выгрузки', output.read_text(encoding='utf-8'))
+
     def test_role_and_board_access_dialogs(self):
         from kanban.ui import AccessDialog
         from unittest.mock import patch

@@ -23,6 +23,7 @@ from .cards import Cards, EXPANDED_ROLE, DETAILS_ROLE, set_card_notice, update_c
 from .identification import IdentificationPage
 from .bugzilla_page import BugEditDialog, BugzillaPage
 from .bug_report import BugAnalysisReport
+from .html_export import export_work_boards
 from .statistics import StatisticsPage
 from .project_summary import ProjectSummaryPage, creation_day, summarize_project
 from .uot import UotBoard, UotTaskDialog
@@ -1448,6 +1449,7 @@ class MainWindow(QMainWindow, Async):
         self.bugzilla_cards = {}
         self.bugzilla_links = {}
         self.bugzilla_loading = False
+        self.html_exporting = False
         self.redmine_refresh_message = ''
         self.sppi_view_board = None
         self.sppi_view_dirty = False
@@ -2101,6 +2103,8 @@ class MainWindow(QMainWindow, Async):
                 action.setEnabled(permissions.get('admin', False))
             elif text == 'Выгрузить баг из Bugzilla…':
                 action.setEnabled(self.store is not None and not self.access_restricted and not self.bugzilla_loading)
+            elif text == 'Открыть рабочие доски в HTML':
+                action.setEnabled(self.store is not None and not self.access_restricted and not self.html_exporting)
             elif text == 'Подключение…':
                 action.setEnabled((self.store is None and self.installation_base is not None)
                                   or permissions.get('admin', False))
@@ -2118,6 +2122,33 @@ class MainWindow(QMainWindow, Async):
         dialog.changed.connect(self.refresh)
         dialog.exec_()
 
+    def open_work_boards_html(self):
+        store = self.store
+        if store is None or self.access_restricted or self.html_exporting:
+            return
+        local = QStandardPaths.writableLocation(QStandardPaths.GenericDataLocation)
+        if not local:
+            self.status.setText('Локальная папка TeamSync недоступна.')
+            return
+        output = Path(local) / 'TeamSync' / 'html' / 'boards.html'
+        self.html_exporting = True
+        self.status.setText('Подготовка рабочих досок для браузера…')
+
+        def done(_, error):
+            self.html_exporting = False
+            if self.store is not store or self.access_restricted:
+                return
+            if isinstance(error, AccessRestricted):
+                self.set_access_restricted(True)
+            elif error:
+                self.status.setText('Не удалось подготовить HTML. ' + error_text(error))
+            elif QDesktopServices.openUrl(QUrl.fromLocalFile(str(output))):
+                self.status.setText('Рабочие доски открыты в браузере.')
+            else:
+                self.status.setText(f'Откройте готовый HTML вручную. {output}')
+
+        self.work(lambda: export_work_boards(store.db, store.login, output), done)
+
     def workspace_menu(self):
         menu = QMenu(self)
         menu.addAction('Участники доски', lambda: self.open_access(self.board_id))
@@ -2133,6 +2164,7 @@ class MainWindow(QMainWindow, Async):
         menu.addAction('Архивировать доску', lambda: self.board_action('archive'))
         menu.addSeparator()
         menu.addAction('Обновить', self.refresh_workspace)
+        menu.addAction('Открыть рабочие доски в HTML', self.open_work_boards_html)
         menu.addAction('Набор стандартных стикеров…', self.open_sticker_pack)
         menu.addAction('Подключение…', self.open_connection_settings)
         menu.addAction('Выгрузить баг из Bugzilla…', self.export_bugzilla_bug)
