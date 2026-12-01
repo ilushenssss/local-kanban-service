@@ -11,12 +11,14 @@ class EmployeeList(QTreeWidget):
 
     def __init__(self):
         super().__init__()
-        self.setHeaderLabels(['Сотрудник', 'Последняя активность'])
+        self.setHeaderLabels(['Сотрудник', 'Последняя активность', 'Ограничить стикеры'])
         self.setRootIsDecorated(False)
         self.setItemsExpandable(False)
         self.header().setStretchLastSection(False)
         self.header().setSectionResizeMode(0, QHeaderView.Stretch)
         self.header().setSectionResizeMode(1, QHeaderView.ResizeToContents)
+        self.header().setSectionResizeMode(2, QHeaderView.ResizeToContents)
+        self.setColumnHidden(2, True)
         self.show_activity(False)
 
     def show_activity(self, visible):
@@ -25,7 +27,7 @@ class EmployeeList(QTreeWidget):
 
     def mouseReleaseEvent(self, event):
         item = self.itemAt(event.pos())
-        open_profile = item is not None and event.button() == Qt.LeftButton
+        open_profile = item is not None and event.button() == Qt.LeftButton and self.columnAt(event.pos().x()) != 2
         if open_profile and item.data(0, Qt.CheckStateRole) is not None:
             option = self.viewOptions()
             option.rect = self.visualRect(self.indexFromItem(item, 0))

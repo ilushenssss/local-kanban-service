@@ -6,7 +6,7 @@ import unittest
 from PyQt5.QtCore import QByteArray, QBuffer, QIODevice, Qt
 from PyQt5.QtGui import QImage
 from kanban.stickers import prepare_sticker, MAX_SOURCE
-from kanban.store import AccessDenied, Store, SCHEMA
+from kanban.store import AccessDenied, StickerRestricted, Store, SCHEMA
 from tools.restore import restore
 
 
@@ -59,6 +59,29 @@ class StickersTest(unittest.TestCase):
         self.store.remove_standard_sticker(key)
         self.assertEqual(bob.standard_stickers(), [])
         self.assertEqual(bob.team_sticker(message), sticker)
+
+    def test_per_employee_sticker_restriction_applies_to_pack_and_board_send(self):
+        bob = Store(self.store.folder, 'bob')
+        user_id = bob.profile()['id']
+        sticker = image_bytes(32, 32)
+        self.store.add_standard_sticker('Привет', sticker)
+        mid = bob.team_send_sticker(sticker, 'sticker-retry', board_id=self.bid)
+        for role in ('employee', 'manager'):
+            self.store.set_role(user_id, role)
+            with self.assertRaises(AccessDenied):
+                bob.set_stickers_restricted(user_id, True)
+        self.assertTrue(self.store.set_stickers_restricted(user_id, True))
+        reopened = Store(self.store.folder, 'bob')
+        with self.assertRaises(StickerRestricted):
+            reopened.standard_stickers()
+        with self.assertRaises(StickerRestricted):
+            reopened.team_send_sticker(sticker, 'sticker-retry', board_id=self.bid)
+        self.assertTrue(reopened.team_sticker(mid))
+        reopened.team_send('Текст доступен', board_id=self.bid)
+        self.assertEqual(len(reopened.team_chat(board_id=self.bid)['messages']), 2)
+        self.assertFalse(self.store.set_stickers_restricted(user_id, False))
+        self.assertEqual(len(reopened.standard_stickers()), 1)
+        self.assertGreater(reopened.team_send_sticker(sticker, board_id=self.bid), mid)
 
     def test_v3_upgrade_keeps_administrator_and_text_messages(self):
         folder = self.root / 'v3'

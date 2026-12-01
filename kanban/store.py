@@ -59,6 +59,10 @@ class AccessRestricted(AccessDenied):
     def __init__(self):
         super().__init__('Доступ к TeamSync ограничен администратором.')
 
+class StickerRestricted(AccessDenied):
+    def __init__(self):
+        super().__init__('Администратор ограничил доступ к стикерам.')
+
 
 class Busy(Exception):
     pass
@@ -304,7 +308,8 @@ class Store:
             c.execute('BEGIN')
             role = self.actor(c)['role']
             admin = role == 'admin'
-            fields = 'u.*' if admin else 'u.id,u.display_name,u.restricted'
+            fields = ("u.*,EXISTS(SELECT 1 FROM settings WHERE key='stickers_restricted:' || u.id) AS stickers_restricted"
+                      if admin else 'u.id,u.display_name,u.restricted')
             show_activity = role in ('admin', 'manager')
             activity_field = ',a.value AS last_active_at' if show_activity else ''
             activity_join = "LEFT JOIN settings a ON a.key='employee_activity:' || u.id " if show_activity else ''
@@ -354,7 +359,7 @@ class Store:
             c.commit()
             return user_id
 
-    def private_chat_peer(self, user_id):
+    def private_chat_peer(self, user_id, *, sticker_sender=False):
         with self.connection() as c:
             c.execute('BEGIN')
             self.actor(c)
@@ -364,6 +369,8 @@ class Store:
             if row:
                 endpoint = json.loads(row['value'])
                 if endpoint['expires'] > time.time():
+                    if sticker_sender:
+                        self.require_stickers(c, user_id)
                     return endpoint, row['display_name']
             raise ValueError('Сотрудник сейчас недоступен для личной переписки.')
 
@@ -400,6 +407,37 @@ class Store:
                 self.audit_access(c, 'user_restricted', [user_id, restricted])
             return restricted
         return self.write('user_restricted', [user_id, restricted], apply, request_id)
+
+    def set_stickers_restricted(self, user_id, restricted, request_id=None):
+        restricted = bool(restricted)
+
+        def apply(c, uid):
+            target = c.execute('SELECT role FROM users WHERE id=?', (user_id,)).fetchone()
+            if not target:
+                raise ValueError('Сотрудник не найден')
+            if target['role'] == 'admin':
+                raise ValueError('Нельзя ограничить стикеры действующему администратору')
+            key = f'stickers_restricted:{user_id}'
+            if restricted:
+                changed = c.execute('INSERT OR IGNORE INTO settings VALUES(?,?)', (key, '1')).rowcount
+            else:
+                changed = c.execute('DELETE FROM settings WHERE key=?', (key,)).rowcount
+            if changed:
+                self.audit_access(c, 'stickers_restricted', [user_id, restricted])
+            return restricted
+
+        return self.write('stickers_restricted', [user_id, restricted], apply, request_id)
+
+    @staticmethod
+    def require_stickers(c, user_id):
+        if c.execute("SELECT 1 FROM users u JOIN settings s ON s.key='stickers_restricted:' || u.id "
+                     "WHERE u.id=? AND u.role<>'admin'", (user_id,)).fetchone():
+            raise StickerRestricted()
+
+    def check_sticker_access(self):
+        with self.connection() as c:
+            c.execute('BEGIN')
+            self.require_stickers(c, self.actor(c)['id'])
 
     def board_access(self, board_id):
         with self.connection() as c:
@@ -454,7 +492,7 @@ class Store:
     def authorize_write(self, c, operation, payload):
         self.actor(c)
         if operation in ('role', 'user', 'timezone', 'user_restricted', 'redmine_settings', 'redmine_basis_project',
-                         'redmine_sppi_project', 'connection_settings', 'standard_sticker',
+                         'redmine_sppi_project', 'connection_settings', 'standard_sticker', 'stickers_restricted',
                          'uot_project', 'uot_refresh'):
             self.require(c, 'admin')
         elif operation == 'board':
@@ -467,6 +505,8 @@ class Store:
             self.require(c, 'manage', payload)
         elif operation in ('team_message', 'team_sticker', 'team_read'):
             self.chat_board(c, payload[0])
+            if operation == 'team_sticker':
+                self.require_stickers(c, self.actor(c)['id'])
         elif operation in ('redmine_link', 'redmine_unlink', 'redmine_archive', 'redmine_refresh', 'redmine_identification', 'redmine_ti_status',
                            'redmine_kris_progress', 'bugzilla_cards', 'redmine_summary'):
             permission = {'redmine_link': 'create_task', 'redmine_unlink': 'archive_task', 'redmine_ti_status': 'create_task',
@@ -1255,7 +1295,7 @@ class Store:
     def standard_stickers(self):
         with self.connection() as c:
             c.execute('BEGIN')
-            self.actor(c)
+            self.require_stickers(c, self.actor(c)['id'])
             return [(key, key.split(':', 2)[2], image) for key, image in c.execute(
                 "SELECT key,value FROM settings WHERE key GLOB 'standard_sticker:*:*' "
                 "AND typeof(value)='blob' ORDER BY key")]

@@ -302,6 +302,7 @@ class CatalogDialog(QDialog, Async):
             show_activity = data['permissions'].get('view_activity', False)
             if self.kind == 'users':
                 self.list.show_activity(show_activity)
+                self.list.setColumnHidden(2, not allowed)
                 for control in (self.edit_intro, self.edit_form, self.save_button, self.edit_button):
                     control.setVisible(allowed)
             self.save_button.setEnabled(allowed)
@@ -338,32 +339,36 @@ class CatalogDialog(QDialog, Async):
                 else:
                     item.setCheckState(0, Qt.Checked if row['restricted'] else Qt.Unchecked)
                     item.setData(0, Qt.AccessibleDescriptionRole, 'Ограничить доступ к TeamSync')
+                    item.setCheckState(2, Qt.Checked if row['stickers_restricted'] else Qt.Unchecked)
+                    item.setData(2, Qt.AccessibleDescriptionRole, 'Ограничить доступ к стикерам')
+                    item.setToolTip(2, 'Ограничить выбор и отправку стикеров в чатах')
                 self.list.addTopLevelItem(item)
             self.status.setText('Записей: {}'.format(len(rows)))
         self.work(self.store.employee_directory if self.kind == 'users' else lambda: self.store.catalogs(self.board_id),
                   done)
 
     def change_restriction(self, item, column):
-        if column != 0 or not self.can_manage:
+        if column not in (0, 2) or not self.can_manage:
             return
         row = item.data(0, Qt.UserRole)
-        restricted = item.checkState(0) == Qt.Checked
-        if row['role'] == 'admin' or restricted == bool(row['restricted']):
+        field = 'stickers_restricted' if column == 2 else 'restricted'
+        restricted = item.checkState(column) == Qt.Checked
+        if row['role'] == 'admin' or restricted == bool(row[field]):
             return
 
         def apply_check(value):
             blocker = QSignalBlocker(self.list)
-            item.setCheckState(0, Qt.Checked if value else Qt.Unchecked)
-            item.setData(0, Qt.UserRole, dict(row, restricted=value))
+            item.setCheckState(column, Qt.Checked if value else Qt.Unchecked)
+            item.setData(0, Qt.UserRole, dict(row, **{field: value}))
             del blocker
 
         if self.jobs or self.retry:
-            apply_check(row['restricted'])
+            apply_check(row[field])
             return
-        if restricted and QMessageBox.question(
+        if column == 0 and restricted and QMessageBox.question(
                 self, 'Ограничить доступ', 'Ограничить доступ к TeamSync для «{}»?'.format(row['display_name']),
                 QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
-            apply_check(row['restricted'])
+            apply_check(row[field])
             return
         self.list.setEnabled(False)
         self.save_button.setEnabled(False)
@@ -375,14 +380,16 @@ class CatalogDialog(QDialog, Async):
             self.save_button.setEnabled(True)
             self.edit_button.setEnabled(True)
             if error:
-                apply_check(row['restricted'])
+                apply_check(row[field])
                 self.status.setText(error_text(error))
                 return
             apply_check(result)
-            self.status.setText('Доступ ограничен' if result else 'Доступ восстановлен')
+            subject = 'Доступ к стикерам' if column == 2 else 'Доступ'
+            self.status.setText(subject + (' ограничен' if result else ' восстановлен'))
             self.changed.emit()
 
-        self.work(lambda: self.store.set_user_restricted(row['id'], restricted), done)
+        setter = self.store.set_stickers_restricted if column == 2 else self.store.set_user_restricted
+        self.work(lambda: setter(row['id'], restricted), done)
 
     def edit_entry(self):
         if not self.can_manage or self.jobs or self.retry or self.delete_retry or not self.list.currentItem():

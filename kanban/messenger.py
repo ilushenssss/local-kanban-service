@@ -8,6 +8,7 @@ from .theme import TOKENS, set_symbol
 from .widgets import ElidedLabel
 from .presentation import comments_html
 from .stickers import prepare_sticker
+from .store import StickerRestricted
 from .avatars import avatar_resources
 from .chat_typing import TypingLabel, TypingPublisher
 from .people import open_employee_profile
@@ -392,7 +393,15 @@ class Messenger(QWidget):
         if not self.active or self.sending or self.retry or self.sticker_retry or self.preparing:
             self.status.setText('Сначала завершите текущую отправку')
             return
-        self.prepare_image(lambda: prepare_sticker(data))
+        store = self.window.store
+        if not store:
+            return
+
+        def prepare():
+            store.check_sticker_access()
+            return prepare_sticker(data)
+
+        self.prepare_image(prepare)
 
     def prepare_image(self, fn):
         self.preparing = True
@@ -437,8 +446,15 @@ class Messenger(QWidget):
             self.image_button.setEnabled(True)
             self.sticker_button.setEnabled(True)
             if error:
-                self.sticker_button.setText('Повторить стикер')
-                self.status.setText('Отправка не подтверждена. Повторите стикер: дубликат не появится.')
+                if isinstance(error, StickerRestricted):
+                    self.sticker_retry = None
+                    self.remove_button.setEnabled(True)
+                    self.sticker_button.setText('Отправить стикер')
+                    self.remove_sticker()
+                    self.status.setText(str(error))
+                else:
+                    self.sticker_button.setText('Повторить стикер')
+                    self.status.setText('Отправка не подтверждена. Повторите стикер: дубликат не появится.')
                 return
             self.sticker_retry = None
             self.remove_button.setEnabled(True)

@@ -17,6 +17,7 @@ from .avatars import avatar_image
 from .chat_typing import TypingLabel, TypingPublisher
 from .sticker_pack import StickerInput, StickerPackDialog, show_sticker
 from .stickers import MAX_PNG, STICKER_SIDE, prepare_sticker, read_image
+from .store import StickerRestricted
 from .theme import symbol_icon
 
 
@@ -156,7 +157,7 @@ class PrivateChatTransport:
         if self.stopped.is_set() or self.user_id is None:
             raise ValueError('Личная переписка сейчас недоступна.')
         peer, _ = self.store.private_chat_peer(user_id)
-        local, _ = self.store.private_chat_peer(self.user_id)
+        local, _ = self.store.private_chat_peer(self.user_id, sticker_sender=encoded.startswith(STICKER_MARKER))
         if local['session'] != self.endpoint['session']:
             raise ValueError('Личная переписка активна в другом сеансе TeamSync.')
         if peer.get('version') != PROTOCOL_VERSION:
@@ -186,13 +187,13 @@ class PrivateChatTransport:
         if (self.stopped.is_set() or version != PROTOCOL_VERSION or target != self.session
                 or not 0 < sender_id < 2**63):
             raise ValueError('Сеанс личной переписки закрыт.')
-        peer, name = self.store.private_chat_peer(sender_id)
-        if peer.get('version') != PROTOCOL_VERSION or peer['session'] != sender_session.hex():
-            raise ValueError('Сеанс отправителя изменился.')
         body = frame[HEADER.size:]
         if len(body) < 16:
             raise ValueError('Недопустимый размер сообщения.')
         message_id, data = body[:16], body[16:]
+        peer, name = self.store.private_chat_peer(sender_id, sticker_sender=data.startswith(STICKER_MARKER))
+        if peer.get('version') != PROTOCOL_VERSION or peer['session'] != sender_session.hex():
+            raise ValueError('Сеанс отправителя изменился.')
         if not data:
             if self.read_receipt is not None:
                 self.read_receipt(self, sender_id, message_id)
@@ -807,13 +808,15 @@ class PrivateChats(QObject):
         dialog.deleteLater()
 
     def prepare_chat_sticker(self, chat, source, *, pasted=False):
-        if self.window.access_restricted or chat.input.isReadOnly():
+        store = self.window.store
+        if not store or self.window.access_restricted or chat.input.isReadOnly():
             return
         dialog = self.dialog
         chat.set_sending(True)
         chat.status.setText('Подготовка стикера…')
 
         def prepare():
+            store.check_sticker_access()
             png = prepare_sticker(source)[0] if pasted else source
             return png, read_image(png, STICKER_SIDE, png_only=True)
 
@@ -852,6 +855,9 @@ class PrivateChats(QObject):
                 return
             chat.set_sending(False)
             if error:
+                if isinstance(error, StickerRestricted):
+                    chat.retry = None
+                    chat.clear_sticker()
                 chat.status.setText(str(error))
                 return
             stamp = chat.timeline.append_message(sticker[1] if sticker else payload, outgoing=True)

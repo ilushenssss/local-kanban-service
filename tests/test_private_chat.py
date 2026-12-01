@@ -4,7 +4,7 @@ from unittest.mock import patch
 from uuid import uuid4
 
 from kanban.private_chat import HEADER, MAX_TEXT, PROTOCOL_VERSION, STICKER_MARKER, PrivateChatTransport
-from kanban.store import Store
+from kanban.store import StickerRestricted, Store
 from test_stickers import image_bytes
 
 
@@ -52,6 +52,15 @@ class PrivateChatTest(unittest.TestCase):
                 self.assertEqual(inbox[-1][2].size().width(), 96)
                 self.assertEqual(inbox[-1][3], sticker_id)
                 self.assertNotIn(png, alice.db.read_bytes())
+                alice.set_stickers_restricted(bob_id, True)
+                with self.assertRaises(StickerRestricted):
+                    recipient.send_sticker(sender.user_id, uuid4().bytes, png)
+                blocked = HEADER.pack(PROTOCOL_VERSION, recipient.user_id, recipient.session, sender.session)
+                with self.assertRaises(StickerRestricted):
+                    sender.receive(blocked + uuid4().bytes + STICKER_MARKER + png)
+                recipient.send(sender.user_id, uuid4().bytes, 'Текст доступен')
+                alice.set_stickers_restricted(bob_id, False)
+                recipient.send_sticker(sender.user_id, uuid4().bytes, png)
                 header = HEADER.pack(PROTOCOL_VERSION, sender.user_id, sender.session, recipient.session)
                 for invalid in (b'a' * (MAX_TEXT + 1), STICKER_MARKER + b'broken png',
                                 STICKER_MARKER + image_bytes(600, 400)):

@@ -814,6 +814,8 @@ assert window.isVisible()
         self.assertNotIn('Файл стикера отсутствует', chat.markup)
 
     def test_employee_catalog_restricts_open_app_and_restores_access(self):
+        from test_stickers import image_bytes
+
         with patch('kanban.ui.Store', side_effect=lambda folder: Store(folder, 'colleague')):
             w = MainWindow(str(self.store.folder))
             self.windows.append(w)
@@ -834,6 +836,23 @@ assert window.isVisible()
                  for item in (dialog.list.topLevelItem(n) for n in range(dialog.list.topLevelItemCount()))}
         self.assertFalse(users['tester'].flags() & Qt.ItemIsUserCheckable)
         item = users['colleague']
+        self.assertFalse(dialog.list.isColumnHidden(2))
+        self.assertEqual(item.checkState(2), Qt.Unchecked)
+        w.messenger.paste_sticker(image_bytes())
+        wait_for(lambda: w.messenger.sticker is not None)
+        item.setCheckState(2, Qt.Checked)
+        wait_for(lambda: not dialog.jobs)
+        w.messenger.send_sticker()
+        wait_for(lambda: not w.messenger.sending and w.messenger.sticker is None)
+        self.assertIsNone(w.messenger.sticker_retry)
+        self.assertIn('ограничил доступ к стикерам', w.messenger.status.text())
+        self.assertEqual(item.checkState(0), Qt.Unchecked)
+        self.assertFalse(w.access_restricted)
+        item.setCheckState(2, Qt.Unchecked)
+        wait_for(lambda: not dialog.jobs)
+        w.messenger.paste_sticker(image_bytes())
+        wait_for(lambda: w.messenger.sticker is not None)
+        w.messenger.remove_sticker()
         dialog.list.setCurrentItem(item)
         with patch.object(QMessageBox, 'question', return_value=QMessageBox.No):
             QTest.keyClick(dialog.list, Qt.Key_Space)
