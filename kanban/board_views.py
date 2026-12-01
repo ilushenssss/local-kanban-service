@@ -85,9 +85,8 @@ class Timeline(QStyledItemDelegate):
         start, end, first, last = index.data(Qt.UserRole + 1)
         p.save()
         box = QRectF(option.rect).adjusted(8, 14, -8, -14)
+        self.paint_track(p, option, box, first, last)
         p.setPen(Qt.NoPen)
-        p.setBrush(QColor(TOKENS['hover']))
-        p.drawRoundedRect(box, 4, 4)
         span = (last-first).days + 1
         x = box.x() + box.width() * (start-first).days / span
         width = max(4, box.width() * ((end-start).days + 1) / span)
@@ -95,6 +94,11 @@ class Timeline(QStyledItemDelegate):
         p.setBrush(QColor('#57a882' if item['completed_at'] else TOKENS['accent']))
         p.drawRoundedRect(QRectF(x, box.y(), min(width, box.right()-x), box.height()), 4, 4)
         p.restore()
+
+    def paint_track(self, painter, option, box, first, last):
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QColor(TOKENS['hover']))
+        painter.drawRoundedRect(box, 4, 4)
 
 
 class BoardView(QWidget):

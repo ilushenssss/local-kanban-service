@@ -678,12 +678,13 @@ class Store:
                 if len(matches) == 1 and matches[0] not in restricted:
                     login = matches[0]
                     card = {key: task[key] for key in ('id', 'title', 'status', 'due_date')}
-                    card.update(start_date=(task.get('details') or {}).get('start_date', ''),
+                    details = task.get('details') or {}
+                    card.update(start_date=details.get('start_date', ''), tracker=details.get('tracker', ''),
                                 assignee=task.get('assignee_label') or task.get('name') or '',
                                 priority=task.get('priority', ''), closed_at=task.get('closed_at', ''))
                     by_login.setdefault(login, []).append(card)
-                    if task.get('details'):
-                        details_by_login.setdefault(login, {})[str(task['id'])] = task['details']
+                    if details:
+                        details_by_login.setdefault(login, {})[str(task['id'])] = details
                 else:
                     skipped += 1
             self.clear_uot_snapshot(c)
@@ -703,13 +704,15 @@ class Store:
         row = c.execute('SELECT value FROM settings WHERE key=?', ('uot_tasks:' + actor['login'],)).fetchone()
         cards = [card for card in json.loads(row[0]) if not uot_cancelled(card['status'])] if row else []
         details = {}
-        if any('start_date' not in card for card in cards):
+        fields = ('start_date', 'tracker')
+        if any(any(field not in card for field in fields) for card in cards):
             legacy = c.execute('SELECT value FROM settings WHERE key=?', ('uot_details:' + actor['login'],)).fetchone()
             details = json.loads(legacy[0]) if legacy else {}
         for card in cards:
             card['assignee'] = card.get('assignee') or actor['display_name']
-            if 'start_date' not in card:
-                card['start_date'] = details.get(str(card['id']), {}).get('start_date', '')
+            issue = details.get(str(card['id']), {})
+            for field in fields:
+                card.setdefault(field, issue.get(field, ''))
         return cards
 
     def uot_task_context(self, issue_id):

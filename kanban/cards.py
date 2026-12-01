@@ -714,6 +714,8 @@ def set_card_data(item, task, count):
         summary += ' · ' + task['priority']
     if read_only:
         summary += '\n' + (task['status'] or 'Без статуса')
+        if kind := task.get('kind'):
+            summary += '\n' + kind
         if start := task.get('start_date'):
             summary += '\nНачало: ' + dt.date.fromisoformat(start).strftime('%d.%m.%Y')
     if task['labels']:

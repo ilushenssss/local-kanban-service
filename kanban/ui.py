@@ -26,7 +26,7 @@ from .bug_report import BugAnalysisReport
 from .html_export import export_work_boards, shared_html_path
 from .statistics import StatisticsPage
 from .project_summary import ProjectSummaryPage, creation_day, summarize_project
-from .uot import UotBoard, UotTaskDialog, UotTimeline
+from .uot import KINDS, UotBoard, UotTaskDialog, UotTimeline, uot_kind, uot_overdue
 from .ti_details import TiOverview, ti_page, ti_panel, ti_text
 from .my_tasks import MyTasksPage
 from .board_views import BoardView, ProjectList, display_switch
@@ -1679,9 +1679,25 @@ class MainWindow(QMainWindow, Async):
         self.uot_refresh_button = button('Обновить из Redmine', self.refresh_uot, uot_header)
         self.uot_refresh_button.hide()
         self.uot_project = None
+        self.uot_snapshot = None
         self.uot_opening = False
         self.uot_dialog = None
         uot_layout.addLayout(uot_header)
+        uot_controls = QHBoxLayout()
+        self.uot_search = QLineEdit()
+        self.uot_search.setPlaceholderText('Номер или название')
+        self.uot_search.setAccessibleName('Поиск задач УОТ')
+        self.uot_search.setClearButtonEnabled(True)
+        uot_controls.addWidget(self.uot_search, 1)
+        self.uot_kind = FitComboBox()
+        self.uot_kind.setAccessibleName('Тип поручения УОТ')
+        self.uot_kind.addItems(['Все поручения', *(name for name, _, _ in KINDS), 'Другое'])
+        uot_controls.addWidget(self.uot_kind)
+        self.uot_overdue = QPushButton('Просрочено')
+        self.uot_overdue.setCheckable(True)
+        self.uot_overdue.setProperty('variant', 'segment')
+        uot_controls.addWidget(self.uot_overdue)
+        uot_layout.addLayout(uot_controls)
         self.uot_list = ProjectList(('Номер', 'Задача', 'Статус', 'Срок', 'Исполнитель', 'Приоритет'))
         self.uot_list.setAccessibleName('Мои задачи УОТ')
         self.uot_board = UotBoard()
@@ -1689,8 +1705,14 @@ class MainWindow(QMainWindow, Async):
         self.uot_board.opened.connect(self.open_uot_task)
         self.uot_list.opened.connect(self.open_uot_task)
         self.uot_timeline.opened.connect(self.open_uot_task)
-        self.uot_views = display_switch(uot_header, self.uot_board, self.uot_list, uot_layout,
+        uot_views = QHBoxLayout()
+        uot_views.addStretch(1)
+        uot_layout.addLayout(uot_views)
+        self.uot_views = display_switch(uot_views, self.uot_board, self.uot_list, uot_layout,
                                         extra=((self.uot_timeline, 'Диаграмма Ганта'),))
+        self.uot_search.textChanged.connect(self.render_uot_tasks)
+        self.uot_kind.currentIndexChanged.connect(self.render_uot_tasks)
+        self.uot_overdue.toggled.connect(self.render_uot_tasks)
         self.pages.addTab(self.uot_page, 'УОТ')
         self.view_switch.currentIndexChanged.connect(self.pages.setCurrentIndex)
         self.pages.currentChanged.connect(
@@ -3306,6 +3328,7 @@ class MainWindow(QMainWindow, Async):
         self.access_restricted = restricted
         self.centralWidget().setVisible(not restricted)
         if restricted:
+            self.uot_snapshot = None
             if self.uot_dialog is not None:
                 self.uot_dialog.close()
             self.summary_request += 1
@@ -3357,6 +3380,7 @@ class MainWindow(QMainWindow, Async):
             if error:
                 self.status.setText('Общая папка недоступна: ' + error_text(error) + '. Проверьте путь в «Настройки → Подключение…» и нажмите «Обновить».')
                 return
+            self.uot_snapshot = None
             self.store = store
             self.record_activity()
             self.private_chats.start(store)
@@ -4530,20 +4554,38 @@ class MainWindow(QMainWindow, Async):
         return self.installation_base or Path(__file__).resolve().parent.parent
 
     def render_uot(self, snapshot):
-        project, updated, tasks = (snapshot[key] for key in ('project', 'updated', 'tasks'))
-        self.uot_project = project
+        self.uot_snapshot = snapshot
+        self.uot_project = snapshot['project']
+        self.render_uot_tasks()
+
+    def render_uot_tasks(self):
+        if self.uot_snapshot is None:
+            return
+        project, updated, all_tasks = (self.uot_snapshot[key] for key in ('project', 'updated', 'tasks'))
+        query = self.uot_search.text().strip().lstrip('#').casefold()
+        kind = self.uot_kind.currentText() if self.uot_kind.currentIndex() else ''
+        overdue = self.uot_overdue.isChecked()
+        today = dt.date.today()
+        tasks = [task for task in all_tasks
+                 if all(term in f"{task['id']} {task['title']}".casefold() for term in query.split())
+                 and (not kind or uot_kind(task) == kind)
+                 and (not overdue or uot_overdue(task, today))]
         if not project:
             info = 'Администратор ещё не настроил проект УОТ.'
         elif not updated:
             info = 'Администратор ещё не выгружал задачи из проекта «{}».'.format(project['name'])
-        elif not tasks:
+        elif not all_tasks:
             info = 'В проекте «{}» нет задач, назначенных вам.'.format(project['name'])
+        elif not tasks:
+            info = 'Задачи по выбранным фильтрам не найдены.'
+        elif len(tasks) != len(all_tasks):
+            info = 'Проект «{}» · Показано: {} из {}'.format(project['name'], len(tasks), len(all_tasks))
         else:
             info = 'Проект «{}» · Задач: {}'.format(project['name'], len(tasks))
         if updated:
             info += '\nОбновлено: ' + date_text(updated, True, self.timezone)
         self.uot_info.setText(info)
-        self.uot_board.set_tasks(tasks, self.redmine_statuses)
+        self.uot_board.set_tasks(tasks, self.redmine_statuses, project['name'] if project else '')
         self.uot_timeline.set_tasks(tasks)
         self.uot_list.set_entries((task['id'], (f"#{task['id']}", task['title'], task['status'] or '—',
                                               date_text(task['due_date']) if task['due_date'] else '—',

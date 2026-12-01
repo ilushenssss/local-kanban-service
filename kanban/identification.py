@@ -162,7 +162,7 @@ class IdentificationCards(QListWidget):
         super().keyPressEvent(event)
 
 
-def project_card_column(title, delegate, minimum_width=210, list_type=QListWidget, *, tone=0):
+def project_card_column(title, delegate, minimum_width=210, list_type=QListWidget, *, tone=0, header_height=56):
     panel = QWidget()
     panel.setObjectName('ColumnPanel')
     panel.setAttribute(Qt.WA_StyledBackground)
@@ -174,7 +174,7 @@ def project_card_column(title, delegate, minimum_width=210, list_type=QListWidge
     heading.setObjectName('ColumnTitle')
     heading.setTextFormat(Qt.PlainText)
     heading.setWordWrap(True)
-    heading.setMinimumHeight(56)
+    heading.setMinimumHeight(header_height)
     header = QHBoxLayout()
     dot = QLabel()
     dot.setFixedSize(8, 8)

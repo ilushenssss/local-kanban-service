@@ -2762,7 +2762,7 @@ assert window.isVisible()
         from types import SimpleNamespace
         from unittest.mock import Mock
         from datetime import date
-        from kanban.uot import UotCard, UotTaskDialog
+        from kanban.uot import UotCard, UotTaskDialog, uot_kind
 
         if not find_spec('redminelib'):
             self.skipTest('python-redmine is optional')
@@ -2808,7 +2808,9 @@ assert window.isVisible()
             {'id': 102, 'project': {'id': 42}, 'assigned_to': {'id': 2}, 'subject': 'Задача сотрудника',
              'status': {'name': 'В работе'}, 'due_date': '2026-12-10', 'priority': {'name': 'Высокий'},
              'start_date': '2026-12-10', 'created_on': '2026-11-25T10:00:00Z',
-             'description': 'Подробное описание из Redmine', 'done_ratio': 35},
+             'tracker': {'name': 'Проверка'},
+             'description': 'Подробное описание из Redmine\n## Цель: проверить выгрузку\nШаги\nОткрыть задачу',
+             'done_ratio': 35},
             {'id': 103, 'project': {'id': 88}, 'assigned_to': {'id': 2}, 'subject': 'Чужой проект'},
             {'id': 104, 'project': {'id': 42}, 'assigned_to': {'id': 3}, 'subject': 'Задача группы'},
             {'id': 105, 'project': {'id': 42}, 'subject': 'Задача без исполнителя'},
@@ -2835,6 +2837,7 @@ assert window.isVisible()
         self.assertEqual(cards.count(), 1)
         self.assertEqual(cards.item(0).data(Qt.UserRole)['id'], 102)
         self.assertIsInstance(cards.itemDelegate(), UotCard)
+        self.assertEqual(uot_kind(cards.item(0).data(Qt.UserRole)), 'Проверить')
         self.assertIn('Начало: 10.12.2026', cards.item(0).toolTip())
         self.assertIn('Иван Петров', cards.item(0).text())
         self.assertIn('Высокий', cards.item(0).text())
@@ -2848,7 +2851,13 @@ assert window.isVisible()
         detail = reader.uot_dialog
         body = next(field for field in detail.findChildren(QPlainTextEdit) if field.accessibleName() == 'Описание')
         self.assertTrue(body.isReadOnly())
-        self.assertEqual(body.toPlainText(), 'Подробное описание из Redmine')
+        self.assertFalse(body.isVisible())
+        self.assertIn('проверить выгрузку', [label.text() for label in detail.findChildren(QLabel)])
+        next(button for button in detail.findChildren(QPushButton) if button.text() == 'Исходный текст Redmine').click()
+        self.assertTrue(body.isVisible())
+        self.assertEqual(body.toPlainText(), issues[1]['description'])
+        next(button for button in detail.findChildren(QPushButton) if button.text() == 'Копировать описание').click()
+        self.assertEqual(APP.clipboard().text(), issues[1]['description'])
         self.assertIn('35%', [label.text() for label in detail.findChildren(QLabel)])
         with patch('kanban.ui.QDesktopServices.openUrl', return_value=True) as open_url:
             next(button for button in detail.findChildren(QPushButton) if button.text() == 'Открыть в Redmine').click()
@@ -2869,6 +2878,15 @@ assert window.isVisible()
         self.assertEqual([chart.item(0, col).text() for col in (1, 2)], ['10.12.2026', '10.12.2026'])
         self.assertEqual(chart.item(0, 3).data(Qt.UserRole + 1), (date(2026, 12, 10),) * 4)
         self.assertEqual(chart.item(1, 3).text(), 'Нужны обе даты')
+        reader.uot_search.setText('#100')
+        self.assertEqual(chart.rowCount(), 1)
+        self.assertTrue(chart.item(0, 0).text().startswith('#100'))
+        reader.uot_kind.setCurrentText('Проверить')
+        self.assertEqual(chart.rowCount(), 0)
+        reader.uot_search.clear()
+        self.assertEqual(chart.rowCount(), 1)
+        self.assertTrue(chart.item(0, 0).text().startswith('#102'))
+        reader.uot_kind.setCurrentIndex(0)
         chart.setCurrentCell(0, 3)
         QTest.keyClick(chart, Qt.Key_Return)
         wait_for(lambda: isinstance(reader.uot_dialog, UotTaskDialog))

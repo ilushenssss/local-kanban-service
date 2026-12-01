@@ -204,6 +204,8 @@ QMenu::item:selected { background: %(selection)s; color: %(selected_text)s; }
 QLabel#FactChip[tone="green"] { color: %(green_text)s; background: %(green_surface)s; }
 QLabel#FactChip[tone="yellow"] { color: %(yellow_text)s; background: %(yellow_surface)s; }
 QLabel#FactChip[tone="red"] { color: %(red_text)s; background: %(red_surface)s; }
+QPlainTextEdit#UotDescription { background: %(background)s; border-color: transparent; padding: 2px; }
+QPlainTextEdit#UotDescription:focus { border-color: %(accent)s; }
 QLineEdit, QTextEdit, QPlainTextEdit, QComboBox, QDateEdit, QSpinBox, QListWidget {
  background: %(background)s; border: 1px solid %(field_border)s; border-radius: 8px; padding: 7px 10px;
  selection-background-color: %(selection)s; selection-color: %(selected_text)s; }
