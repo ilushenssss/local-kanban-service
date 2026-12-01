@@ -1,0 +1,237 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Карточка ТИ · HTML-прототип TeamSync</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --canvas: #f0f3f5;
+      --surface: #fff;
+      --text: #17262d;
+      --muted: #536670;
+      --line: #dce4e8;
+      --accent: #006e66;
+      --badge: #e7eff0;
+      --badge-text: #205454;
+      --done: #3b9f84;
+      --coding: #e6ab4e;
+      --error: #a12121;
+      --tone-green: #236449;
+      --tone-yellow: #875400;
+      --tone-red: #a12121;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --canvas: #18272d;
+        --surface: #203138;
+        --text: #ebf3f5;
+        --muted: #aac0c9;
+        --line: #3a505a;
+        --accent: #087a70;
+        --badge: #23483f;
+        --badge-text: #a2dfcf;
+        --error: #ffb8ba;
+        --tone-green: #a2dfb6;
+        --tone-yellow: #ffd791;
+        --tone-red: #ffb8ba;
+      }
+    }
+    *, *::before, *::after { box-sizing: border-box; }
+    [hidden] { display: none; }
+    body {
+      margin: 0;
+      background: var(--canvas);
+      color: var(--text);
+      font: 1rem/1.5 "Segoe UI", Inter, Arial, sans-serif;
+    }
+    .top {
+      background: #14272e;
+      color: #ebf3f5;
+      padding: 14px max(16px, calc((100% - 1020px) / 2));
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      gap: 6px 16px;
+    }
+    .top span { color: #aac0c9; font-size: .88rem; }
+    main {
+      max-width: 1052px;
+      margin: auto;
+      padding: clamp(16px, 4vw, 40px) 16px;
+    }
+    .card, .panel {
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: 8px;
+    }
+    .identity { padding: clamp(16px, 3vw, 28px); border-bottom: 1px solid var(--line); }
+    .meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+    .number { font-weight: 700; font-variant-numeric: tabular-nums; }
+    .badge {
+      width: fit-content;
+      border-radius: 5px;
+      padding: 3px 8px;
+      background: var(--badge);
+      color: var(--badge-text);
+      font-size: .85rem;
+    }
+    h1 { margin: 10px 0 0; font-size: clamp(1.3rem, 3.5vw, 1.8rem); line-height: 1.24; }
+    h2 { margin: 0; font-size: 1rem; }
+    .grid {
+      display: grid;
+      gap: 12px;
+      grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+      padding: 12px;
+      background: var(--canvas);
+    }
+    .panel { padding: 16px; }
+    .progress-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 12px; }
+    .progress-head output { font-weight: 700; font-variant-numeric: tabular-nums; }
+    .track {
+      display: flex;
+      height: 9px;
+      overflow: hidden;
+      border-radius: 5px;
+      margin-top: 12px;
+      background: var(--canvas);
+    }
+    .done { background: var(--done); }
+    .coding { background: var(--coding); }
+    .legend { color: var(--muted); font-size: .85rem; margin: 8px 0 0; }
+    form {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 10px;
+      margin-top: 16px;
+      border-top: 1px solid var(--line);
+      padding-top: 15px;
+    }
+    label { display: flex; flex-direction: column; font-size: .9rem; gap: 4px; }
+    input, button { font: inherit; border-radius: 6px; min-height: 36px; }
+    input { width: 100%; margin-top: auto; padding: 4px 8px; border: 1px solid var(--line); background: var(--surface); color: var(--text); }
+    button { justify-self: start; padding: 6px 14px; border: 0; background: var(--accent); color: #fff; cursor: pointer; }
+    button:disabled { opacity: .7; cursor: wait; }
+    :focus-visible { outline: 2px solid var(--badge-text); outline-offset: 2px; }
+    .actions { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+    .feedback { font-size: .85rem; margin: 0; color: var(--muted); }
+    .feedback[data-error="true"] { color: var(--error); }
+    ul { list-style: none; padding: 0; margin: 8px 0 0; }
+    li { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; justify-content: space-between; padding: 8px 0; }
+    li + li { border-top: 1px solid var(--line); }
+    .badge[data-tone="green"] { color: var(--tone-green); background: var(--surface); border: 1px solid var(--line); }
+    .badge[data-tone="yellow"] { color: var(--tone-yellow); background: var(--surface); border: 1px solid var(--line); }
+    .badge[data-tone="red"] { color: var(--tone-red); background: var(--surface); border: 1px solid var(--line); }
+    .source { color: var(--muted); font-size: .85rem; margin: 0; padding: 10px 16px; }
+    @media (max-width: 640px) { .grid { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+  <header class="top">
+    <strong>TeamSync</strong>
+    <span>HTML-прототип</span>
+  </header>
+  <main>
+    <article class="card" aria-labelledby="title">
+      <header class="identity">
+        <div class="meta">
+          <span class="number" id="number"></span>
+          <span class="badge" id="column" hidden></span>
+        </div>
+        <h1 id="title">Карточка ТИ</h1>
+      </header>
+      <div class="grid">
+        <section class="panel" aria-labelledby="progress-heading">
+          <div class="progress-head">
+            <h2 id="progress-heading">Прогресс КРИС_ТИ</h2>
+            <output id="score" for="total done coding">—</output>
+          </div>
+          <div class="track" aria-hidden="true"><div class="done" id="bar-done"></div><div class="coding" id="bar-coding"></div></div>
+          <p class="legend" id="legend"></p>
+          <form id="progress">
+            <label>Всего <input id="total" name="total" type="number" min="0" max="100" step="1" value="6" required></label>
+            <label>Выполнено <input id="done" name="done" type="number" min="0" max="100" step="1" value="2" required></label>
+            <label>В кодировании <input id="coding" name="coding" type="number" min="0" max="100" step="1" value="1" required></label>
+            <div class="actions">
+              <button type="submit">Пересчитать</button>
+              <p class="feedback" id="feedback" role="status">Загрузка из Python…</p>
+            </div>
+          </form>
+        </section>
+        <section class="panel" aria-labelledby="approval-heading">
+          <h2 id="approval-heading">Согласования отделов</h2>
+          <ul id="approvals"></ul>
+        </section>
+      </div>
+      <p class="source">Демонстрационные данные · расчёт выполняет <code>kanban.redmine</code></p>
+    </article>
+    <noscript>Включите JavaScript для вызова локального Python.</noscript>
+  </main>
+  <script>
+    const byId = (id) => document.getElementById(id);
+    const form = byId("progress");
+    const submit = form.querySelector("button");
+    const feedback = byId("feedback");
+
+    function render(data) {
+      byId("number").textContent = data.number;
+      byId("column").textContent = data.column;
+      byId("column").hidden = false;
+      byId("title").textContent = data.title;
+      byId("score").textContent = data.progress;
+      byId("bar-done").style.width = `${data.total ? 100 * data.done / data.total : 0}%`;
+      byId("bar-coding").style.width = `${data.total ? 100 * data.coding / data.total : 0}%`;
+      byId("legend").textContent = `Выполнено ${data.done} · В кодировании ${data.coding} · Осталось ${data.total - data.done - data.coding}`;
+
+      const rows = data.approvals.map((approval) => {
+        const row = document.createElement("li");
+        const department = document.createElement("span");
+        const status = document.createElement("span");
+        department.textContent = approval.department;
+        status.textContent = approval.status;
+        status.className = "badge";
+        status.dataset.tone = approval.tone;
+        row.append(department, status);
+        return row;
+      });
+      byId("approvals").replaceChildren(...rows);
+    }
+
+    async function calculate() {
+      if (submit.disabled) return;
+      submit.disabled = true;
+      feedback.dataset.error = "false";
+      feedback.textContent = "Расчёт в Python…";
+      try {
+        const query = new URLSearchParams(new FormData(form));
+        const response = await fetch(`/api/ti?${query}`);
+        const result = await response.json();
+        if (!response.ok) {
+          feedback.dataset.error = "true";
+          feedback.textContent = result.error || "Python вернул ошибку.";
+          return;
+        }
+        render(result);
+        feedback.textContent = "Результат получен из Python.";
+      } catch {
+        feedback.dataset.error = "true";
+        feedback.textContent = "Связь с Python потеряна. Проверьте запуск serve.py и повторите.";
+      } finally {
+        submit.disabled = false;
+      }
+    }
+
+    if (location.protocol === "file:") {
+      submit.disabled = true;
+      feedback.textContent = "Запустите serve.py и откройте адрес из терминала.";
+    } else {
+      form.addEventListener("submit", (event) => {
+        event.preventDefault();
+        calculate();
+      });
+      calculate();
+    }
+  </script>
+</body>
+</html>
