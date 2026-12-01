@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 from support import add_active_user
-from kanban.store import Store, Conflict, AccessDenied
+from kanban.store import Store, SCHEMA_VERSION, Conflict, AccessDenied
 from kanban.presentation import task_notification_text
 
 
@@ -167,7 +167,7 @@ class TaskNotificationsTest(unittest.TestCase):
         upgraded = Store(self.creator.folder, 'alice')
         self.assertEqual(upgraded.task_updates(0)['events'], [])
         with upgraded.connection() as c:
-            self.assertEqual(c.execute('PRAGMA user_version').fetchone()[0], 15)
+            self.assertEqual(c.execute('PRAGMA user_version').fetchone()[0], SCHEMA_VERSION)
             self.assertEqual(c.execute('SELECT COUNT(*) FROM task_history').fetchone()[0], count)
             self.assertFalse(c.execute('PRAGMA foreign_key_check').fetchall())
         current = self.creator.detail(task)

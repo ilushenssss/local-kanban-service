@@ -7,7 +7,7 @@ import sqlite3
 import tempfile
 import unittest
 from support import add_active_user
-from kanban.store import Store, Conflict, Busy, AccessDenied
+from kanban.store import SCHEMA_VERSION, Store, Conflict, Busy, AccessDenied
 from unittest.mock import patch
 from tools.restore import restore
 
@@ -619,7 +619,7 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(upgraded.detail(task['id'])['title'], task['title'])
         upgraded.team_send('После обновления')
         with upgraded.connection() as c:
-            self.assertEqual(c.execute('PRAGMA user_version').fetchone()[0], 15)
+            self.assertEqual(c.execute('PRAGMA user_version').fetchone()[0], SCHEMA_VERSION)
             self.assertFalse(c.execute('PRAGMA foreign_key_check').fetchall())
 
     def test_create_and_history(self):

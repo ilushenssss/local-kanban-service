@@ -8887,8 +8887,8 @@ rqCbX3Et/vJrvwOXXnQR9vf3QUR5GIYvMvP/JCq/debM3q9ffPHFf0hEKKUslvkA8P8AoWg6ZF89u8cA
           values.map(row => Object.fromEntries(columns.map((name, index) => [name, row[index]]))));
       }
       db.run("PRAGMA query_only=ON");
-      if (rows("PRAGMA user_version")[0].user_version !== 15) {
-        throw new Error("Для просмотра требуется база TeamSync версии 15.");
+      if (![15, 16].includes(rows("PRAGMA user_version")[0].user_version)) {
+        throw new Error("Для просмотра требуется база TeamSync версии 15 или 16.");
       }
       if (!rows("SELECT 1 FROM users WHERE role='admin' LIMIT 1").length) {
         throw new Error("В базе TeamSync не назначен администратор.");

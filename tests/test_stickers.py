@@ -1,5 +1,6 @@
-from unittest.mock import patch
 from pathlib import Path
+import hashlib
+import json
 import tempfile
 import sqlite3
 import unittest
@@ -20,6 +21,19 @@ def image_bytes(width=900, height=450, fmt='PNG'):
     buffer.open(QIODevice.WriteOnly)
     assert image.save(buffer, fmt)
     return bytes(data)
+
+
+def add_legacy_sticker(store, board_id):
+    png, width, height = prepare_sticker(image_bytes())
+    with sqlite3.connect(store.db) as c:
+        mid = c.execute("INSERT INTO team_messages(user_id,body,created_at,kind,board_id) "
+                        "VALUES(?,'','2026-01-01T00:00:00Z','sticker',?)", (store.profile()['id'], board_id)).lastrowid
+        name = f'legacy-{mid}.png'
+        c.execute('INSERT INTO team_stickers(message_id,stored_name,sha256,size,width,height) VALUES(?,?,?,?,?,?)',
+                  (mid, name, hashlib.sha256(png).hexdigest(), len(png), width, height))
+    path = store.folder / 'attachments' / name
+    path.write_bytes(png)
+    return mid, path, png
 
 
 class StickersTest(unittest.TestCase):
@@ -110,12 +124,16 @@ class StickersTest(unittest.TestCase):
         mid = upgraded.team_send_sticker(image_bytes())
         self.assertTrue(upgraded.team_sticker(mid).startswith(b'\x89PNG'))
 
-    def test_interrupted_file_write_does_not_publish_message(self):
-        with patch('kanban.store.os.replace', side_effect=OSError('SMB unavailable')):
-            with self.assertRaises(OSError):
-                self.store.team_send_sticker(image_bytes(), 'interrupted')
+    def test_failed_image_insert_rolls_back_message(self):
+        with sqlite3.connect(self.store.db) as c:
+            c.execute("CREATE TRIGGER reject_sticker BEFORE INSERT ON team_stickers "
+                      "BEGIN SELECT RAISE(ABORT,'image insert failed'); END")
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.store.team_send_sticker(image_bytes(), 'interrupted')
         self.assertEqual(self.store.team_chat()['messages'], [])
-        self.assertEqual(list((self.store.folder / 'attachments').glob('*.partial')), [])
+        self.assertEqual(list((self.store.folder / 'attachments').iterdir()), [])
+        with sqlite3.connect(self.store.db) as c:
+            c.execute('DROP TRIGGER reject_sticker')
         self.store.team_send_sticker(image_bytes(), 'interrupted')
         self.assertEqual(len(self.store.team_chat()['messages']), 1)
 
@@ -131,16 +149,45 @@ class StickersTest(unittest.TestCase):
         self.assertEqual(len(messages['messages']), 1)
         self.assertEqual(messages['messages'][0]['kind'], 'sticker')
         data = bob.team_sticker(mid)
+        self.assertEqual(list((self.store.folder / 'attachments').iterdir()), [])
         bob.team_mark_read(mid)
         self.assertEqual(bob.team_chat()['unread'], 0)
         backup = self.store.backup(self.root / 'backups')
         restore(backup, self.root / 'restored')
         restored = Store(self.root / 'restored', 'bob')
         self.assertEqual(restored.team_sticker(mid), data)
-        with self.store.connection() as c:
-            name = c.execute('SELECT stored_name FROM team_stickers').fetchone()[0]
-        (self.store.folder / 'attachments' / name).write_bytes(b'broken')
+        with sqlite3.connect(self.store.db) as c:
+            c.execute('UPDATE team_stickers SET image_png=? WHERE message_id=?', (b'broken', mid))
         with self.assertRaises(IOError):
             bob.team_sticker(mid)
         with self.assertRaises(IOError):
             self.store.backup(self.root / 'backups')
+        with sqlite3.connect(Path(backup) / 'kanban.db') as c:
+            c.execute('UPDATE team_stickers SET image_png=? WHERE message_id=?', (b'broken', mid))
+        with self.assertRaisesRegex(ValueError, 'Повреждён стикер'):
+            restore(backup, self.root / 'corrupt')
+
+    def test_v15_file_sticker_survives_upgrade_and_mixed_backup(self):
+        original_dir = self.store.folder
+        old_mid, old_path, png = add_legacy_sticker(self.store, self.bid)
+        with sqlite3.connect(self.store.db) as c:
+            c.execute('ALTER TABLE team_stickers DROP COLUMN image_png')
+            c.execute('DELETE FROM schema_migrations WHERE version=16')
+            c.execute('PRAGMA user_version=15')
+        legacy_backup = self.root / 'legacy-backup'
+        (legacy_backup / 'attachments').mkdir(parents=True)
+        (legacy_backup / 'kanban.db').write_bytes((original_dir / 'kanban.db').read_bytes())
+        (legacy_backup / 'attachments' / old_path.name).write_bytes(png)
+        (legacy_backup / 'manifest.json').write_text(json.dumps({old_path.name: hashlib.sha256(png).hexdigest()}))
+        (legacy_backup / 'VERIFIED').touch()
+        copied_dir = self.root / 'upgrade-copy'
+        restore(legacy_backup, copied_dir)
+        upgraded = Store(copied_dir, 'alice')
+        self.assertEqual(upgraded.team_sticker(old_mid), png)
+        mid = upgraded.team_send_sticker(png, board_id=self.bid)
+        self.assertEqual([path.name for path in (copied_dir / 'attachments').iterdir()], [old_path.name])
+        backup = Path(upgraded.backup(self.root / 'mixed-backups'))
+        self.assertEqual(list(json.loads((backup / 'manifest.json').read_text())), [old_path.name])
+        restore(backup, self.root / 'mixed-restored')
+        restored = Store(self.root / 'mixed-restored', 'bob')
+        self.assertEqual([restored.team_sticker(i) for i in (old_mid, mid)], [png, png])

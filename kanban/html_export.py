@@ -41,8 +41,8 @@ class ReadonlyBoards(Store):
         with self.connection() as connection:
             connection.execute('BEGIN')
             version = connection.execute('PRAGMA user_version').fetchone()[0]
-            if version != SCHEMA_VERSION:
-                raise ValueError(f'Версия базы v{version}. Для выгрузки нужна база TeamSync v{SCHEMA_VERSION}.')
+            if not 15 <= version <= SCHEMA_VERSION:
+                raise ValueError(f'Версия базы v{version}. Для выгрузки нужна база TeamSync v15–v{SCHEMA_VERSION}.')
             actor = self.actor(connection)
             boards = []
             for board in self.visible_boards(connection, actor):

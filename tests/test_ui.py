@@ -823,16 +823,11 @@ assert window.isVisible()
         m.view_sticker(QUrl('sticker:1'))
 
     def test_missing_sticker_does_not_block_reading_and_can_be_reloaded(self):
-        from test_stickers import image_bytes
+        from test_stickers import add_legacy_sticker
 
         member = Store(self.store.folder, 'colleague')
-        sticker_id = self.store.team_send_sticker(image_bytes(), board_id=self.bid)
+        sticker_id, path, data = add_legacy_sticker(self.store, self.bid)
         latest = self.store.team_send('Сообщение после стикера', board_id=self.bid)
-        with self.store.connection() as connection:
-            filename = connection.execute('SELECT stored_name FROM team_stickers WHERE message_id=?',
-                                          (sticker_id,)).fetchone()[0]
-        path = self.store.folder / 'attachments' / filename
-        data = path.read_bytes()
         path.unlink()
         self.assertEqual(member.team_chat(board_id=self.bid)['unread'], 2)
 

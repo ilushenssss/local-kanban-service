@@ -3,7 +3,7 @@ import sqlite3
 import tempfile
 import unittest
 from support import add_active_user
-from kanban.store import Store, SCHEMA, AccessDenied
+from kanban.store import Store, SCHEMA, SCHEMA_VERSION, AccessDenied
 from test_stickers import image_bytes
 
 
@@ -114,5 +114,5 @@ class PersonalBoardsTest(unittest.TestCase):
         self.assertEqual(migrated.boards()[0]['personal'], 0)
         self.assertEqual(migrated.boards()[0]['name'], 'Рабочая')
         with migrated.connection() as c:
-            self.assertEqual(c.execute('PRAGMA user_version').fetchone()[0], 15)
+            self.assertEqual(c.execute('PRAGMA user_version').fetchone()[0], SCHEMA_VERSION)
             self.assertFalse(c.execute('PRAGMA foreign_key_check').fetchall())

@@ -18,7 +18,14 @@ def restore(source, destination):
         if c.execute('PRAGMA integrity_check').fetchone()[0] != 'ok' or c.execute('PRAGMA foreign_key_check').fetchall():
             raise ValueError('База повреждена')
         expected = dict(c.execute('SELECT stored_name,sha256 FROM attachments'))
-        if c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='team_stickers'").fetchone():
+        sticker_columns = {row[1] for row in c.execute('PRAGMA table_info(team_stickers)')}
+        if 'image_png' in sticker_columns:
+            for data, size, digest in c.execute(
+                    'SELECT image_png,size,sha256 FROM team_stickers WHERE image_png IS NOT NULL'):
+                if not isinstance(data, bytes) or len(data) != size or hashlib.sha256(data).hexdigest() != digest:
+                    raise ValueError('Повреждён стикер в резервной базе')
+            expected.update(c.execute('SELECT stored_name,sha256 FROM team_stickers WHERE image_png IS NULL'))
+        elif sticker_columns:
             expected.update(c.execute('SELECT stored_name,sha256 FROM team_stickers'))
     manifest = json.loads((source / 'manifest.json').read_text(encoding='utf-8'))
     if expected != manifest:

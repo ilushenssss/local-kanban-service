@@ -16,7 +16,7 @@ from . import bugzilla
 from .redmine import TI_NUMBER, basis_number, column_name, issue_label, status_key, ti_sort_key, uot_cancelled, validate_url
 
 
-SCHEMA_VERSION = 15
+SCHEMA_VERSION = 16
 ACTIVITY_INTERVAL_SECONDS = 60
 CHAT_TYPING_SECONDS = 7
 BOARD_TASK_EDITOR = 'task_editor'
@@ -126,7 +126,6 @@ class Store:
                     c.execute('PRAGMA user_version=3')
                 if 'kind' not in {r[1] for r in c.execute('PRAGMA table_info(team_messages)')}:
                     c.execute("ALTER TABLE team_messages ADD COLUMN kind TEXT NOT NULL DEFAULT 'text' CHECK(kind IN ('text','sticker'))")
-                    c.execute('CREATE TABLE IF NOT EXISTS team_stickers(message_id INTEGER PRIMARY KEY REFERENCES team_messages(id), stored_name TEXT NOT NULL UNIQUE, sha256 TEXT NOT NULL, size INTEGER NOT NULL, width INTEGER NOT NULL, height INTEGER NOT NULL)')
                 c.execute('INSERT OR IGNORE INTO schema_migrations VALUES(4,?)', (now(),))
                 if 'board_id' not in {r[1] for r in c.execute('PRAGMA table_info(team_messages)')}:
                     c.execute('ALTER TABLE team_messages ADD COLUMN board_id INTEGER REFERENCES boards(id)')
@@ -200,6 +199,15 @@ class Store:
                         c.execute("ALTER TABLE redmine_links ADD COLUMN source TEXT NOT NULL DEFAULT 'legacy'")
                     c.execute('INSERT OR IGNORE INTO schema_migrations VALUES(15,?)', (now(),))
                     c.execute('PRAGMA user_version=15')
+                if version < 16:
+                    c.execute('''CREATE TABLE IF NOT EXISTS team_stickers(
+                        message_id INTEGER PRIMARY KEY REFERENCES team_messages(id),
+                        stored_name TEXT NOT NULL UNIQUE, sha256 TEXT NOT NULL, size INTEGER NOT NULL,
+                        width INTEGER NOT NULL, height INTEGER NOT NULL, image_png BLOB)''')
+                    if 'image_png' not in {row[1] for row in c.execute('PRAGMA table_info(team_stickers)')}:
+                        c.execute('ALTER TABLE team_stickers ADD COLUMN image_png BLOB')
+                    c.execute('INSERT OR IGNORE INTO schema_migrations VALUES(16,?)', (now(),))
+                    c.execute('PRAGMA user_version=16')
                 c.execute("""CREATE TRIGGER IF NOT EXISTS restrict_new_users
                     AFTER INSERT ON users
                     WHEN NEW.restricted=0 AND NEW.role<>'admin' AND EXISTS(SELECT 1 FROM users WHERE role='admin')
@@ -1357,23 +1365,12 @@ class Store:
             board_id = self.chat_board(c, board_id)
         png, width, height = prepare_sticker(png)
         digest = hashlib.sha256(png).hexdigest()
-        request_id = request_id or uuid.uuid4().hex
-        name = 'team-' + hashlib.sha256((self.login + ':' + request_id).encode()).hexdigest() + '.png'
         def apply(c, uid):
-            target = self.folder / 'attachments' / name
-            temporary = target.with_suffix('.partial')
-            try:
-                with temporary.open('wb') as dst:
-                    dst.write(png)
-                    dst.flush()
-                    os.fsync(dst.fileno())
-                os.replace(str(temporary), str(target))
-                mid = c.execute("INSERT INTO team_messages(user_id,body,created_at,kind,board_id) VALUES(?,'',?,'sticker',?)", (uid, now(), board_id)).lastrowid
-                c.execute('INSERT INTO team_stickers VALUES(?,?,?,?,?,?)', (mid, name, digest, len(png), width, height))
-                return mid
-            finally:
-                if temporary.exists():
-                    temporary.unlink()
+            mid = c.execute("INSERT INTO team_messages(user_id,body,created_at,kind,board_id) "
+                            "VALUES(?,'',?,'sticker',?)", (uid, now(), board_id)).lastrowid
+            c.execute('INSERT INTO team_stickers(message_id,stored_name,sha256,size,width,height,image_png) '
+                      'VALUES(?,?,?,?,?,?,?)', (mid, f'inline:{mid}', digest, len(png), width, height, png))
+            return mid
         return self.write('team_sticker', [board_id, digest], apply, request_id)
 
     def standard_stickers(self):
@@ -1411,16 +1408,23 @@ class Store:
 
     def team_sticker(self, message_id):
         with self.connection() as c:
+            c.execute('BEGIN')
             row = c.execute('SELECT s.*,m.board_id FROM team_stickers s JOIN team_messages m ON m.id=s.message_id WHERE message_id=?', (message_id,)).fetchone()
             if not row:
                 raise ValueError('Стикер не найден')
             self.chat_board(c, row['board_id'])
-            path = self.folder / 'attachments' / row['stored_name']
-            with path.open('rb') as src:
-                data = src.read(2 * 1024 * 1024 + 1)
-            if len(data) != row['size'] or hashlib.sha256(data).hexdigest() != row['sha256']:
-                raise IOError('Контрольная сумма стикера не совпадает')
-            return data
+            data = row['image_png']
+            if data is None:
+                path = self.folder / 'attachments' / row['stored_name']
+                with path.open('rb') as src:
+                    data = src.read(2 * 1024 * 1024 + 1)
+            return self.checked_sticker(data, row['size'], row['sha256'])
+
+    @staticmethod
+    def checked_sticker(data, size, digest):
+        if not isinstance(data, bytes) or len(data) != size or hashlib.sha256(data).hexdigest() != digest:
+            raise IOError('Контрольная сумма стикера не совпадает')
+        return data
 
     def team_mark_read(self, message_id, board_id=None):
         with self.connection() as c:
@@ -2275,9 +2279,13 @@ class Store:
                 c.backup(dest)
                 if dest.execute('PRAGMA integrity_check').fetchone()[0] != 'ok' or dest.execute('PRAGMA foreign_key_check').fetchall():
                     raise IOError('Проверка резервной базы не пройдена')
+                for data, size, digest in dest.execute(
+                        'SELECT image_png,size,sha256 FROM team_stickers WHERE image_png IS NOT NULL'):
+                    self.checked_sticker(data, size, digest)
             (target / 'attachments').mkdir()
             manifest = {}
-            for r in c.execute('SELECT stored_name,sha256 FROM attachments UNION ALL SELECT stored_name,sha256 FROM team_stickers'):
+            for r in c.execute('SELECT stored_name,sha256 FROM attachments UNION ALL '
+                               'SELECT stored_name,sha256 FROM team_stickers WHERE image_png IS NULL'):
                 name = r['stored_name']
                 shutil.copyfile(str(self.folder / 'attachments' / name), str(target / 'attachments' / name))
                 digest = hashlib.sha256((target / 'attachments' / name).read_bytes()).hexdigest()
