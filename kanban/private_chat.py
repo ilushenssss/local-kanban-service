@@ -604,6 +604,7 @@ class PrivateChats(QObject):
     read_received = pyqtSignal(object, 'qint64', object)
     typing_received = pyqtSignal(object, 'qint64', bool)
     unread_changed = pyqtSignal(int)
+    incoming_message = pyqtSignal('qint64', str)
 
     def __init__(self, window):
         super().__init__(window)
@@ -721,6 +722,13 @@ class PrivateChats(QObject):
         dialog = self.window_dialog()
         dialog.show_conversation(next(iter(dialog.unread), None))
 
+    def unread_count(self, user_id):
+        return self.dialog.unread.get(user_id, 0) if self.dialog else 0
+
+    def open_notification(self, user_id):
+        if self.dialog and user_id in self.dialog.conversations:
+            self.dialog.show_conversation(user_id)
+
     def open(self, user_id, name):
         chat = self.conversation(user_id, name)
         if self.dialog.stack.currentWidget() is chat:
@@ -735,6 +743,7 @@ class PrivateChats(QObject):
             self.dialog.mark_unread(user_id)
             chat.timeline.append_message(content, outgoing=False)
             QTimer.singleShot(0, self.dialog.mark_current_read)
+            self.incoming_message.emit(user_id, name)
 
     def send_receipts(self, user_id):
         chat = self.dialog.conversations[user_id]

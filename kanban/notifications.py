@@ -21,6 +21,8 @@ class Notifications(QObject):
         self.loading = False
         self.last_board = None
         self.last_task = None
+        self.last_private = None
+        self.private_pending = {}
         self.task_cursor = None
         self.task_pending = []
         self.inbox = None
@@ -47,6 +49,10 @@ class Notifications(QObject):
         self.task_timer.setSingleShot(True)
         self.task_timer.setInterval(1200)
         self.task_timer.timeout.connect(self.flush_tasks)
+        self.private_timer = QTimer(self)
+        self.private_timer.setSingleShot(True)
+        self.private_timer.setInterval(1200)
+        self.private_timer.timeout.connect(self.flush_private)
         self.poll_timer = QTimer(self)
         self.poll_timer.setInterval(3000)
         self.poll_timer.timeout.connect(self.poll)
@@ -58,6 +64,9 @@ class Notifications(QObject):
     def tasks_enabled(self):
         return self.settings.value('notifications/tasks', True, type=bool)
 
+    def private_enabled(self):
+        return self.settings.value('notifications/private_chats', True, type=bool)
+
     def background(self):
         return self.available and self.settings.value('notifications/close_to_tray', True, type=bool)
 
@@ -66,6 +75,11 @@ class Notifications(QObject):
         action.setCheckable(True)
         action.setChecked(self.enabled())
         action.toggled.connect(lambda value: self.settings.setValue('notifications/enabled', value))
+        private = menu.addAction('Уведомления личных переписок')
+        private.setCheckable(True)
+        private.setChecked(self.private_enabled())
+        private.toggled.connect(lambda value: self.settings.setValue('notifications/private_chats', value))
+        menu.aboutToShow.connect(lambda: private.setChecked(self.private_enabled()))
         tasks = menu.addAction('Уведомления об изменениях задач')
         tasks.setCheckable(True)
         tasks.setChecked(self.tasks_enabled())
@@ -109,6 +123,10 @@ class Notifications(QObject):
     def open_notification(self):
         if getattr(self.window, 'access_restricted', False):
             self.restore_window()
+            return
+        if self.last_private is not None:
+            self.restore_window()
+            self.window.private_chats.open_notification(self.last_private)
             return
         if self.last_task is not None:
             self.restore_window()
@@ -309,6 +327,7 @@ class Notifications(QObject):
                 title = 'TeamSync · новых сообщений: {}'.format(len(allowed))
             self.last_board = last.get('board_id')
             self.last_task = None
+            self.last_private = None
             self.tray.showMessage(title[:100], text[:240], QSystemTrayIcon.Information, 6000)
 
         store = getattr(self.window, 'store', None)
@@ -357,8 +376,39 @@ class Notifications(QObject):
                 title = 'TeamSync · изменений: {}, задач: {}'.format(len(allowed), tasks)
             self.last_task = last['task_id']
             self.last_board = last['board_id']
+            self.last_private = None
             self.tray.showMessage(title[:100], text[:240], QSystemTrayIcon.Information, 6000)
         self.window.work(read, show)
+
+    def observe_private(self, user_id, name):
+        if not self.available or not self.private_enabled():
+            return
+        self.private_pending.pop(user_id, None)
+        self.private_pending[user_id] = name
+        if not self.private_timer.isActive():
+            self.private_timer.start()
+
+    def flush_private(self):
+        pending, self.private_pending = self.private_pending, {}
+        if not self.available or not self.private_enabled() or getattr(self.window, 'access_restricted', False):
+            return
+        fresh = [(user_id, name, unread) for user_id, name in pending.items()
+                 if (unread := self.window.private_chats.unread_count(user_id))]
+        if not fresh:
+            return
+        self.last_private, name, unread = fresh[-1]
+        self.last_board = self.last_task = None
+        title = 'TeamSync · ' + ' '.join(name.split())
+        text = 'Новое сообщение' if unread == 1 else f'Непрочитанных сообщений: {unread}'
+        if len(fresh) > 1:
+            title = 'TeamSync · Личные переписки'
+            text = f'Непрочитанных: {sum(entry[2] for entry in fresh)} · Переписок: {len(fresh)}'
+        self.tray.showMessage(title[:100], text, QSystemTrayIcon.Information, 6000)
+
+    def clear_private(self):
+        self.private_timer.stop()
+        self.private_pending.clear()
+        self.last_private = None
 
     def exit_app(self):
         self.exiting = True
@@ -373,4 +423,5 @@ class Notifications(QObject):
         self.pending.clear()
         self.task_timer.stop()
         self.task_pending.clear()
+        self.clear_private()
         self.tray.hide()

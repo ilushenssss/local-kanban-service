@@ -69,6 +69,30 @@ class DesktopFeaturesTest(unittest.TestCase):
         self.assertTrue(self.window.isMaximized())
         self.assertTrue(self.window.messenger.isVisible())
 
+    def test_private_notification_opens_latest_unread_chat_and_respects_setting(self):
+        n = self.notifications
+        chats = self.window.private_chats = Mock()
+        unread = {10: 2, 20: 1}
+        chats.unread_count.side_effect = lambda user_id: unread.get(user_id, 0)
+        with patch.object(n.tray, 'showMessage') as show:
+            n.observe_private(10, 'Иван Петров')
+            n.observe_private(20, 'Анна Иванова')
+            n.flush_private()
+            show.assert_called_once()
+            self.assertIn('Переписок: 2', show.call_args.args[1])
+            self.window.showMinimized()
+            n.open_notification()
+            chats.open_notification.assert_called_once_with(20)
+            self.assertFalse(self.window.isMinimized())
+            n.observe_private(10, 'Иван Петров')
+            unread.clear()
+            n.flush_private()
+            self.settings.setValue('notifications/private_chats', False)
+            unread[10] = 1
+            n.observe_private(10, 'Иван Петров')
+            n.flush_private()
+            self.assertEqual(show.call_count, 1)
+
     def prepare_task_feed(self):
         creator = Store(Path(self.tmp.name) / 'data', 'creator')
         creator.initialize_admin('creator')

@@ -1909,6 +1909,7 @@ class MainWindow(QMainWindow, Async):
         self.messenger = Messenger(self)
         self.board_chats = {None: self.messenger}
         self.notifications = Notifications(self)
+        self.private_chats.incoming_message.connect(self.notifications.observe_private)
         QApplication.instance().installEventFilter(self)
         self.connect_store()
 
@@ -3348,6 +3349,7 @@ class MainWindow(QMainWindow, Async):
             self.summary_request += 1
             self.project_summary.clear_results()
             self.private_chats.stop()
+            self.notifications.clear_private()
             self.redmine_client = None
             self.redmine_login = None
             self.reset_bugzilla_session()

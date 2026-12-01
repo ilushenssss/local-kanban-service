@@ -316,16 +316,22 @@ assert window.isVisible()
         wait_for(lambda: chat.avatar.pixmap() is not None and not chat.avatar.pixmap().isNull())
         self.assertEqual(chat.avatar.accessibleName(), 'Аватар собеседника')
         body = 'Личное сообщение, которое не осталось в базе'
-        chat.input.setPlainText(body)
-        QTest.keyClick(chat.input, Qt.Key_Return)
+        notifications = receiver.notifications
+        with patch.object(notifications, 'available', True), patch.object(notifications.tray, 'showMessage') as toast:
+            chat.input.setPlainText(body)
+            QTest.keyClick(chat.input, Qt.Key_Return)
+            wait_for(lambda: receiver.private_chat_button.unread == 1 and bool(chat.timeline.bubbles))
+            wait_for(lambda: toast.called)
+            toast.assert_called_once()
+            self.assertEqual(toast.call_args.args[1], 'Новое сообщение')
+            self.assertNotIn(body, str(toast.call_args))
         sender_id = self.store.profile()['id']
-        wait_for(lambda: receiver.private_chat_button.unread == 1 and bool(chat.timeline.bubbles))
         stamp = next(iter(chat.outgoing_stamps.values()))
         self.assertEqual(stamp.toolTip(), 'Доставлено')
         inbox_dialog = receiver.private_chats.dialog
         self.assertFalse(inbox_dialog.isVisible())
         self.assertIn('Непрочитанных сообщений: 1', receiver.private_chat_button.accessibleName())
-        receiver.private_chat_button.click()
+        notifications.tray.messageClicked.emit()
         inbox = inbox_dialog.conversations[sender_id]
         self.assertTrue(inbox_dialog.isVisible())
         self.assertIs(inbox_dialog.stack.currentWidget(), inbox)
