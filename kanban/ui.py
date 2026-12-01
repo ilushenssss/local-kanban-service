@@ -26,7 +26,7 @@ from .bug_report import BugAnalysisReport
 from .html_export import export_work_boards, shared_html_path
 from .statistics import StatisticsPage
 from .project_summary import ProjectSummaryPage, creation_day, summarize_project
-from .uot import UotBoard, UotTaskDialog
+from .uot import UotBoard, UotTaskDialog, UotTimeline
 from .ti_details import TiOverview, ti_page, ti_panel, ti_text
 from .my_tasks import MyTasksPage
 from .board_views import BoardView, ProjectList, display_switch
@@ -1685,9 +1685,12 @@ class MainWindow(QMainWindow, Async):
         self.uot_list = ProjectList(('Номер', 'Задача', 'Статус', 'Срок', 'Исполнитель', 'Приоритет'))
         self.uot_list.setAccessibleName('Мои задачи УОТ')
         self.uot_board = UotBoard()
+        self.uot_timeline = UotTimeline()
         self.uot_board.opened.connect(self.open_uot_task)
         self.uot_list.opened.connect(self.open_uot_task)
-        self.uot_views = display_switch(uot_header, self.uot_board, self.uot_list, uot_layout)
+        self.uot_timeline.opened.connect(self.open_uot_task)
+        self.uot_views = display_switch(uot_header, self.uot_board, self.uot_list, uot_layout,
+                                        extra=((self.uot_timeline, 'Диаграмма Ганта'),))
         self.pages.addTab(self.uot_page, 'УОТ')
         self.view_switch.currentIndexChanged.connect(self.pages.setCurrentIndex)
         self.pages.currentChanged.connect(
@@ -4541,6 +4544,7 @@ class MainWindow(QMainWindow, Async):
             info += '\nОбновлено: ' + date_text(updated, True, self.timezone)
         self.uot_info.setText(info)
         self.uot_board.set_tasks(tasks, self.redmine_statuses)
+        self.uot_timeline.set_tasks(tasks)
         self.uot_list.set_entries((task['id'], (f"#{task['id']}", task['title'], task['status'] or '—',
                                               date_text(task['due_date']) if task['due_date'] else '—',
                                               task['assignee'], task.get('priority') or '—'))

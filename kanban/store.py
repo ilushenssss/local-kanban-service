@@ -13,7 +13,7 @@ import time
 import uuid
 
 from . import bugzilla
-from .redmine import TI_NUMBER, basis_number, column_name, issue_label, status_key, ti_sort_key, validate_url
+from .redmine import TI_NUMBER, basis_number, column_name, issue_label, status_key, ti_sort_key, uot_cancelled, validate_url
 
 
 SCHEMA_VERSION = 15
@@ -640,6 +640,8 @@ class Store:
         return self.write('uot_project', project, apply, request_id)
 
     def save_uot_tasks(self, project, previous_update, url, tasks, request_id=None):
+        tasks = [task for task in tasks if not uot_cancelled(task['status'])]
+
         def name_key(name):
             words = status_key(name).split()
             return tuple(sorted(words)) if len(words) >= 2 else ()
@@ -676,7 +678,8 @@ class Store:
                 if len(matches) == 1 and matches[0] not in restricted:
                     login = matches[0]
                     card = {key: task[key] for key in ('id', 'title', 'status', 'due_date')}
-                    card.update(assignee=task.get('assignee_label') or task.get('name') or '',
+                    card.update(start_date=(task.get('details') or {}).get('start_date', ''),
+                                assignee=task.get('assignee_label') or task.get('name') or '',
                                 priority=task.get('priority', ''), closed_at=task.get('closed_at', ''))
                     by_login.setdefault(login, []).append(card)
                     if task.get('details'):
@@ -698,9 +701,15 @@ class Store:
     @staticmethod
     def uot_cards_in(c, actor):
         row = c.execute('SELECT value FROM settings WHERE key=?', ('uot_tasks:' + actor['login'],)).fetchone()
-        cards = json.loads(row[0]) if row else []
+        cards = [card for card in json.loads(row[0]) if not uot_cancelled(card['status'])] if row else []
+        details = {}
+        if any('start_date' not in card for card in cards):
+            legacy = c.execute('SELECT value FROM settings WHERE key=?', ('uot_details:' + actor['login'],)).fetchone()
+            details = json.loads(legacy[0]) if legacy else {}
         for card in cards:
             card['assignee'] = card.get('assignee') or actor['display_name']
+            if 'start_date' not in card:
+                card['start_date'] = details.get(str(card['id']), {}).get('start_date', '')
         return cards
 
     def uot_task_context(self, issue_id):

@@ -1,5 +1,6 @@
 import contextlib
 import copy
+import json
 import multiprocessing
 from pathlib import Path
 import sqlite3
@@ -109,7 +110,8 @@ class StoreTest(unittest.TestCase):
         self.s.set_uot_project(project)
         bob = Store(self.s.folder, 'bob')
         task = {'id': 101, 'login': 'BOB', 'title': 'Назначено Бобу', 'status': 'Новая', 'due_date': '',
-                'priority': 'Высокий', 'details': {'description': 'Детали Боба', 'progress': 0}}
+                'priority': 'Высокий', 'details': {'description': 'Детали Боба', 'progress': 0,
+                                                  'start_date': '2026-12-01'}}
         for role in ('employee', 'manager'):
             self.s.set_role(bob.profile()['id'], role)
             with self.assertRaises(AccessDenied):
@@ -118,9 +120,18 @@ class StoreTest(unittest.TestCase):
                 bob.save_uot_tasks(project, None, url, [task])
         self.s.save_uot_tasks(project, None, url, [task])
         bob = Store(self.s.folder, 'bob')
+        with sqlite3.connect(self.s.db) as connection:
+            row = connection.execute("SELECT value FROM settings WHERE key='uot_tasks:bob'").fetchone()
+            legacy = json.loads(row[0])[0]
+            self.assertEqual(legacy.pop('start_date'), '2026-12-01')
+            connection.execute("UPDATE settings SET value=? WHERE key='uot_tasks:bob'",
+                               (json.dumps([legacy, dict(legacy, id=102, status='Аннулирована')]),))
         personal = bob.board_snapshot(None, {}, 'uot')[-1]
         self.assertEqual([row['id'] for row in personal['tasks']], [101])
+        self.assertEqual(personal['tasks'][0]['start_date'], '2026-12-01')
         self.assertNotIn('description', personal['tasks'][0])
+        with self.assertRaises(AccessDenied):
+            bob.uot_task_context(102)
         detail, redmine_url = bob.uot_task_context(101)
         self.assertEqual((detail['description'], detail['progress'], detail['priority'], redmine_url),
                          ('Детали Боба', 0, 'Высокий', url))

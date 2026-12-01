@@ -447,6 +447,9 @@ def read_uot_issues(client, project_id):
             data = issue.raw()
             if (data.get('project') or {}).get('id') != project_id:
                 continue
+            status = (data.get('status') or {}).get('name') or ''
+            if uot_cancelled(status):
+                continue
             assignee = data.get('assigned_to') or {}
             assignee_id = assignee.get('id')
             if not assignee_id:
@@ -459,7 +462,7 @@ def read_uot_issues(client, project_id):
             tasks[data['id']] = {
                 'id': data['id'], 'login': (person.get('login') or '').strip(),
                 'assignee_id': assignee_id, 'name': name, 'assignee_label': assignee.get('name') or '',
-                'title': data.get('subject') or '', 'status': (data.get('status') or {}).get('name') or '',
+                'title': data.get('subject') or '', 'status': status,
                 'due_date': data.get('due_date') or '',
                 'priority': (data.get('priority') or {}).get('name') or '',
                 'closed_at': data.get('closed_on') or '',
@@ -883,6 +886,10 @@ def ti_sort_key(task):
 
 def status_key(value):
     return ' '.join(value.casefold().split())
+
+
+def uot_cancelled(status):
+    return status_key(status or '').startswith('аннулирован')
 
 
 def column_name(status, mapping):

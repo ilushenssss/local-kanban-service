@@ -2761,8 +2761,8 @@ assert window.isVisible()
         from importlib.util import find_spec
         from types import SimpleNamespace
         from unittest.mock import Mock
-        from kanban.cards import CardDelegate
-        from kanban.uot import UotTaskDialog
+        from datetime import date
+        from kanban.uot import UotCard, UotTaskDialog
 
         if not find_spec('redminelib'):
             self.skipTest('python-redmine is optional')
@@ -2807,11 +2807,14 @@ assert window.isVisible()
             {'id': 101, 'project': {'id': 42}, 'assigned_to': {'id': 1}, 'subject': 'Задача администратора'},
             {'id': 102, 'project': {'id': 42}, 'assigned_to': {'id': 2}, 'subject': 'Задача сотрудника',
              'status': {'name': 'В работе'}, 'due_date': '2026-12-10', 'priority': {'name': 'Высокий'},
+             'start_date': '2026-12-10', 'created_on': '2026-11-25T10:00:00Z',
              'description': 'Подробное описание из Redmine', 'done_ratio': 35},
             {'id': 103, 'project': {'id': 88}, 'assigned_to': {'id': 2}, 'subject': 'Чужой проект'},
             {'id': 104, 'project': {'id': 42}, 'assigned_to': {'id': 3}, 'subject': 'Задача группы'},
             {'id': 105, 'project': {'id': 42}, 'subject': 'Задача без исполнителя'},
             {'id': 106, 'project': {'id': 42}, 'assigned_to': {'id': 4}, 'subject': 'Исполнитель недоступен'},
+            {'id': 107, 'project': {'id': 42}, 'assigned_to': {'id': 5}, 'subject': 'Аннулированная задача',
+             'status': {'name': '  АННУЛИРОВАНО  '}},
             {'id': 100, 'project': {'id': 42}, 'assigned_to': {'id': 2}, 'subject': 'Длинный заголовок ' * 15,
              'status': {'name': 'На проверке'}, 'due_date': '2026-12-20'},
         ]
@@ -2831,7 +2834,8 @@ assert window.isVisible()
         cards = reader.uot_board.columns['в работе'][1]
         self.assertEqual(cards.count(), 1)
         self.assertEqual(cards.item(0).data(Qt.UserRole)['id'], 102)
-        self.assertIsInstance(cards.itemDelegate(), CardDelegate)
+        self.assertIsInstance(cards.itemDelegate(), UotCard)
+        self.assertIn('Начало: 10.12.2026', cards.item(0).toolTip())
         self.assertIn('Иван Петров', cards.item(0).text())
         self.assertIn('Высокий', cards.item(0).text())
         self.assertEqual(cards.counter.text(), '1')
@@ -2857,6 +2861,16 @@ assert window.isVisible()
         self.assertEqual(reader.uot_list.editTriggers(), QTableWidget.NoEditTriggers)
         reader.uot_list.setCurrentCell(0, 0)
         QTest.keyClick(reader.uot_list, Qt.Key_Return)
+        wait_for(lambda: isinstance(reader.uot_dialog, UotTaskDialog))
+        reader.uot_dialog.close()
+        next(button for button in reader.uot_views.view_controls if button.text() == 'Диаграмма Ганта').click()
+        chart = reader.uot_timeline
+        self.assertEqual(chart.rowCount(), 2)
+        self.assertEqual([chart.item(0, col).text() for col in (1, 2)], ['10.12.2026', '10.12.2026'])
+        self.assertEqual(chart.item(0, 3).data(Qt.UserRole + 1), (date(2026, 12, 10),) * 4)
+        self.assertEqual(chart.item(1, 3).text(), 'Нужны обе даты')
+        chart.setCurrentCell(0, 3)
+        QTest.keyClick(chart, Qt.Key_Return)
         wait_for(lambda: isinstance(reader.uot_dialog, UotTaskDialog))
         reader.uot_dialog.close()
         self.store.set_redmine_settings(url, {'Завершено в Redmine': 'Готово'})

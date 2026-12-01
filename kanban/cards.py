@@ -714,6 +714,8 @@ def set_card_data(item, task, count):
         summary += ' · ' + task['priority']
     if read_only:
         summary += '\n' + (task['status'] or 'Без статуса')
+        if start := task.get('start_date'):
+            summary += '\nНачало: ' + dt.date.fromisoformat(start).strftime('%d.%m.%Y')
     if task['labels']:
         summary += '\n' + ', '.join(task['labels'])
     if task.get('board_name'):

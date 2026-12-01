@@ -9,12 +9,11 @@ from .presentation import date_text
 from .redmine import issue_label
 
 
-def display_switch(layout, board, listing, parent_layout, *, initial=0):
+def display_switch(layout, board, listing, parent_layout, *, initial=0, extra=()):
     pages = QStackedWidget()
-    pages.addWidget(board)
-    pages.addWidget(listing)
     group = QButtonGroup(pages)
-    for index, label in enumerate(('Доска', 'Список')):
+    for index, (view, label) in enumerate(((board, 'Доска'), (listing, 'Список'), *extra)):
+        pages.addWidget(view)
         control = QPushButton(label)
         control.setCheckable(True)
         control.setProperty('variant', 'segment')
@@ -81,7 +80,7 @@ class ProjectList(QTableWidget):
 class Timeline(QStyledItemDelegate):
     def paint(self, p, option, index):
         item = index.data(Qt.UserRole)
-        if not item or not item['due_date']:
+        if not item:
             return super().paint(p, option, index)
         start, end, first, last = index.data(Qt.UserRole + 1)
         p.save()
@@ -89,9 +88,10 @@ class Timeline(QStyledItemDelegate):
         p.setPen(Qt.NoPen)
         p.setBrush(QColor(TOKENS['hover']))
         p.drawRoundedRect(box, 4, 4)
-        span = max(1, (last-first).days)
+        span = (last-first).days + 1
         x = box.x() + box.width() * (start-first).days / span
-        width = max(4, box.width() * max(1, (end-start).days) / span)
+        width = max(4, box.width() * ((end-start).days + 1) / span)
+        x = min(x, box.right() - min(4, box.width()))
         p.setBrush(QColor('#57a882' if item['completed_at'] else TOKENS['accent']))
         p.drawRoundedRect(QRectF(x, box.y(), min(width, box.right()-x), box.height()), 4, 4)
         p.restore()
