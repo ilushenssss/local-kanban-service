@@ -876,7 +876,7 @@ assert window.isVisible()
         wait_for(lambda: not dialog.jobs)
         users = {item.data(0, Qt.UserRole)['login']: item
                  for item in (dialog.list.topLevelItem(n) for n in range(dialog.list.topLevelItemCount()))}
-        self.assertFalse(users['tester'].flags() & Qt.ItemIsUserCheckable)
+        self.assertIsNone(users['tester'].data(0, Qt.CheckStateRole))
         item = users['colleague']
         self.assertFalse(dialog.list.isColumnHidden(2))
         self.assertEqual(item.checkState(2), Qt.Unchecked)
@@ -2905,7 +2905,8 @@ assert window.isVisible()
 
         client.user.get.side_effect = user
         issues = [
-            {'id': 101, 'project': {'id': 42}, 'assigned_to': {'id': 1}, 'subject': 'Задача администратора'},
+            {'id': 101, 'project': {'id': 42}, 'assigned_to': {'id': 1}, 'subject': 'Задача администратора',
+             'start_date': '2026-12-10', 'due_date': '2026-12-16'},
             {'id': 102, 'project': {'id': 42}, 'assigned_to': {'id': 2}, 'subject': 'Задача сотрудника',
              'status': {'name': 'В работе'}, 'due_date': '2026-12-10', 'priority': {'name': 'Высокий'},
              'start_date': '2026-12-10', 'created_on': '2026-11-25T10:00:00Z',
@@ -3025,6 +3026,33 @@ assert window.isVisible()
         task_bar = next(button for *_, button in chart.grid.bars if button.accessibleName().startswith('#102 '))
         self.assertEqual(task_bar.text(), 'Завершено в Redmine')
         self.assertEqual(task_bar.property('tone'), 'green')
+        directory = CatalogDialog(self.store, self.bid, 'users')
+        self.windows.append(directory)
+        directory.show()
+        wait_for(lambda: not directory.jobs)
+        self.assertEqual(directory.list.headerItem().text(3), 'Начальник сектора')
+        colleague = next(item for item in (directory.list.topLevelItem(i) for i in range(directory.list.topLevelItemCount()))
+                         if item.data(0, Qt.UserRole)['login'] == 'colleague')
+        colleague.setCheckState(3, Qt.Checked)
+        wait_for(lambda: not directory.jobs)
+        reader.refresh()
+        wait_for(lambda: 'Все сотрудники' in reader.uot_info.text())
+        self.assertIn('без статуса', reader.uot_board.columns)
+        self.assertEqual({issue_id for issue_id, _ in reader.uot_list.entries}, {100, 101, 102})
+        self.assertFalse(reader.uot_refresh_button.isVisible())
+        self.assertTrue(any(button.accessibleName().startswith('#101 · tester') for button in chart.findChildren(QPushButton)
+                            if button.objectName() == 'UotTimelineTask'))
+        reader.uot_search.setText('tester')
+        self.assertEqual(len(chart.grid.bars), 1)
+        chart.grid.bars[0][-1].click()
+        wait_for(lambda: isinstance(reader.uot_dialog, UotTaskDialog))
+        self.assertEqual(reader.uot_dialog.issue_id, 101)
+        colleague.setCheckState(3, Qt.Unchecked)
+        wait_for(lambda: not directory.jobs)
+        reader.refresh()
+        wait_for(lambda: reader.uot_dialog is None)
+        self.assertNotIn('без статуса', reader.uot_board.columns)
+        reader.uot_search.clear()
         client.issue.filter.side_effect = OSError('timed out')
         admin.uot_refresh_button.click()
         wait_for(lambda: 'Не удалось загрузить задачи УОТ' in admin.status.text())

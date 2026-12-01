@@ -131,15 +131,18 @@ class StoreTest(unittest.TestCase):
         project = {'id': 42, 'name': 'УОТ'}
         self.s.set_uot_project(project)
         bob = Store(self.s.folder, 'bob')
+        bob_id = bob.profile()['id']
         task = {'id': 101, 'login': 'BOB', 'title': 'Назначено Бобу', 'status': 'Новая', 'due_date': '',
                 'priority': 'Высокий', 'details': {'description': 'Детали Боба', 'progress': 0,
                                                   'start_date': '2026-12-01'}}
         for role in ('employee', 'manager'):
-            self.s.set_role(bob.profile()['id'], role)
+            self.s.set_role(bob_id, role)
             with self.assertRaises(AccessDenied):
                 bob.set_uot_project(project)
             with self.assertRaises(AccessDenied):
                 bob.save_uot_tasks(project, None, url, [task])
+            with self.assertRaises(AccessDenied):
+                bob.set_uot_sector_head(bob_id, True)
         self.s.save_uot_tasks(project, None, url, [task])
         bob = Store(self.s.folder, 'bob')
         with sqlite3.connect(self.s.db) as connection:
@@ -161,6 +164,19 @@ class StoreTest(unittest.TestCase):
         with self.assertRaises(AccessDenied):
             self.s.uot_task_context(101)
         self.assertEqual(self.s.board_snapshot(None, {}, 'uot')[-1]['tasks'], [])
+        self.s.set_uot_sector_head(self.s.profile()['id'], True)
+        sector = self.s.board_snapshot(None, {}, 'uot')[-1]
+        self.assertTrue(sector['sector_head'])
+        self.assertEqual(sector['tasks'], personal['tasks'])
+        self.assertEqual(self.s.uot_task_context(101), (detail, redmine_url))
+        with self.assertRaises(AccessDenied):
+            self.s.uot_task_context(102)
+        self.s.set_user_restricted(bob_id, True)
+        self.assertEqual(self.s.board_snapshot(None, {}, 'uot')[-1]['tasks'], [])
+        with self.assertRaises(AccessDenied):
+            self.s.uot_task_context(101)
+        self.s.set_user_restricted(bob_id, False)
+        self.s.set_uot_sector_head(self.s.profile()['id'], False)
         with self.assertRaises(ValueError):
             self.s.save_uot_tasks(project, None, url, [])
         self.assertEqual(bob.board_snapshot(None, {}, 'uot')[-1], personal)
@@ -171,7 +187,7 @@ class StoreTest(unittest.TestCase):
         self.assertEqual([row['id'] for row in self.s.board_snapshot(None, {}, 'uot')[-1]['tasks']], [101])
         self.s.set_redmine_settings('https://other.example.test', {})
         self.assertEqual(self.s.board_snapshot(None, {}, 'uot')[-1],
-                         {'project': project, 'updated': None, 'tasks': []})
+                         {'project': project, 'updated': None, 'sector_head': False, 'tasks': []})
 
     def test_uot_assigns_only_unambiguous_names_when_redmine_omits_login(self):
         url = 'https://redmine.example.test'

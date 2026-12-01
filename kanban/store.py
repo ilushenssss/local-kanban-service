@@ -308,7 +308,8 @@ class Store:
             c.execute('BEGIN')
             role = self.actor(c)['role']
             admin = role == 'admin'
-            fields = ("u.*,EXISTS(SELECT 1 FROM settings WHERE key='stickers_restricted:' || u.id) AS stickers_restricted"
+            fields = ("u.*,EXISTS(SELECT 1 FROM settings WHERE key='stickers_restricted:' || u.id) AS stickers_restricted,"
+                      "EXISTS(SELECT 1 FROM settings WHERE key='uot_sector_head:' || u.id) AS uot_sector_head"
                       if admin else 'u.id,u.display_name,u.restricted')
             show_activity = role in ('admin', 'manager')
             activity_field = ',a.value AS last_active_at' if show_activity else ''
@@ -498,7 +499,7 @@ class Store:
         self.actor(c)
         if operation in ('role', 'user', 'timezone', 'user_restricted', 'redmine_settings', 'redmine_basis_project',
                          'redmine_sppi_project', 'connection_settings', 'standard_sticker', 'stickers_restricted',
-                         'uot_project', 'uot_refresh'):
+                         'uot_project', 'uot_refresh', 'uot_sector_head'):
             self.require(c, 'admin')
         elif operation == 'board':
             self.require(c, ('create_personal_board' if payload[4] else 'create_board') if payload[1] is None else 'manage', payload[1])
@@ -745,20 +746,55 @@ class Store:
 
         return self.write('uot_refresh', [project, previous_update, url, tasks], apply, request_id)
 
+    def set_uot_sector_head(self, user_id, enabled, request_id=None):
+        enabled = bool(enabled)
+
+        def apply(c, uid):
+            if not c.execute('SELECT 1 FROM users WHERE id=?', (user_id,)).fetchone():
+                raise ValueError('Сотрудник не найден')
+            key = f'uot_sector_head:{user_id}'
+            if enabled:
+                changed = c.execute('INSERT OR IGNORE INTO settings VALUES(?,?)', (key, '1')).rowcount
+            else:
+                changed = c.execute('DELETE FROM settings WHERE key=?', (key,)).rowcount
+            if changed:
+                self.audit_access(c, 'uot_sector_head', [user_id, enabled])
+            return enabled
+
+        return self.write('uot_sector_head', [user_id, enabled], apply, request_id)
+
     @staticmethod
-    def uot_cards_in(c, actor):
-        row = c.execute('SELECT value FROM settings WHERE key=?', ('uot_tasks:' + actor['login'],)).fetchone()
-        cards = [card for card in json.loads(row[0]) if not uot_cancelled(card['status'])] if row else []
-        details = {}
+    def uot_sector_head_in(c, actor):
+        return bool(c.execute('SELECT 1 FROM settings WHERE key=?', (f"uot_sector_head:{actor['id']}",)).fetchone())
+
+    @staticmethod
+    def uot_task_groups(c, actor, sector_head):
+        sql = ("SELECT u.login,u.display_name,s.value FROM users u "
+               "JOIN settings s ON s.key='uot_tasks:' || u.login WHERE u.restricted=0")
+        for row in c.execute(sql if sector_head else sql + ' AND u.id=?', () if sector_head else (actor['id'],)):
+            yield row, [card for card in json.loads(row['value']) if not uot_cancelled(card['status'])]
+
+    def uot_cards_in(self, c, actor, sector_head):
+        groups = list(self.uot_task_groups(c, actor, sector_head))
         fields = ('start_date', 'tracker')
-        if any(any(field not in card for field in fields) for card in cards):
-            legacy = c.execute('SELECT value FROM settings WHERE key=?', ('uot_details:' + actor['login'],)).fetchone()
-            details = json.loads(legacy[0]) if legacy else {}
-        for card in cards:
-            card['assignee'] = card.get('assignee') or actor['display_name']
-            issue = details.get(str(card['id']), {})
-            for field in fields:
-                card.setdefault(field, issue.get(field, ''))
+        legacy_keys = ['uot_details:' + owner['login'] for owner, cards in groups
+                       if any(any(field not in card for field in fields) for card in cards)]
+        details = {}
+        if legacy_keys:
+            placeholders = ','.join('?' for _ in legacy_keys)
+            details = {row['key']: json.loads(row['value']) for row in c.execute(
+                f'SELECT key,value FROM settings WHERE key IN ({placeholders})', legacy_keys)}
+        cards = []
+        for owner, entries in groups:
+            legacy = details.get('uot_details:' + owner['login'], {})
+            for card in entries:
+                card['assignee'] = card.get('assignee') or owner['display_name']
+                issue = legacy.get(str(card['id']), {})
+                for field in fields:
+                    card.setdefault(field, issue.get(field, ''))
+                cards.append(card)
+        if sector_head:
+            cards.sort(key=lambda card: card['id'], reverse=True)
         return cards
 
     def uot_task_context(self, issue_id):
@@ -766,13 +802,20 @@ class Store:
             c.execute('BEGIN')
             actor = self.actor(c)
             project, _ = self.uot_config_in(c)
-            task = next((card for card in self.uot_cards_in(c, actor) if card['id'] == issue_id), None)
-            if not project or task is None:
-                raise AccessDenied('Задача УОТ недоступна в вашем списке.')
-            row = c.execute('SELECT value FROM settings WHERE key=?', ('uot_details:' + actor['login'],)).fetchone()
-            details = json.loads(row[0]).get(str(issue_id), {}) if row else {}
-            url = (self.redmine_settings_in(c) or {}).get('url') or ''
-            return {**task, **details, 'project': details.get('project') or project['name']}, url
+            if project:
+                sector_head = self.uot_sector_head_in(c, actor)
+                for owner, cards in self.uot_task_groups(c, actor, sector_head):
+                    task = next((card for card in cards if card['id'] == issue_id), None)
+                    if task is None:
+                        continue
+                    row = c.execute('SELECT value FROM settings WHERE key=?', ('uot_details:' + owner['login'],)).fetchone()
+                    details = json.loads(row[0]).get(str(issue_id), {}) if row else {}
+                    task['assignee'] = task.get('assignee') or owner['display_name']
+                    task.setdefault('start_date', '')
+                    task.setdefault('tracker', '')
+                    url = (self.redmine_settings_in(c) or {}).get('url') or ''
+                    return {**task, **details, 'project': details.get('project') or project['name']}, url
+            raise AccessDenied('Задача УОТ недоступна в вашем списке.')
 
     @staticmethod
     def redmine_basis_project_in(c, board_id):
@@ -1961,7 +2004,9 @@ class Store:
                 personal = self.cards_in(c, None, {'assignee': self.login}, actor)
             elif view == 'uot':
                 project, updated = self.uot_config_in(c)
-                personal = {'project': project, 'updated': updated, 'tasks': self.uot_cards_in(c, actor)}
+                sector_head = self.uot_sector_head_in(c, actor)
+                personal = {'project': project, 'updated': updated, 'sector_head': sector_head,
+                            'tasks': self.uot_cards_in(c, actor, sector_head)}
             elif view == 'project_summary':
                 pass
             elif view == 'identification' and selected is not None:

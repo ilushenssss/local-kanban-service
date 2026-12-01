@@ -304,6 +304,7 @@ class CatalogDialog(QDialog, Async):
             if self.kind == 'users':
                 self.list.show_activity(show_activity)
                 self.list.setColumnHidden(2, not allowed)
+                self.list.setColumnHidden(3, not allowed)
                 for control in (self.edit_intro, self.edit_form, self.save_button, self.edit_button):
                     control.setVisible(allowed)
             self.save_button.setEnabled(allowed)
@@ -335,7 +336,6 @@ class CatalogDialog(QDialog, Async):
                         item.setToolTip(0, 'Доступ к TeamSync ограничен')
                         item.setData(0, Qt.AccessibleDescriptionRole, 'Доступ к TeamSync ограничен')
                 elif row['role'] == 'admin':
-                    item.setFlags(item.flags() & ~Qt.ItemIsUserCheckable)
                     item.setToolTip(0, 'Доступ действующего администратора нельзя ограничить')
                 else:
                     item.setCheckState(0, Qt.Checked if row['restricted'] else Qt.Unchecked)
@@ -343,18 +343,23 @@ class CatalogDialog(QDialog, Async):
                     item.setCheckState(2, Qt.Checked if row['stickers_restricted'] else Qt.Unchecked)
                     item.setData(2, Qt.AccessibleDescriptionRole, 'Ограничить доступ к стикерам')
                     item.setToolTip(2, 'Ограничить выбор и отправку стикеров в чатах')
+                if allowed:
+                    item.setCheckState(3, Qt.Checked if row['uot_sector_head'] else Qt.Unchecked)
+                    item.setData(3, Qt.AccessibleDescriptionRole, 'Начальник сектора')
+                    item.setToolTip(3, 'Показывать задачи всех сотрудников в УОТ')
                 self.list.addTopLevelItem(item)
             self.status.setText('Записей: {}'.format(len(rows)))
         self.work(self.store.employee_directory if self.kind == 'users' else lambda: self.store.catalogs(self.board_id),
                   done)
 
     def change_restriction(self, item, column):
-        if column not in (0, 2) or not self.can_manage:
+        fields = {0: 'restricted', 2: 'stickers_restricted', 3: 'uot_sector_head'}
+        if column not in fields or not self.can_manage:
             return
         row = item.data(0, Qt.UserRole)
-        field = 'stickers_restricted' if column == 2 else 'restricted'
+        field = fields[column]
         restricted = item.checkState(column) == Qt.Checked
-        if row['role'] == 'admin' or restricted == bool(row[field]):
+        if (column != 3 and row['role'] == 'admin') or restricted == bool(row[field]):
             return
 
         def apply_check(value):
@@ -385,11 +390,15 @@ class CatalogDialog(QDialog, Async):
                 self.status.setText(error_text(error))
                 return
             apply_check(result)
-            subject = 'Доступ к стикерам' if column == 2 else 'Доступ'
-            self.status.setText(subject + (' ограничен' if result else ' восстановлен'))
+            if column == 3:
+                self.status.setText('Общий обзор УОТ включён' if result else 'Общий обзор УОТ отключён')
+            else:
+                subject = 'Доступ к стикерам' if column == 2 else 'Доступ'
+                self.status.setText(subject + (' ограничен' if result else ' восстановлен'))
             self.changed.emit()
 
-        setter = self.store.set_stickers_restricted if column == 2 else self.store.set_user_restricted
+        setter = {0: self.store.set_user_restricted, 2: self.store.set_stickers_restricted,
+                  3: self.store.set_uot_sector_head}[column]
         self.work(lambda: setter(row['id'], restricted), done)
 
     def edit_entry(self):
@@ -4591,18 +4600,23 @@ class MainWindow(QMainWindow, Async):
     def render_uot(self, snapshot):
         self.uot_snapshot = snapshot
         self.uot_project = snapshot['project']
+        if self.uot_dialog and all(task['id'] != self.uot_dialog.issue_id for task in snapshot['tasks']):
+            self.uot_dialog.close()
         self.render_uot_tasks()
 
     def render_uot_tasks(self):
         if self.uot_snapshot is None:
             return
         project, updated, all_tasks = (self.uot_snapshot[key] for key in ('project', 'updated', 'tasks'))
+        sector_head = self.uot_snapshot['sector_head']
+        self.uot_search.setPlaceholderText('Номер, название или исполнитель' if sector_head else 'Номер или название')
         query = self.uot_search.text().strip().lstrip('#').casefold()
         kind = self.uot_kind.currentText() if self.uot_kind.currentIndex() else ''
         overdue = self.uot_overdue.isChecked()
         today = dt.date.today()
         tasks = [task for task in all_tasks
-                 if all(term in f"{task['id']} {task['title']}".casefold() for term in query.split())
+                 if all(term in f"{task['id']} {task['title']} {task['assignee'] if sector_head else ''}".casefold()
+                        for term in query.split())
                  and (not kind or uot_kind(task) == kind)
                  and (not overdue or uot_overdue(task, today))]
         if not project:
@@ -4610,18 +4624,22 @@ class MainWindow(QMainWindow, Async):
         elif not updated:
             info = 'Администратор ещё не выгружал задачи из проекта «{}».'.format(project['name'])
         elif not all_tasks:
-            info = 'В проекте «{}» нет задач, назначенных вам.'.format(project['name'])
+            info = ('В проекте «{}» нет загруженных задач.' if sector_head else
+                    'В проекте «{}» нет задач, назначенных вам.').format(project['name'])
         elif not tasks:
             info = 'Задачи по выбранным фильтрам не найдены.'
         elif len(tasks) != len(all_tasks):
             info = 'Проект «{}» · Показано: {} из {}'.format(project['name'], len(tasks), len(all_tasks))
         else:
             info = 'Проект «{}» · Задач: {}'.format(project['name'], len(tasks))
+        if sector_head:
+            info += ' · Все сотрудники'
         if updated:
             info += '\nОбновлено: ' + date_text(updated, True, self.timezone)
         self.uot_info.setText(info)
-        self.uot_board.set_tasks(tasks, self.redmine_statuses, project['name'] if project else '')
-        self.uot_timeline.set_tasks(tasks, project['name'] if project else '', self.redmine_statuses, self.timezone)
+        project_name = project['name'] if project else ''
+        self.uot_board.set_tasks(tasks, self.redmine_statuses, project_name, show_assignee=sector_head)
+        self.uot_timeline.set_tasks(tasks, project_name, self.redmine_statuses, self.timezone, show_assignee=sector_head)
         self.uot_list.set_entries((task['id'], (f"#{task['id']}", task['title'], task['status'] or '—',
                                               date_text(task['due_date']) if task['due_date'] else '—',
                                               task['assignee'], task.get('priority') or '—'))
@@ -4644,6 +4662,8 @@ class MainWindow(QMainWindow, Async):
                 self.status.setText(error_text(error))
                 return
             task, url = result
+            if self.uot_snapshot is not None and all(card['id'] != issue_id for card in self.uot_snapshot['tasks']):
+                return
             source = None
             if url:
                 source = lambda: QDesktopServices.openUrl(QUrl(f'{url.rstrip("/")}/issues/{task["id"]}'))

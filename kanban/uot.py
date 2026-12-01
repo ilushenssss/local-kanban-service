@@ -107,7 +107,8 @@ class UotCard(ProjectCardDelegate):
         late = uot_overdue(task, dt.date.today())
         deadline = ('Просрочено · ' if late else '') + date_text(due) if due else 'Без срока'
         span = min(width * 2 // 3, metrics.horizontalAdvance(deadline) + 20)
-        line(task.get('board_name') or 'УОТ', x, y, width - span - 4, TOKENS['secondary'])
+        footer = task['assignee'] if task.get('show_assignee') else task.get('board_name')
+        line(footer or 'УОТ', x, y, width - span - 4, TOKENS['secondary'])
         color = TOKENS['danger'] if late else TOKENS['secondary']
         icon_x, icon_y = x + width - span, y + (row_height - 10) // 2
         painter.setBrush(Qt.NoBrush)
@@ -135,7 +136,7 @@ class UotBoard(QScrollArea):
         self.setWidget(canvas)
         self.columns = {}
 
-    def set_tasks(self, tasks, mapping, project=''):
+    def set_tasks(self, tasks, mapping, project='', *, show_assignee=False):
         groups = {}
         for task in tasks:
             status = ' '.join((task.get('status') or '').split())
@@ -164,7 +165,7 @@ class UotBoard(QScrollArea):
                 self.columns[key] = panel, cards
         for key in order:
             cards = self.columns[key][1]
-            rows = [self.card_data(task, project) for task in groups[key][1]]
+            rows = [self.card_data(task, project, show_assignee) for task in groups[key][1]]
             if rows == [cards.item(index).data(Qt.UserRole) for index in range(cards.count())]:
                 continue
             scroll = cards.verticalScrollBar()
@@ -180,11 +181,11 @@ class UotBoard(QScrollArea):
             scroll.setValue(offset)
 
     @staticmethod
-    def card_data(task, project):
+    def card_data(task, project, show_assignee=False):
         due = QDate.fromString(task['due_date'], Qt.ISODate).toString(Qt.ISODate)
         start = QDate.fromString(task.get('start_date') or '', Qt.ISODate).toString(Qt.ISODate)
         return dict(task, number=task['id'], start_date=start, due_date=due, assignee_names=[task['assignee']],
-                    board_name=project, kind=uot_kind(task),
+                    board_name=project, show_assignee=show_assignee, kind=uot_kind(task),
                     priority=task.get('priority', ''), completed_at=task.get('closed_at'), labels=[], read_only=True)
 
     def open_item(self, item):
@@ -280,7 +281,7 @@ class UotGanttGrid(QWidget):
 
 
 class UotTimelineTask(QWidget):
-    def __init__(self, task, period, opened):
+    def __init__(self, task, period, opened, show_assignee=False):
         super().__init__()
         self.setFixedSize(220, UotGanttGrid.ROW_HEIGHT)
         row = QVBoxLayout(self)
@@ -288,7 +289,10 @@ class UotTimelineTask(QWidget):
         button = QPushButton()
         button.setObjectName('UotTimelineTask')
         button.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
-        button.setAccessibleName(f"#{task['id']} · {task['title']} · {period}")
+        reference = f"#{task['id']}"
+        if show_assignee:
+            reference += f" · {task['assignee']}"
+        button.setAccessibleName(f"{reference} · {task['title']} · {period}")
         button.setToolTip(button.accessibleName())
         button.clicked.connect(lambda: opened.emit(task['id']))
         row.addWidget(button, 1)
@@ -312,7 +316,11 @@ class UotTimelineTask(QWidget):
             rest = title.fontMetrics().elidedText(text[length:], Qt.ElideRight, 194)
             title.setText(f'{text[:length].rstrip()}\n{rest}' if rest else text)
         title.setWordWrap(False)
-        for label in (ti_text(f"#{task['id']}", 'TiReference'), title, ti_text(period, 'Muted')):
+        identity = ti_text(reference, 'TiReference')
+        identity.ensurePolished()
+        identity.setText(identity.fontMetrics().elidedText(reference, Qt.ElideRight, 194))
+        identity.setWordWrap(False)
+        for label in (identity, title, ti_text(period, 'Muted')):
             label.setAttribute(Qt.WA_TransparentForMouseEvents)
             labels.addWidget(label)
 
@@ -417,10 +425,10 @@ class UotTimeline(QWidget):
             self.date.editor.setDate(self.first)
         self.render()
 
-    def set_tasks(self, tasks, project='', mapping=None, timezone='UTC'):
+    def set_tasks(self, tasks, project='', mapping=None, timezone='UTC', *, show_assignee=False):
         zone = QTimeZone(timezone.encode())
         today = QDateTime.currentDateTimeUtc().toTimeZone(zone if zone.isValid() else QTimeZone.utc()).date()
-        update = (tasks, project, mapping or {}, today)
+        update = (tasks, project, mapping or {}, today, show_assignee)
         if update == self.snapshot:
             return
         if self.snapshot is None and self.today != today:
@@ -430,7 +438,7 @@ class UotTimeline(QWidget):
         self.set_period(self.first)
 
     def render(self):
-        tasks, project, mapping, _ = self.snapshot or ([], '', {}, self.today)
+        tasks, project, mapping, _, show_assignee = self.snapshot or ([], '', {}, self.today, False)
         last = self.first.addDays(self.days - 1)
         rows, unscheduled = [], []
         outside = 0
@@ -463,7 +471,7 @@ class UotTimeline(QWidget):
             left.setSpacing(0)
             for task, start, end, _, _ in rows:
                 period = UotGanttGrid.interval_text(start, end)
-                left.addWidget(UotTimelineTask(task, period, self.opened))
+                left.addWidget(UotTimelineTask(task, period, self.opened, show_assignee))
             sheet.addLayout(left, 1, 0, Qt.AlignTop)
             right = QScrollArea()
             right.setWidgetResizable(True)
@@ -492,7 +500,7 @@ class UotTimeline(QWidget):
             for task in unscheduled:
                 item = QListWidgetItem()
                 item.setSizeHint(QSize(272, 106))
-                set_card_data(item, UotBoard.card_data(task, project), 0)
+                set_card_data(item, UotBoard.card_data(task, project, show_assignee), 0)
                 self.unscheduled.addItem(item)
             self.unscheduled.itemClicked.connect(lambda item: self.opened.emit(item.data(Qt.UserRole)['id']))
             self.unscheduled.itemActivated.connect(lambda item: self.opened.emit(item.data(Qt.UserRole)['id']))
@@ -536,6 +544,7 @@ def description_sections(text):
 class UotTaskDialog(QDialog):
     def __init__(self, task, timezone, open_source, parent=None):
         super().__init__(parent)
+        self.issue_id = task['id']
         self.setAttribute(Qt.WA_DeleteOnClose)
         self.setWindowTitle(f'Задача УОТ #{task["id"]}')
         self.resize(930, 650)
