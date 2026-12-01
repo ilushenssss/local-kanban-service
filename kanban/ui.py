@@ -4586,7 +4586,7 @@ class MainWindow(QMainWindow, Async):
             info += '\nОбновлено: ' + date_text(updated, True, self.timezone)
         self.uot_info.setText(info)
         self.uot_board.set_tasks(tasks, self.redmine_statuses, project['name'] if project else '')
-        self.uot_timeline.set_tasks(tasks)
+        self.uot_timeline.set_tasks(tasks, project['name'] if project else '', self.redmine_statuses, self.timezone)
         self.uot_list.set_entries((task['id'], (f"#{task['id']}", task['title'], task['status'] or '—',
                                               date_text(task['due_date']) if task['due_date'] else '—',
                                               task['assignee'], task.get('priority') or '—'))

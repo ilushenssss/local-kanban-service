@@ -118,7 +118,7 @@ def stylesheet():
     load_fonts()
     t = dict(TOKENS, **NAVIGATION)
     t['font'] = 'Segoe UI' if 'Segoe UI' in QFontDatabase().families() else 'Inter'
-    for tone, index in (('red', 0), ('green', 2), ('yellow', 3)):
+    for tone, index in (('red', 0), ('blue', 1), ('green', 2), ('yellow', 3)):
         t[tone + '_text'], t[tone + '_surface'] = STICKERS[index]
     arrow_theme = 'dark' if TOKENS['background'] == DARK['background'] else 'light'
     controls = Path(__file__).resolve().parent / 'assets' / 'controls'
@@ -206,6 +206,16 @@ QLabel#FactChip[tone="yellow"] { color: %(yellow_text)s; background: %(yellow_su
 QLabel#FactChip[tone="red"] { color: %(red_text)s; background: %(red_surface)s; }
 QPlainTextEdit#UotDescription { background: %(background)s; border-color: transparent; padding: 2px; }
 QPlainTextEdit#UotDescription:focus { border-color: %(accent)s; }
+QLabel#UotTimelineHeader { background: %(column)s; color: %(muted)s; padding-left: 9px; font-weight: 600; }
+QPushButton#UotTimelineTask { text-align: left; padding: 3px 8px; border-radius: 0; border-color: %(border)s; }
+QPushButton#UotTimelineTask:hover, QPushButton#UotTimelineTask:focus { border-color: %(accent)s; }
+QPushButton#UotBar { padding: 0 2px; min-height: 0; border-radius: 5px; font-size: 11px; font-weight: 600;
+ color: %(secondary)s; background: %(column)s; border-color: %(muted)s; }
+QPushButton#UotBar[tone="red"] { color: %(red_text)s; background: %(red_surface)s; border-color: %(red_text)s; }
+QPushButton#UotBar[tone="blue"] { color: %(blue_text)s; background: %(blue_surface)s; border-color: %(blue_text)s; }
+QPushButton#UotBar[tone="green"] { color: %(green_text)s; background: %(green_surface)s; border-color: %(green_text)s; }
+QPushButton#UotBar[tone="yellow"] { color: %(yellow_text)s; background: %(yellow_surface)s; border-color: %(yellow_text)s; }
+QPushButton#UotBar:hover, QPushButton#UotBar:focus { border: 2px solid %(accent)s; }
 QLineEdit, QTextEdit, QPlainTextEdit, QComboBox, QDateEdit, QSpinBox, QListWidget {
  background: %(background)s; border: 1px solid %(field_border)s; border-radius: 8px; padding: 7px 10px;
  selection-background-color: %(selection)s; selection-color: %(selected_text)s; }

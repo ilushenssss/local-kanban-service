@@ -2,18 +2,18 @@
 import datetime as dt
 import re
 
-from PyQt5.QtCore import QDate, QPointF, QRect, QRectF, QSize, Qt, pyqtSignal
-from PyQt5.QtGui import QColor, QFontMetrics, QTextLayout, QTextOption
-from PyQt5.QtWidgets import (QApplication, QBoxLayout, QDialog, QHBoxLayout, QHeaderView, QListWidgetItem, QPlainTextEdit,
-                             QPushButton, QScrollArea, QVBoxLayout, QWidget)
+from PyQt5.QtCore import QDate, QDateTime, QLocale, QPointF, QRect, QSignalBlocker, QSize, QTimeZone, Qt, pyqtSignal
+from PyQt5.QtGui import QColor, QFontMetrics, QPainter, QTextLayout, QTextOption
+from PyQt5.QtWidgets import (QApplication, QBoxLayout, QButtonGroup, QDialog, QGridLayout, QHBoxLayout, QListView, QListWidget,
+                             QListWidgetItem, QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy, QStyle, QVBoxLayout, QWidget)
 
-from .board_views import ProjectList, Timeline
 from .cards import set_card_data
 from .identification import ProjectCardDelegate, project_card_column
 from .presentation import date_text
 from .redmine import column_name, status_key
 from .theme import STAGE_COLORS, STICKERS, TOKENS
 from .ti_details import ti_panel, ti_text
+from .widgets import DateField
 
 
 KINDS = (
@@ -47,7 +47,8 @@ class UotCard(ProjectCardDelegate):
     def sizeHint(self, option, index):
         body = QFontMetrics(self.body_font(option)).height()
         title = QFontMetrics(self.heading_font(option)).lineSpacing()
-        return QSize(0, 42 + 2 * body + 2 * title)
+        size = index.data(Qt.SizeHintRole)
+        return QSize(size.width() if size else 0, 42 + 2 * body + 2 * title)
 
     def paint(self, painter, option, index):
         task = index.data(Qt.UserRole)
@@ -190,109 +191,320 @@ class UotBoard(QScrollArea):
         self.opened.emit(item.data(Qt.UserRole)['id'])
 
 
-def timeline_ticks(first, last, width):
-    days = (last - first).days + 1
-    slots = max(1, int(width // 72))
-    step = (days + slots - 1) // slots
-    for day in range(0, days, step):
-        yield first + dt.timedelta(days=day), width * day / days
+def uot_period(task):
+    start, end = (QDate.fromString(task.get(key) or '', Qt.ISODate) for key in ('start_date', 'due_date'))
+    if start.isValid() and end.isValid() and start > end:
+        return None
+    if not start.isValid() and not end.isValid():
+        return None
+    return (start if start.isValid() else end), (end if end.isValid() else start)
 
 
-class UotTimelineHeader(QHeaderView):
-    def __init__(self, parent):
-        super().__init__(Qt.Horizontal, parent)
-        self.period = None
-
-    def paintSection(self, painter, rect, index):
-        painter.save()
-        super().paintSection(painter, rect, index)
-        painter.restore()
-        if index != 3 or not self.period:
-            return
-        width = rect.width() - 16
-        painter.save()
-        painter.setPen(QColor(TOKENS['secondary']))
-        if rect.width() < 65:
-            painter.drawText(rect, Qt.AlignCenter, 'Период')
-            painter.restore()
-            return
-        for date, offset in timeline_ticks(*self.period, width):
-            left = rect.left() + 8 + int(offset)
-            label = f'{date:%d.%m.%Y}' if offset == 0 and width >= 100 else f'{date:%d.%m}'
-            if left + painter.fontMetrics().horizontalAdvance(label) + 2 <= rect.right():
-                painter.drawText(QRect(left + 2, rect.top(), rect.right() - left, rect.height()),
-                                 Qt.AlignLeft | Qt.AlignVCenter, label)
-        painter.restore()
+def uot_bar_style(task, mapped, today):
+    status = status_key(task.get('status') or '')
+    stage = status_key(mapped or '')
+    if uot_overdue(task, today.toPyDate()):
+        return 'red', mapped or 'Просрочено'
+    if task.get('closed_at') or status == 'готово' or re.match(
+            r'закрыт|выполнен|заверш[её]н|реш[её]н|отклон[её]н|closed|resolved|done|rejected', status):
+        return 'green', mapped or 'Завершено'
+    if stage in ('готово', 'завершено'):
+        return 'green', mapped
+    if re.search(r'провер|согласовани|готово к|review|feedback|testing|approval', stage or status):
+        return 'yellow', mapped or 'На проверке'
+    if re.search(r'в работе|в процессе|progress|assigned|назначен', stage or status):
+        return 'blue', mapped or 'В работе'
+    return 'neutral', mapped or 'Новые'
 
 
-class UotTimelineBar(Timeline):
-    def paint_track(self, painter, option, box, first, last):
-        painter.setPen(QColor(TOKENS['border']))
-        for _, offset in timeline_ticks(first, last, box.width()):
-            x = box.x() + offset
-            painter.drawLine(QPointF(x, option.rect.top()), QPointF(x, option.rect.bottom()))
-        today = dt.date.today()
-        if first <= today <= last:
-            x = box.x() + box.width() * (today - first).days / ((last - first).days + 1)
-            painter.setPen(QColor(TOKENS['accent']))
-            painter.drawLine(QPointF(x, option.rect.top()), QPointF(x, option.rect.bottom()))
+class UotGanttGrid(QWidget):
+    HEADER_HEIGHT = 36
+    ROW_HEIGHT = 78
+
+    def __init__(self, rows, first, days, today, opened):
+        super().__init__()
+        self.first, self.days, self.today = first, days, today
+        self.step = 1 if days == 28 else 7
+        self.locale = QLocale('ru_RU')
+        self.bars = []
+        last = first.addDays(days - 1)
+        for task, start, end, tone, caption in rows:
+            left = first.daysTo(max(first, start))
+            right = first.daysTo(min(last, end)) + 1
+            button = QPushButton(self)
+            button.setObjectName('UotBar')
+            button.setProperty('tone', tone)
+            button.setToolTip(f"{task['title']} · {self.interval_text(start, end)} · {caption}")
+            button.setAccessibleName(f"#{task['id']} · {button.toolTip()}")
+            button.clicked.connect(lambda _, issue_id=task['id']: opened.emit(issue_id))
+            self.bars.append((left, right, caption, button))
+        self.setMinimumWidth(days * (27 if self.step == 1 else 12))
+        self.setFixedHeight(self.HEADER_HEIGHT + len(rows) * self.ROW_HEIGHT)
+
+    @staticmethod
+    def interval_text(start, end):
+        first = start.toString('dd.MM.yyyy')
+        return first if start == end else f"{first} — {end.toString('dd.MM.yyyy')}"
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        for row, (left, right, caption, button) in enumerate(self.bars):
+            x = left * self.width() // self.days
+            width = max(1, right * self.width() // self.days - x - 4)
+            button.setGeometry(x + 2, self.HEADER_HEIGHT + row * self.ROW_HEIGHT + (self.ROW_HEIGHT - 25) // 2, width, 25)
+            button.setText(button.fontMetrics().elidedText(caption, Qt.ElideRight, max(0, width - 10))
+                           if right - left > 1 and width >= 32 else '')
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.fillRect(event.rect(), QColor(TOKENS['background']))
+        p.fillRect(0, 0, self.width(), self.HEADER_HEIGHT, QColor(TOKENS['column']))
+        for day in range(self.days):
+            date = self.first.addDays(day)
+            left = day * self.width() // self.days
+            right = (day + 1) * self.width() // self.days
+            if date == self.today:
+                p.fillRect(left, 0, right - left, self.height(), QColor(TOKENS['selection']))
+            elif date.dayOfWeek() > 5:
+                p.fillRect(left, self.HEADER_HEIGHT, right - left, self.height() - self.HEADER_HEIGHT,
+                           QColor(TOKENS['hover']))
+            p.setPen(QColor(TOKENS['accent'] if date == self.today else TOKENS['border']))
+            p.drawLine(left, 0 if day % self.step == 0 else self.HEADER_HEIGHT, left, self.height())
+            if day % self.step == 0:
+                width = (day + self.step) * self.width() // self.days - left
+                p.setPen(QColor(TOKENS['text']))
+                label = str(date.day()) if self.step == 1 else self.locale.toString(date, 'd MMM')
+                p.drawText(QRect(left, 0, width, self.HEADER_HEIGHT), Qt.AlignCenter, label)
+        p.setPen(QColor(TOKENS['border']))
+        for y in range(self.HEADER_HEIGHT, self.height(), self.ROW_HEIGHT):
+            p.drawLine(0, y, self.width(), y)
 
 
-class UotTimeline(ProjectList):
+class UotTimelineTask(QWidget):
+    def __init__(self, task, period, opened):
+        super().__init__()
+        self.setFixedSize(220, UotGanttGrid.ROW_HEIGHT)
+        row = QVBoxLayout(self)
+        row.setContentsMargins(0, 0, 0, 0)
+        button = QPushButton()
+        button.setObjectName('UotTimelineTask')
+        button.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        button.setAccessibleName(f"#{task['id']} · {task['title']} · {period}")
+        button.setToolTip(button.accessibleName())
+        button.clicked.connect(lambda: opened.emit(task['id']))
+        row.addWidget(button, 1)
+        labels = QVBoxLayout(button)
+        labels.setContentsMargins(9, 3, 9, 3)
+        labels.setSpacing(0)
+        title = ti_text(' '.join(task['title'].split()), 'SectionTitle')
+        title.ensurePolished()
+        layout = QTextLayout(title.text(), title.font())
+        wrap = QTextOption()
+        wrap.setWrapMode(QTextOption.WrapAtWordBoundaryOrAnywhere)
+        layout.setTextOption(wrap)
+        layout.beginLayout()
+        first = layout.createLine()
+        if first.isValid():
+            first.setLineWidth(194)
+        layout.endLayout()
+        if first.isValid():
+            length = first.textLength()
+            text = title.text()
+            rest = title.fontMetrics().elidedText(text[length:], Qt.ElideRight, 194)
+            title.setText(f'{text[:length].rstrip()}\n{rest}' if rest else text)
+        title.setWordWrap(False)
+        for label in (ti_text(f"#{task['id']}", 'TiReference'), title, ti_text(period, 'Muted')):
+            label.setAttribute(Qt.WA_TransparentForMouseEvents)
+            labels.addWidget(label)
+
+
+class UotUnscheduled(QListWidget):
     def __init__(self):
-        super().__init__(('Задача', 'Начало', 'Срок', 'Период'), main_column=3)
+        super().__init__()
+        self.setAccessibleName('Задачи без периода')
+        self.setViewMode(QListView.IconMode)
+        self.setResizeMode(QListView.Adjust)
+        self.setMovement(QListView.Static)
+        self.setGridSize(QSize(280, 114))
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.setItemDelegate(UotCard(self))
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        columns = max(1, self.viewport().width() // self.gridSize().width())
+        rows = (self.count() + columns - 1) // columns
+        self.setFixedHeight(rows * self.gridSize().height() + self.height() - self.viewport().height())
+
+
+class UotTimeline(QWidget):
+    opened = pyqtSignal(int)
+
+    def __init__(self):
+        super().__init__()
         self.setAccessibleName('Диаграмма Ганта УОТ')
-        self.setHorizontalHeader(UotTimelineHeader(self))
-        header = self.horizontalHeader()
-        header.setSectionResizeMode(QHeaderView.ResizeToContents)
-        header.setSectionResizeMode(0, QHeaderView.Interactive)
-        header.setSectionResizeMode(3, QHeaderView.Stretch)
-        self.setColumnWidth(0, 240)
-        self.verticalHeader().setSectionResizeMode(QHeaderView.Fixed)
-        self.verticalHeader().setDefaultSectionSize(42)
-        self.setItemDelegateForColumn(3, UotTimelineBar(self))
-        self.ranges = {}
+        self.today = QDate.currentDate()
+        self.days = 28
+        self.first = self.today.addDays(1 - self.today.dayOfWeek())
+        self.snapshot = None
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        self.toolbar = QBoxLayout(QBoxLayout.LeftToRight)
+        period = QHBoxLayout()
+        self.period_label = ti_text('', 'SectionTitle')
+        period.addWidget(self.period_label)
+        for label, direction, name in (('‹', -1, 'Предыдущий период'), ('›', 1, 'Следующий период')):
+            button = QPushButton(label)
+            button.setAccessibleName(name)
+            button.setToolTip(name)
+            button.clicked.connect(lambda _, direction=direction: self.set_period(self.first.addDays(direction * self.days)))
+            period.addWidget(button)
+        self.date = DateField(self.first.toString(Qt.ISODate))
+        self.date.clear_button.hide()
+        self.date.editor.setFixedWidth(171)
+        self.date.editor.setKeyboardTracking(False)
+        self.date.editor.setAccessibleName('Перейти к дате')
+        self.date.editor.setToolTip('Перейти к неделе выбранной даты')
+        self.date.editor.setMinimumDate(QDate(1, 1, 1))
+        self.date.editor.setMaximumDate(QDate(9999, 12, 31))
+        self.date.changed.connect(lambda: self.set_period(self.date.editor.date()))
+        period.addWidget(self.date, 0, Qt.AlignLeft)
+        today = QPushButton('Сегодня')
+        today.clicked.connect(lambda: self.set_period(self.today))
+        period.addWidget(today)
+        period.addStretch()
+        self.toolbar.addLayout(period)
+        scale_layout = QHBoxLayout()
+        scale_layout.addStretch()
+        scale = QButtonGroup(self)
+        for weeks in (4, 12):
+            button = QPushButton(f'{weeks} недели' if weeks == 4 else f'{weeks} недель')
+            button.setCheckable(True)
+            button.setChecked(weeks == 4)
+            button.setProperty('variant', 'segment')
+            scale.addButton(button, weeks * 7)
+            scale_layout.addWidget(button)
+        scale.idClicked.connect(lambda days: self.set_period(self.first, days))
+        self.toolbar.addLayout(scale_layout)
+        root.addLayout(self.toolbar)
 
-    def set_tasks(self, tasks):
-        entries, ranges = [], {}
-        for task in tasks:
-            dates = [QDate.fromString(task.get(key) or '', Qt.ISODate) for key in ('start_date', 'due_date')]
-            start, end = [date.toPyDate() if date.isValid() else None for date in dates]
-            message = 'Нужны обе даты'
-            if start and end:
-                if start <= end:
-                    ranges[task['id']] = (start, end, bool(task.get('closed_at')))
-                    message = ''
-                else:
-                    message = 'Срок раньше начала'
-            entries.append((task['id'], (f"#{task['id']} · {task['title']}",
-                                         *(date.toString('dd.MM.yyyy') or '—' for date in dates), message)))
-        if tuple(entries) != self.entries or ranges != self.ranges:
-            self.ranges = ranges
-            self.set_entries(entries)
+        self.scroll = QScrollArea()
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        root.addWidget(self.scroll, 1)
+        self.grid = None
+        self.unscheduled = None
+        self.show_unscheduled = True
+        self.set_period(self.first)
 
-    def render_rows(self):
-        super().render_rows()
-        heading = self.horizontalHeaderItem(3)
-        if not self.ranges:
-            self.horizontalHeader().period = None
-            heading.setText('Период')
-            heading.setToolTip('')
-            self.horizontalHeader().viewport().update()
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        direction = QBoxLayout.LeftToRight if event.size().width() >= 710 else QBoxLayout.TopToBottom
+        if self.toolbar.direction() != direction:
+            self.toolbar.setDirection(direction)
+
+    def set_period(self, date, days=None):
+        if days:
+            self.days = days
+        if not date.isValid():
+            date = QDate(1, 1, 1)
+        latest = QDate(9999, 12, 31).addDays(1 - self.days)
+        monday = min(date, latest)
+        self.first = monday.addDays(1 - monday.dayOfWeek())
+        end = self.first.addDays(self.days - 1)
+        locale = QLocale('ru_RU')
+        self.period_label.setText(f"{locale.toString(self.first, 'd MMM')} — {locale.toString(end, 'd MMM yyyy')}")
+        with QSignalBlocker(self.date):
+            self.date.editor.setDate(self.first)
+        self.render()
+
+    def set_tasks(self, tasks, project='', mapping=None, timezone='UTC'):
+        zone = QTimeZone(timezone.encode())
+        today = QDateTime.currentDateTimeUtc().toTimeZone(zone if zone.isValid() else QTimeZone.utc()).date()
+        update = (tasks, project, mapping or {}, today)
+        if update == self.snapshot:
             return
-        first = min(start for start, _, _ in self.ranges.values())
-        last = max(end for _, end, _ in self.ranges.values())
-        self.horizontalHeader().period = first, last
-        heading.setText('')
-        heading.setToolTip(f'{first:%d.%m.%Y} — {last:%d.%m.%Y}')
-        self.horizontalHeader().viewport().update()
-        for row, (issue_id, (_, start_text, end_text, _)) in enumerate(self.entries):
-            if issue_id in self.ranges:
-                start, end, done = self.ranges[issue_id]
-                item = self.item(row, 3)
-                item.setData(Qt.UserRole, {'completed_at': done})
-                item.setData(Qt.UserRole + 1, (start, end, first, last))
-                item.setToolTip(f'Начало: {start_text} · Срок: {end_text}')
+        if self.snapshot is None and self.today != today:
+            self.first = today.addDays(1 - today.dayOfWeek())
+        self.today = today
+        self.snapshot = update
+        self.set_period(self.first)
+
+    def render(self):
+        tasks, project, mapping, _ = self.snapshot or ([], '', {}, self.today)
+        last = self.first.addDays(self.days - 1)
+        rows, unscheduled = [], []
+        outside = 0
+        for task in tasks:
+            period = uot_period(task)
+            if period is None:
+                unscheduled.append(task)
+                continue
+            start, end = period
+            if start > last or end < self.first:
+                outside += 1
+                continue
+            status = task.get('status') or ''
+            tone, caption = uot_bar_style(task, mapping.get(status_key(status), ''), self.today)
+            rows.append((task, start, end, tone, caption))
+        rows.sort(key=lambda row: (row[1].toJulianDay(), row[0]['id']))
+        content = QWidget()
+        layout = QVBoxLayout(content)
+        layout.setContentsMargins(1, 1, 1, 1)
+        layout.setSpacing(8)
+        self.grid = None
+        self.unscheduled = None
+        if rows:
+            sheet = QGridLayout()
+            sheet.setSpacing(0)
+            heading = ti_text('Задача', 'UotTimelineHeader')
+            heading.setFixedHeight(UotGanttGrid.HEADER_HEIGHT)
+            sheet.addWidget(heading, 0, 0)
+            left = QVBoxLayout()
+            left.setSpacing(0)
+            for task, start, end, _, _ in rows:
+                period = UotGanttGrid.interval_text(start, end)
+                left.addWidget(UotTimelineTask(task, period, self.opened))
+            sheet.addLayout(left, 1, 0, Qt.AlignTop)
+            right = QScrollArea()
+            right.setWidgetResizable(True)
+            right.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+            right.setAccessibleName('Шкала сроков, горизонтальная прокрутка')
+            self.grid = UotGanttGrid(rows, self.first, self.days, self.today, self.opened)
+            right.setWidget(self.grid)
+            scrollbar = right.style().pixelMetric(QStyle.PM_ScrollBarExtent)
+            right.setFixedHeight(self.grid.height() + scrollbar + 2 * right.frameWidth())
+            sheet.addWidget(right, 0, 1, 2, 1)
+            sheet.setColumnStretch(1, 1)
+            layout.addLayout(sheet)
+        else:
+            layout.addWidget(ti_text('В этом периоде нет запланированных задач.', 'Muted'))
+        if outside:
+            layout.addWidget(ti_text(f'Задач за пределами периода: {outside}', 'Muted'))
+        if unscheduled:
+            panel = ti_panel(layout, '')
+            panel.takeAt(0).widget().deleteLater()
+            toggle = QPushButton(f'Без периода · {len(unscheduled)}')
+            toggle.setProperty('variant', 'settings')
+            toggle.setCheckable(True)
+            toggle.setChecked(self.show_unscheduled)
+            panel.addWidget(toggle)
+            self.unscheduled = UotUnscheduled()
+            for task in unscheduled:
+                item = QListWidgetItem()
+                item.setSizeHint(QSize(272, 106))
+                set_card_data(item, UotBoard.card_data(task, project), 0)
+                self.unscheduled.addItem(item)
+            self.unscheduled.itemClicked.connect(lambda item: self.opened.emit(item.data(Qt.UserRole)['id']))
+            self.unscheduled.itemActivated.connect(lambda item: self.opened.emit(item.data(Qt.UserRole)['id']))
+            panel.addWidget(self.unscheduled)
+            self.unscheduled.setVisible(self.show_unscheduled)
+            toggle.toggled.connect(self.unscheduled.setVisible)
+            toggle.toggled.connect(lambda expanded: setattr(self, 'show_unscheduled', expanded))
+        layout.addStretch()
+        y = self.scroll.verticalScrollBar().value()
+        self.scroll.setWidget(content)
+        self.scroll.verticalScrollBar().setValue(y)
 
 
 DESCRIPTION_SECTIONS = (
