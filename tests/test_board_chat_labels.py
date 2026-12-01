@@ -2,7 +2,9 @@ import copy
 from pathlib import Path
 import tempfile
 import unittest
-from kanban.store import Store, AccessDenied, Conflict
+from unittest.mock import patch
+from uuid import uuid4
+from kanban.store import CHAT_TYPING_SECONDS, Store, AccessDenied, Conflict
 from test_stickers import image_bytes
 
 
@@ -46,6 +48,33 @@ class BoardChatLabelsTest(unittest.TestCase):
         self.assertEqual(mid, self.admin.team_send('Текст', 'same', board_id=self.a))
         with self.assertRaises(ValueError):
             self.admin.team_send('Текст', 'same', board_id=self.b)
+
+    def test_typing_is_scoped_to_chat_members_and_expires(self):
+        task = self.admin.save_task({'board_id': self.a, 'column_id': self.admin.columns(self.a)[0]['id'],
+                                     'title': 'Задача'})['id']
+        session, other_session = uuid4().hex, uuid4().hex
+
+        def board_typing(store, board):
+            return store.team_chat(board_id=board, include_typing=True)['typing']
+
+        with patch('kanban.store.time.time', return_value=100):
+            self.employee.set_chat_typing('board', self.a, session, True)
+            self.employee.set_chat_typing('board', self.a, other_session, True)
+            self.employee.set_chat_typing('task', task, session, True)
+            self.assertEqual(board_typing(self.admin, self.a), ['Сотрудник'])
+            self.assertEqual(board_typing(self.employee, self.a), [])
+            self.assertEqual(board_typing(self.admin, self.b), [])
+            self.assertEqual(self.admin.detail(task, include_typing=True)['typing'], ['Сотрудник'])
+            self.employee.set_chat_typing('board', self.a, session, False)
+            self.assertEqual(board_typing(self.admin, self.a), ['Сотрудник'])
+            with self.assertRaises(AccessDenied):
+                self.employee.set_chat_typing('board', self.b, session, True)
+        with patch('kanban.store.time.time', return_value=100 + CHAT_TYPING_SECONDS):
+            self.assertEqual(board_typing(self.admin, self.a), [])
+            self.assertEqual(self.admin.detail(task, include_typing=True)['typing'], [])
+        self.employee.set_chat_typing('board', self.a, session, True)
+        self.admin.set_board_access(self.a, [], self.admin.profile()['id'])
+        self.assertEqual(board_typing(self.admin, self.a), [])
 
     def test_label_rename_delete_updates_tasks_history_and_conflicts(self):
         lid = self.admin.add_label(self.a, 'Старая')

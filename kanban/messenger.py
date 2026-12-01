@@ -1,5 +1,6 @@
 """Shared local team chat, separate from task discussions; no network services."""
 import uuid
+from functools import partial
 from PyQt5.QtCore import Qt, QTimer, QSize, QUrl, QPoint
 from PyQt5.QtGui import QImage, QPixmap, QTextDocument, QTextTable
 from PyQt5.QtWidgets import QAction, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QTextEdit, QTextBrowser, QDialog, QDialogButtonBox, QListWidget, QSizePolicy
@@ -8,6 +9,7 @@ from .widgets import ElidedLabel
 from .presentation import comments_html
 from .stickers import prepare_sticker
 from .avatars import avatar_resources
+from .chat_typing import TypingLabel, TypingPublisher
 from .people import open_employee_profile
 from .sticker_pack import StickerInput, StickerPackDialog, show_sticker
 
@@ -90,12 +92,15 @@ class Messenger(QWidget):
         self.timeline.setContextMenuPolicy(Qt.CustomContextMenu)
         self.timeline.customContextMenuRequested.connect(self.message_menu)
         layout.addWidget(self.timeline, 1)
+        self.typing = TypingLabel()
+        layout.addWidget(self.typing)
         self.input = StickerInput()
         self.input.imagePasted.connect(self.paste_sticker)
         self.input.setAcceptRichText(False)
         self.input.setPlaceholderText('Сообщение участникам доски…')
         self.input.setMaximumHeight(90)
         layout.addWidget(self.input)
+        self.typing_publisher = TypingPublisher(self.input, window, self.typing_target)
         self.send_button = QPushButton('Отправить')
         self.send_button.setObjectName('primary')
         self.send_button.clicked.connect(self.send)
@@ -144,6 +149,7 @@ class Messenger(QWidget):
 
     def hideEvent(self, event):
         super().hideEvent(event)
+        self.typing.show_people(())
         self.bubble.setVisible(self.active and getattr(self.window, "messenger", None) is self)
 
     def deactivate(self):
@@ -189,6 +195,11 @@ class Messenger(QWidget):
         bar.setValue(bar.maximum())
         QTimer.singleShot(0, self.mark_read)
 
+    def typing_target(self, session):
+        if self.active and self.window.store:
+            return partial(self.window.store.set_chat_typing, 'board', self.board_id, session)
+        return None
+
     def poll(self):
         if not self.active or self.loading or not self.window.store:
             return
@@ -200,6 +211,7 @@ class Messenger(QWidget):
             if self.window.store is not store or not self.active:
                 return
             if error:
+                self.typing.show_people(())
                 self.status.setText('Чат недоступен. Повторная проверка выполняется автоматически; введённый текст сохранён.')
                 return
             if not self.retry and not self.sticker_retry and not self.preparing:
@@ -209,12 +221,15 @@ class Messenger(QWidget):
             self.stickers.update(result.get('stickers', {}))
             self.missing_stickers.update(result['missing_stickers'])
             self.update_unread(result['unread'])
+            if self.isVisible():
+                self.typing.show_people(result.get('typing', ()))
             self.render()
             self.mark_read()
         missing = [m['id'] for m in self.messages if m.get('kind') == 'sticker'
                    and m['id'] not in self.stickers and m['id'] not in self.missing_stickers]
+        include_typing = self.isVisible()
         def read():
-            result = store.team_chat(after, board_id=self.board_id)
+            result = store.team_chat(after, board_id=self.board_id, include_typing=include_typing)
             ids = missing + [m['id'] for m in result['messages'] if m.get('kind') == 'sticker']
             result['stickers'] = {}
             result['missing_stickers'] = set()
@@ -348,6 +363,7 @@ class Messenger(QWidget):
                 return
             self.retry = (uuid.uuid4().hex, text)
         request_id, text = self.retry
+        self.typing_publisher.clear()
         self.sending = True
         self.send_button.setEnabled(False)
         def done(value, error):
@@ -410,6 +426,7 @@ class Messenger(QWidget):
         if not self.sticker_retry:
             self.sticker_retry = (uuid.uuid4().hex, self.sticker)
         rid, data = self.sticker_retry
+        self.typing_publisher.clear()
         self.sending = True
         for button in (self.send_button, self.image_button, self.sticker_button, self.remove_button):
             button.setEnabled(False)

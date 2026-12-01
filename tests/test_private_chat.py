@@ -17,9 +17,11 @@ class PrivateChatTest(unittest.TestCase):
             bob = Store(folder, 'bob')
             inbox = []
             receipts = []
+            typing = []
             sender = PrivateChatTransport(alice, lambda *args: None,
                                           lambda _, user, number: receipts.append((user, number)))
-            recipient = PrivateChatTransport(bob, lambda _, user, name, text, number: inbox.append((user, name, text, number)))
+            recipient = PrivateChatTransport(bob, lambda _, user, name, text, number: inbox.append((user, name, text, number)),
+                                             typing=lambda _, user, active: typing.append((user, active)))
             sender.start()
             try:
                 with self.assertRaisesRegex(ValueError, 'недоступен'):
@@ -33,6 +35,10 @@ class PrivateChatTest(unittest.TestCase):
                 self.assertEqual(receive.call_count, 2)
                 self.assertEqual(receive.call_args.args[0][HEADER.size:], message_id + message.encode('utf-8'))
                 self.assertEqual(inbox, [(alice.profile()['id'], 'alice', message, message_id)])
+                sender.send_typing(bob_id, True)
+                sender.send_typing(bob_id, False)
+                self.assertEqual(typing, [(sender.user_id, True), (sender.user_id, False)])
+                self.assertEqual(len(inbox), 1)
                 self.assertFalse(receipts)
                 recipient.send_receipt(alice.profile()['id'], message_id)
                 self.assertEqual(receipts, [(bob_id, message_id)])
@@ -51,8 +57,10 @@ class PrivateChatTest(unittest.TestCase):
                                 STICKER_MARKER + image_bytes(600, 400)):
                     with self.assertRaises(ValueError):
                         recipient.receive(header + uuid4().bytes + invalid)
-                old_endpoint = {key: value for key, value in recipient.endpoint.items() if key != 'stickers'}
+                old_endpoint = {key: value for key, value in recipient.endpoint.items() if key not in ('stickers', 'typing')}
                 bob.publish_private_chat(old_endpoint, renew=True)
+                sender.send_typing(bob_id, True)
+                self.assertEqual(len(typing), 2)
                 with self.assertRaisesRegex(ValueError, 'обновить'):
                     sender.send_sticker(bob_id, uuid4().bytes, png)
                 sender.send(bob_id, uuid4().bytes, 'Текст в прежний клиент')

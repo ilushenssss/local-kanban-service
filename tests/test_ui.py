@@ -277,6 +277,7 @@ assert window.isVisible()
         from test_stickers import image_bytes
 
         colleague = Store(self.store.folder, 'colleague')
+        colleague.set_avatar(image_bytes())
         windows = []
         for store in (self.store, colleague):
             with patch('kanban.ui.Store', return_value=store):
@@ -312,6 +313,8 @@ assert window.isVisible()
         dialog = sender.private_chats.dialog
         colleague_id = colleague.profile()['id']
         chat = dialog.conversations[colleague_id]
+        wait_for(lambda: chat.avatar.pixmap() is not None and not chat.avatar.pixmap().isNull())
+        self.assertEqual(chat.avatar.accessibleName(), 'Аватар собеседника')
         body = 'Личное сообщение, которое не осталось в базе'
         chat.input.setPlainText(body)
         QTest.keyClick(chat.input, Qt.Key_Return)
@@ -326,6 +329,7 @@ assert window.isVisible()
         inbox = inbox_dialog.conversations[sender_id]
         self.assertTrue(inbox_dialog.isVisible())
         self.assertIs(inbox_dialog.stack.currentWidget(), inbox)
+        self.assertEqual(inbox.avatar.accessibleName(), 'Инициалы собеседника')
         wait_for(lambda: receiver.private_chat_button.unread == 0 and stamp.toolTip() == 'Прочитано')
         self.assertTrue(stamp.text().endswith('✓✓'))
         outgoing, out_body = chat.timeline.bubbles[0]
@@ -335,6 +339,11 @@ assert window.isVisible()
         self.assertEqual(outgoing.geometry().right(), outgoing.parentWidget().width() - 1)
         self.assertEqual(incoming.x(), 0)
         self.assertNotIn(body.encode(), self.store.db.read_bytes())
+        chat.input.setPlainText('Проверка индикатора')
+        wait_for(lambda: inbox.typing.text().endswith('печатает…'))
+        self.assertEqual(receiver.private_chat_button.unread, 0)
+        chat.input.clear()
+        wait_for(lambda: not inbox.typing.text().endswith('печатает…'))
         chat.input.setPlainText('Черновик для коллеги')
         other_id = Store(self.store.folder, 'designer').profile()['id']
         sender.open_private_chat(other_id, 'designer')
@@ -612,7 +621,15 @@ assert window.isVisible()
         a.input.setPlainText('Черновик A')
         self.store.team_send('Запоздалое A', board_id=self.bid)
         pending = []
-        with patch.object(w, 'work', side_effect=lambda fn, cb: pending.append((fn, cb))):
+        work = w.work
+
+        def delay_poll(fn, callback, *, background=False):
+            if background:
+                work(fn, callback, background=True)
+            else:
+                pending.append((fn, callback))
+
+        with patch.object(w, 'work', side_effect=delay_poll):
             a.poll()
             w.activate_board_chat(second, 'Вторая переписка')
             b = w.messenger
@@ -1011,6 +1028,20 @@ assert window.isVisible()
         m = w.messenger
         m.open_chat()
         wait_for(lambda: not w.jobs)
+        colleague = Store(self.store.folder, 'colleague')
+        session = '1' * 32
+        colleague.set_chat_typing('board', self.bid, session, True)
+        colleague.set_chat_typing('task', self.result['id'], session, True)
+        m.poll()
+        d.refresh_extras()
+        wait_for(lambda: m.typing.isVisible() and d.comment_typing.isVisible())
+        self.assertIn('печатает…', m.typing.text())
+        self.assertEqual(m.typing.text(), d.comment_typing.text())
+        colleague.set_chat_typing('board', self.bid, session, False)
+        colleague.set_chat_typing('task', self.result['id'], session, False)
+        m.poll()
+        d.refresh_extras()
+        wait_for(lambda: not m.typing.isVisible() and not d.comment_typing.isVisible())
         for editor, send_button, pending, records in (
             (d.comment_text, d.comment_button, lambda: d.pending or bool(d.jobs),
              lambda: self.store.detail(self.result['id'])['comments']),

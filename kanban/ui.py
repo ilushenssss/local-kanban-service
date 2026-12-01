@@ -9,6 +9,7 @@ import sqlite3
 from pathlib import Path
 import tempfile
 import uuid
+from functools import partial
 from PyQt5.QtCore import Qt, QTimer, QObject, QRunnable, QThreadPool, pyqtSignal, QUrl, QPoint, QSize, QEvent, QElapsedTimer, QTimeZone, QSignalBlocker, QSaveFile, QIODevice, QStandardPaths
 from PyQt5.QtGui import QDesktopServices, QDrag, QIcon, QPixmap
 from PyQt5.QtWidgets import (QApplication, QMainWindow, QWidget, QHBoxLayout, QVBoxLayout, QBoxLayout,
@@ -20,6 +21,7 @@ from . import bugzilla, installation, redmine
 from .widgets import RegistrySelection, DateField, ChecklistEditor, PriorityCombo, PrioritySelector, MessageEdit, FitComboBox, ElidedLabel
 from .presentation import history_html, date_text, comments_html
 from .cards import Cards, EXPANDED_ROLE, DETAILS_ROLE, set_card_notice, update_cards
+from .chat_typing import TypingLabel, TypingPublisher
 from .identification import IdentificationPage
 from .bugzilla_page import BugEditDialog, BugzillaPage
 from .bug_report import BugAnalysisReport
@@ -736,12 +738,15 @@ class TaskDialog(QDialog, Async):
         self.comments.setReadOnly(True)
         self.comments.setObjectName('ChatTimeline')
         comments_layout.addWidget(self.comments)
+        self.comment_typing = TypingLabel()
+        comments_layout.addWidget(self.comment_typing)
         self.comment_text = MessageEdit()
         self.comment_text.setAcceptRichText(False)
         self.comment_text.setMaximumHeight(120)
         self.comment_text.setPlaceholderText('Написать сообщение…')
         self.comment_text.setMaximumHeight(88)
         comments_layout.addWidget(self.comment_text)
+        self.comment_typing_publisher = TypingPublisher(self.comment_text, self, self.comment_typing_target)
         self.comment_button = button('Отправить сообщение', self.add_comment, comments_layout, 'primary')
         self.comment_text.sendRequested.connect(self.comment_button.click)
         self.comments.verticalScrollBar().valueChanged.connect(lambda: QTimer.singleShot(0, self.acknowledge_comments))
@@ -821,6 +826,7 @@ class TaskDialog(QDialog, Async):
         self.timestamps = [d.get(key) for key in ('created_at', 'updated_at', 'completed_at')]
         self.render_dates()
         self.comment_entries = d.get('comments', [])
+        self.comment_typing.show_people(d.get('typing', ()))
         self.avatars = d.get('avatars', {})
         assignee_avatars = {login: self.avatars[login] for login in d.get('assignees', []) if login in self.avatars}
         if assignee_avatars != getattr(self, 'assignee_avatars', None):
@@ -1001,15 +1007,22 @@ class TaskDialog(QDialog, Async):
             return
         self.extras_pending = True
         tid = self.data['id']
+        include_typing = self.chat_page.isVisible()
         def done(d, error):
             self.extras_pending = False
             if error:
+                self.comment_typing.show_people(())
                 self.status.setText('Нет обновления: ' + error_text(error) + '. Введённые данные остаются в форме.')
                 return
             self.render_extras(d)
             if d['version'] != self.data['version']:
                 self.status.setText('Есть изменения коллег. Ваша форма сохранена; при записи потребуется сравнить версии.')
-        self.work(lambda: self.store.detail(tid), done)
+        self.work(lambda: self.store.detail(tid, include_typing=include_typing), done)
+
+    def comment_typing_target(self, session):
+        if self.data.get('id') and not self.pending:
+            return partial(self.store.set_chat_typing, 'task', self.data['id'], session)
+        return None
 
     def busy(self, enabled):
         self.pending = enabled
@@ -1140,6 +1153,7 @@ class TaskDialog(QDialog, Async):
             self.comment_retry = (uuid.uuid4().hex, text)
         rid, text = self.comment_retry
         tid = self.data['id']
+        self.comment_typing_publisher.clear()
         self.busy(True)
         def done(result, error):
             self.busy(False)

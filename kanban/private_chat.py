@@ -4,6 +4,7 @@ import struct
 import threading
 import time
 from collections import OrderedDict
+from functools import partial
 from math import ceil
 from uuid import uuid4
 
@@ -12,6 +13,8 @@ from PyQt5.QtGui import QColor, QIcon, QImage, QPainter, QPixmap, QTextOption
 from PyQt5.QtWidgets import (QDialog, QFrame, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
                              QPushButton, QScrollArea, QStackedWidget, QTextEdit, QToolButton, QVBoxLayout, QWidget)
 
+from .avatars import avatar_image
+from .chat_typing import TypingLabel, TypingPublisher
 from .sticker_pack import StickerInput, StickerPackDialog, show_sticker
 from .stickers import MAX_PNG, STICKER_SIDE, prepare_sticker, read_image
 from .theme import symbol_icon
@@ -21,6 +24,7 @@ MAX_TEXT = 8192
 PROTOCOL_VERSION = 2
 HEADER = struct.Struct('!BQ16s16s')
 STICKER_MARKER = b'\xff'
+TYPING_MARKER = b'\xfe'
 MAX_FRAME = HEADER.size + 16 + len(STICKER_MARKER) + MAX_PNG
 
 
@@ -86,10 +90,11 @@ class PrivateChatHandler(socketserver.BaseRequestHandler):
 
 
 class PrivateChatTransport:
-    def __init__(self, store, deliver, read_receipt=None):
+    def __init__(self, store, deliver, read_receipt=None, typing=None):
         self.store = store
         self.deliver = deliver
         self.read_receipt = read_receipt
+        self.typing = typing
         self.session = uuid4().bytes
         self.seen = OrderedDict()
         self.lock = threading.Lock()
@@ -107,7 +112,8 @@ class PrivateChatTransport:
             if self.stopped.is_set():
                 return
             self.server = PrivateChatServer(self)
-            self.endpoint = {'session': self.session.hex(), 'version': PROTOCOL_VERSION, 'stickers': True, 'addresses': list(
+            self.endpoint = {'session': self.session.hex(), 'version': PROTOCOL_VERSION, 'stickers': True,
+                             'typing': self.typing is not None, 'addresses': list(
                 dict.fromkeys([*addresses, hostname, '127.0.0.1']))[:8], 'port': self.server.server_address[1]}
             threading.Thread(target=self.server.serve_forever, kwargs={'poll_interval': 0.1}, daemon=True).start()
         try:
@@ -138,6 +144,9 @@ class PrivateChatTransport:
     def send_receipt(self, user_id, message_id):
         self.send_packet(user_id, message_id, b'')
 
+    def send_typing(self, user_id, active):
+        self.send_packet(user_id, uuid4().bytes, TYPING_MARKER + bytes([active]))
+
     def send_sticker(self, user_id, message_id, png):
         if not 0 < len(png) <= MAX_PNG:
             raise ValueError('Недопустимый размер стикера.')
@@ -152,6 +161,8 @@ class PrivateChatTransport:
             raise ValueError('Личная переписка активна в другом сеансе TeamSync.')
         if peer.get('version') != PROTOCOL_VERSION:
             raise ValueError('Попросите сотрудника обновить и перезапустить TeamSync.')
+        if encoded.startswith(TYPING_MARKER) and peer.get('typing') is not True:
+            return
         if encoded.startswith(STICKER_MARKER) and peer.get('stickers') is not True:
             raise ValueError('Для получения стикеров сотруднику нужно обновить и перезапустить TeamSync.')
         header = HEADER.pack(PROTOCOL_VERSION, self.user_id, self.session, bytes.fromhex(peer['session']))
@@ -185,6 +196,12 @@ class PrivateChatTransport:
         if not data:
             if self.read_receipt is not None:
                 self.read_receipt(self, sender_id, message_id)
+            return message_id
+        if data.startswith(TYPING_MARKER):
+            if data not in (TYPING_MARKER + b'\0', TYPING_MARKER + b'\1'):
+                raise ValueError('Недопустимый статус набора.')
+            if self.typing is not None:
+                self.typing(self, sender_id, bool(data[-1]))
             return message_id
         if data.startswith(STICKER_MARKER):
             if not 0 < len(data) - len(STICKER_MARKER) <= MAX_PNG:
@@ -333,23 +350,32 @@ class PrivateConversation(QWidget):
         self.receipts_in_flight = False
         self.outgoing_stamps = {}
         self.early_read = None
+        self.avatar_loading = False
+        self.peer_name = name
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
         header = QFrame()
         header.setObjectName('PrivateChatHeader')
-        heading = QVBoxLayout(header)
-        heading.setContentsMargins(16, 12, 16, 10)
+        header_row = QHBoxLayout(header)
+        header_row.setContentsMargins(16, 12, 16, 10)
+        header_row.setSpacing(10)
+        self.avatar = QLabel()
+        self.avatar.setObjectName('TiPersonInitials')
+        self.avatar.setAlignment(Qt.AlignCenter)
+        self.avatar.setFixedSize(34, 34)
+        self.set_avatar(None)
+        header_row.addWidget(self.avatar)
+        heading = QVBoxLayout()
         heading.setSpacing(3)
+        header_row.addLayout(heading, 1)
         title = QLabel(name)
         title.setTextFormat(Qt.PlainText)
         title.setWordWrap(True)
         title.setObjectName('SectionTitle')
         heading.addWidget(title)
-        hint = QLabel('История хранится до выхода из TeamSync')
-        hint.setObjectName('Muted')
-        hint.setWordWrap(True)
-        heading.addWidget(hint)
+        self.typing = TypingLabel('История хранится до выхода из TeamSync')
+        heading.addWidget(self.typing)
         layout.addWidget(header)
         self.timeline = MessageTimeline()
         layout.addWidget(self.timeline, 1)
@@ -393,6 +419,18 @@ class PrivateConversation(QWidget):
         row.addWidget(self.send_button)
         compose.addLayout(row)
         layout.addWidget(composer)
+
+    def set_avatar(self, data):
+        pixmap = QPixmap.fromImage(avatar_image(data)) if data else QPixmap()
+        if pixmap.isNull():
+            self.avatar.setText(''.join(word[0].upper() for word in self.peer_name.split()[:2]) or '·')
+            self.avatar.setAccessibleName('Инициалы собеседника')
+        else:
+            scale = self.avatar.devicePixelRatioF()
+            pixmap = pixmap.scaled(self.avatar.size() * scale, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+            pixmap.setDevicePixelRatio(scale)
+            self.avatar.setPixmap(pixmap)
+            self.avatar.setAccessibleName('Аватар собеседника')
 
     def update_send(self):
         has_sticker = self.pending_sticker is not None
@@ -564,6 +602,7 @@ class PrivateChatDialog(QDialog):
 class PrivateChats(QObject):
     delivered = pyqtSignal(object, 'qint64', str, object, object)
     read_received = pyqtSignal(object, 'qint64', object)
+    typing_received = pyqtSignal(object, 'qint64', bool)
     unread_changed = pyqtSignal(int)
 
     def __init__(self, window):
@@ -578,11 +617,13 @@ class PrivateChats(QObject):
         self.timer.timeout.connect(self.renew)
         self.delivered.connect(self.receive)
         self.read_received.connect(self.receive_receipt)
+        self.typing_received.connect(self.receive_typing)
 
     def start(self, store):
         if self.transport is not None:
             return
-        transport = self.transport = PrivateChatTransport(store, self.delivered.emit, self.read_received.emit)
+        transport = self.transport = PrivateChatTransport(store, self.delivered.emit, self.read_received.emit,
+                                                          self.typing_received.emit)
         self.error = ''
 
         def done(_, error):
@@ -632,6 +673,8 @@ class PrivateChats(QObject):
             self.dialog = PrivateChatDialog(lambda: self.window.open_catalog('users'), self.window)
             self.dialog.unread_changed.connect(self.unread_changed.emit)
             self.dialog.conversation_read.connect(self.send_receipts)
+            self.dialog.peers.currentItemChanged.connect(
+                lambda item, _: self.load_avatar(item.data(Qt.UserRole)) if item is not None else None)
         return self.dialog
 
     def conversation(self, user_id, name):
@@ -640,21 +683,54 @@ class PrivateChats(QObject):
         if existing is not None:
             return existing
         chat = dialog.conversation(user_id, name, lambda chat: self.send(user_id, chat))
+        chat.typing_publisher = TypingPublisher(chat.input, self.window, lambda _: self.typing_target(user_id))
         chat.sticker_button.clicked.connect(lambda: self.choose_sticker(chat))
         chat.input.imagePasted.connect(lambda png: self.prepare_chat_sticker(chat, png, pasted=True))
+        self.load_avatar(user_id)
         return chat
+
+    def load_avatar(self, user_id):
+        dialog, store = self.dialog, self.window.store
+        if dialog is None or store is None:
+            return
+        chat = dialog.conversations[user_id]
+        if chat.avatar_loading:
+            return
+        chat.avatar_loading = True
+
+        def done(profile, error):
+            if self.dialog is dialog and self.window.store is store:
+                chat.avatar_loading = False
+                if not error:
+                    chat.set_avatar(profile['avatar'])
+
+        self.window.work(lambda: store.employee_profile(user_id), done, background=True)
+
+    def typing_target(self, user_id):
+        if self.ready and self.transport:
+            return partial(self.transport.send_typing, user_id)
+        return None
+
+    def receive_typing(self, transport, user_id, active):
+        if self.transport is transport and self.dialog and not self.window.access_restricted:
+            chat = self.dialog.conversations.get(user_id)
+            if chat is not None:
+                chat.typing.show_people((chat.peer_name,) if active else ())
 
     def open_inbox(self):
         dialog = self.window_dialog()
         dialog.show_conversation(next(iter(dialog.unread), None))
 
     def open(self, user_id, name):
-        self.conversation(user_id, name)
+        chat = self.conversation(user_id, name)
+        if self.dialog.stack.currentWidget() is chat:
+            self.load_avatar(user_id)
         self.dialog.show_conversation(user_id)
 
     def receive(self, transport, user_id, name, content, message_id):
         if self.transport is transport and not self.window.access_restricted:
             chat = self.conversation(user_id, name)
+            chat.typing.show_people(())
             chat.pending_receipts.append(message_id)
             self.dialog.mark_unread(user_id)
             chat.timeline.append_message(content, outgoing=False)
@@ -758,6 +834,7 @@ class PrivateChats(QObject):
         if not chat.retry or chat.retry[0] != payload:
             chat.retry = payload, uuid4().bytes
         message_id = chat.retry[1]
+        chat.typing_publisher.clear()
         chat.set_sending(True)
         chat.status.setText('Отправка…')
 

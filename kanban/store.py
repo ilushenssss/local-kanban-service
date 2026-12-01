@@ -18,6 +18,7 @@ from .redmine import TI_NUMBER, basis_number, column_name, issue_label, status_k
 
 SCHEMA_VERSION = 15
 ACTIVITY_INTERVAL_SECONDS = 60
+CHAT_TYPING_SECONDS = 7
 BOARD_TASK_EDITOR = 'task_editor'
 
 
@@ -1154,7 +1155,36 @@ class Store:
             return [dict(r) for r in c.execute(sql + ' ORDER BY m.id', params)]
 
 
-    def team_chat(self, after=0, board_id=None):
+    def set_chat_typing(self, scope, chat_id, session, active):
+        if scope not in ('board', 'task') or not isinstance(chat_id, int) or not re.fullmatch(r'[0-9a-f]{32}', session):
+            raise ValueError('Неизвестный чат.')
+        prefix = f'chat_typing:{scope}:{chat_id}:'
+        with self.exclusive(), self.connection() as c:
+            c.execute('BEGIN IMMEDIATE')
+            board = self.chat_board(c, chat_id) if scope == 'board' else self.task_row(c, chat_id)['board_id']
+            if scope == 'task':
+                self.active_board(c, board)
+            uid = self.actor(c)['id']
+            key = f'{prefix}{uid}:{session}'
+            if active:
+                stamp = time.time()
+                c.execute("DELETE FROM settings WHERE key GLOB 'chat_typing:*' AND CAST(value AS REAL)<=?", (stamp,))
+                c.execute('INSERT OR REPLACE INTO settings VALUES(?,?)', (key, stamp + CHAT_TYPING_SECONDS))
+            else:
+                c.execute('DELETE FROM settings WHERE key=?', (key,))
+            c.commit()
+
+    def chat_typing_in(self, c, scope, chat_id, board_id, uid):
+        prefix = f'chat_typing:{scope}:{chat_id}:'
+        return [row['display_name'] for row in c.execute(
+            '''SELECT DISTINCT u.id,u.display_name FROM settings s
+               JOIN users u ON u.id=CAST(substr(s.key,?) AS INTEGER)
+               JOIN boards b ON b.id=? AND b.archived=0
+               WHERE s.key GLOB ? AND CAST(s.value AS REAL)>? AND u.restricted=0 AND u.id<>? AND ('''
+            + self.board_visibility('u.id', 'u.role') + ') ORDER BY u.display_name,u.id',
+            (len(prefix) + 1, board_id, prefix + '*', time.time(), uid))]
+
+    def team_chat(self, after=0, board_id=None, *, include_typing=False):
         with self.connection() as c:
             c.execute('BEGIN')
             board_id = self.chat_board(c, board_id)
@@ -1166,7 +1196,10 @@ class Store:
             messages = [dict(r) for r in c.execute('SELECT m.*,s.width,s.height,u.login,u.display_name AS author FROM team_messages m JOIN users u ON u.id=m.user_id LEFT JOIN team_stickers s ON s.message_id=m.id WHERE m.board_id=? AND m.id>? ORDER BY m.id', (board_id, after))]
             avatars = dict(c.execute(AVATAR_IMAGES + '(SELECT user_id FROM team_messages WHERE board_id=?)',
                                      (board_id,)))
-            return {'messages': messages, 'unread': unread, 'avatars': avatars}
+            result = {'messages': messages, 'unread': unread, 'avatars': avatars}
+            if include_typing:
+                result['typing'] = self.chat_typing_in(c, 'board', board_id, board_id, uid)
+            return result
 
     def team_message_readers(self, board_id, message_id):
         with self.connection() as c:
@@ -1437,10 +1470,13 @@ class Store:
             return value
         return self.write('read', [task_id, comment_id], apply)
 
-    def detail(self, task_id):
+    def detail(self, task_id, *, include_typing=False):
         with self.connection() as c:
             c.execute('BEGIN')
-            return self.detail_in(c, task_id)
+            detail = self.detail_in(c, task_id)
+            if include_typing:
+                detail['typing'] = self.chat_typing_in(c, 'task', task_id, detail['board_id'], self.actor(c)['id'])
+            return detail
 
     def tasks(self, board_id, filters=None):
         where, args = self.task_filter(filters or {})
