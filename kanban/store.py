@@ -769,7 +769,7 @@ class Store:
 
     @staticmethod
     def uot_task_groups(c, actor, sector_head):
-        sql = ("SELECT u.login,u.display_name,s.value FROM users u "
+        sql = ("SELECT u.id,u.login,u.display_name,s.value FROM users u "
                "JOIN settings s ON s.key='uot_tasks:' || u.login WHERE u.restricted=0")
         for row in c.execute(sql if sector_head else sql + ' AND u.id=?', () if sector_head else (actor['id'],)):
             yield row, [card for card in json.loads(row['value']) if not uot_cancelled(card['status'])]
@@ -789,6 +789,7 @@ class Store:
             legacy = details.get('uot_details:' + owner['login'], {})
             for card in entries:
                 card['assignee'] = card.get('assignee') or owner['display_name']
+                card['assignee_id'] = owner['id']
                 issue = legacy.get(str(card['id']), {})
                 for field in fields:
                     card.setdefault(field, issue.get(field, ''))

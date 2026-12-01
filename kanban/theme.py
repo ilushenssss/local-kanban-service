@@ -207,6 +207,8 @@ QLabel#FactChip[tone="red"] { color: %(red_text)s; background: %(red_surface)s; 
 QPlainTextEdit#UotDescription { background: %(background)s; border-color: transparent; padding: 2px; }
 QPlainTextEdit#UotDescription:focus { border-color: %(accent)s; }
 QLabel#UotTimelineHeader { background: %(column)s; color: %(muted)s; padding-left: 9px; font-weight: 600; }
+QLabel#UotAssigneeHeading { background: %(selection)s; color: %(selected_text)s; padding: 2px 9px;
+ border-top: 1px solid %(border)s; font-size: 16px; font-weight: 700; }
 QPushButton#UotTimelineTask { text-align: left; padding: 3px 8px; border-radius: 0; border-color: %(border)s; }
 QPushButton#UotTimelineTask:hover, QPushButton#UotTimelineTask:focus { border-color: %(accent)s; }
 QPushButton#UotBar { padding: 0 2px; min-height: 0; border-radius: 5px; font-size: 11px; font-weight: 600;

@@ -221,15 +221,23 @@ def uot_bar_tone(task, mapped, today):
 class UotGanttGrid(QWidget):
     HEADER_HEIGHT = 36
     ROW_HEIGHT = 78
+    GROUP_HEIGHT = 48
 
-    def __init__(self, rows, first, days, today, opened):
+    def __init__(self, rows, first, days, today, opened, group_starts=()):
         super().__init__()
         self.first, self.days, self.today = first, days, today
         self.step = 1 if days == 28 else 7
         self.locale = QLocale('ru_RU')
         self.bars = []
+        self.row_tops, self.group_tops = [], []
+        y = self.HEADER_HEIGHT
         last = first.addDays(days - 1)
-        for task, start, end, tone, caption in rows:
+        for index, (task, start, end, tone, caption) in enumerate(rows):
+            if index in group_starts:
+                self.group_tops.append(y)
+                y += self.GROUP_HEIGHT
+            self.row_tops.append(y)
+            y += self.ROW_HEIGHT
             left = first.daysTo(max(first, start))
             right = first.daysTo(min(last, end)) + 1
             button = QPushButton(self)
@@ -240,7 +248,7 @@ class UotGanttGrid(QWidget):
             button.clicked.connect(lambda _, issue_id=task['id']: opened.emit(issue_id))
             self.bars.append((left, right, caption, button))
         self.setMinimumWidth(days * (27 if self.step == 1 else 12))
-        self.setFixedHeight(self.HEADER_HEIGHT + len(rows) * self.ROW_HEIGHT)
+        self.setFixedHeight(y)
 
     @staticmethod
     def interval_text(start, end):
@@ -249,10 +257,10 @@ class UotGanttGrid(QWidget):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        for row, (left, right, caption, button) in enumerate(self.bars):
+        for y, (left, right, caption, button) in zip(self.row_tops, self.bars):
             x = left * self.width() // self.days
             width = max(1, right * self.width() // self.days - x - 4)
-            button.setGeometry(x + 2, self.HEADER_HEIGHT + row * self.ROW_HEIGHT + (self.ROW_HEIGHT - 25) // 2, width, 25)
+            button.setGeometry(x + 2, y + (self.ROW_HEIGHT - 25) // 2, width, 25)
             button.setText(button.fontMetrics().elidedText(caption, Qt.ElideRight, max(0, width - 10)))
 
     def paintEvent(self, event):
@@ -275,9 +283,28 @@ class UotGanttGrid(QWidget):
                 p.setPen(QColor(TOKENS['text']))
                 label = str(date.day()) if self.step == 1 else self.locale.toString(date, 'd MMM')
                 p.drawText(QRect(left, 0, width, self.HEADER_HEIGHT), Qt.AlignCenter, label)
+        for y in self.group_tops:
+            p.fillRect(0, y, self.width(), self.GROUP_HEIGHT, QColor(TOKENS['selection']))
         p.setPen(QColor(TOKENS['border']))
-        for y in range(self.HEADER_HEIGHT, self.height(), self.ROW_HEIGHT):
+        for y in (*self.row_tops, *self.group_tops):
             p.drawLine(0, y, self.width(), y)
+
+
+def gantt_assignee_groups(items, task_for):
+    groups = {}
+    for item in items:
+        task = task_for(item)
+        name = task['assignee'] or 'Без исполнителя'
+        _, group = groups.setdefault(task.get('assignee_id') or name, (name, []))
+        group.append(item)
+    return sorted(groups.values(), key=lambda entry: entry[0].casefold())
+
+
+def gantt_assignee_heading(name):
+    heading = ti_text(name, 'UotAssigneeHeading')
+    heading.setFixedHeight(UotGanttGrid.GROUP_HEIGHT)
+    heading.setToolTip(name)
+    return heading
 
 
 class UotTimelineTask(QWidget):
@@ -290,9 +317,10 @@ class UotTimelineTask(QWidget):
         button.setObjectName('UotTimelineTask')
         button.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         reference = f"#{task['id']}"
+        label = f"{reference} · {task['title']} · {period}"
         if show_assignee:
-            reference += f" · {task['assignee']}"
-        button.setAccessibleName(f"{reference} · {task['title']} · {period}")
+            label = f"{reference} · {task['assignee']} · {task['title']} · {period}"
+        button.setAccessibleName(label)
         button.setToolTip(button.accessibleName())
         button.clicked.connect(lambda: opened.emit(task['id']))
         row.addWidget(button, 1)
@@ -469,15 +497,22 @@ class UotTimeline(QWidget):
             sheet.addWidget(heading, 0, 0)
             left = QVBoxLayout()
             left.setSpacing(0)
-            for task, start, end, _, _ in rows:
-                period = UotGanttGrid.interval_text(start, end)
-                left.addWidget(UotTimelineTask(task, period, self.opened, show_assignee))
+            groups = gantt_assignee_groups(rows, lambda row: row[0]) if show_assignee else [(None, rows)]
+            ordered_rows, group_starts = [], set()
+            for name, entries in groups:
+                if name is not None:
+                    group_starts.add(len(ordered_rows))
+                    left.addWidget(gantt_assignee_heading(name))
+                for task, start, end, _, _ in entries:
+                    period = UotGanttGrid.interval_text(start, end)
+                    left.addWidget(UotTimelineTask(task, period, self.opened, show_assignee))
+                ordered_rows.extend(entries)
             sheet.addLayout(left, 1, 0, Qt.AlignTop)
             right = QScrollArea()
             right.setWidgetResizable(True)
             right.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
             right.setAccessibleName('Шкала сроков, горизонтальная прокрутка')
-            self.grid = UotGanttGrid(rows, self.first, self.days, self.today, self.opened)
+            self.grid = UotGanttGrid(ordered_rows, self.first, self.days, self.today, self.opened, group_starts)
             right.setWidget(self.grid)
             scrollbar = right.style().pixelMetric(QStyle.PM_ScrollBarExtent)
             right.setFixedHeight(self.grid.height() + scrollbar + 2 * right.frameWidth())
@@ -496,14 +531,15 @@ class UotTimeline(QWidget):
             toggle.setCheckable(True)
             toggle.setChecked(self.show_unscheduled)
             panel.addWidget(toggle)
-            self.unscheduled = UotUnscheduled()
-            for task in unscheduled:
-                item = QListWidgetItem()
-                item.setSizeHint(QSize(272, 106))
-                set_card_data(item, UotBoard.card_data(task, project, show_assignee), 0)
-                self.unscheduled.addItem(item)
-            self.unscheduled.itemClicked.connect(lambda item: self.opened.emit(item.data(Qt.UserRole)['id']))
-            self.unscheduled.itemActivated.connect(lambda item: self.opened.emit(item.data(Qt.UserRole)['id']))
+            if show_assignee:
+                self.unscheduled = QWidget()
+                groups_layout = QVBoxLayout(self.unscheduled)
+                groups_layout.setContentsMargins(0, 0, 0, 0)
+                for name, entries in gantt_assignee_groups(unscheduled, lambda task: task):
+                    groups_layout.addWidget(gantt_assignee_heading(name))
+                    groups_layout.addWidget(self.unscheduled_cards(entries, project, show_assignee=True))
+            else:
+                self.unscheduled = self.unscheduled_cards(unscheduled, project)
             panel.addWidget(self.unscheduled)
             self.unscheduled.setVisible(self.show_unscheduled)
             toggle.toggled.connect(self.unscheduled.setVisible)
@@ -512,6 +548,17 @@ class UotTimeline(QWidget):
         y = self.scroll.verticalScrollBar().value()
         self.scroll.setWidget(content)
         self.scroll.verticalScrollBar().setValue(y)
+
+    def unscheduled_cards(self, tasks, project, *, show_assignee=False):
+        cards = UotUnscheduled()
+        for task in tasks:
+            item = QListWidgetItem()
+            item.setSizeHint(QSize(272, 106))
+            set_card_data(item, UotBoard.card_data(task, project, show_assignee), 0)
+            cards.addItem(item)
+        cards.itemClicked.connect(lambda item: self.opened.emit(item.data(Qt.UserRole)['id']))
+        cards.itemActivated.connect(lambda item: self.opened.emit(item.data(Qt.UserRole)['id']))
+        return cards
 
 
 DESCRIPTION_SECTIONS = (

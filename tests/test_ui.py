@@ -2906,7 +2906,7 @@ assert window.isVisible()
         client.user.get.side_effect = user
         issues = [
             {'id': 101, 'project': {'id': 42}, 'assigned_to': {'id': 1}, 'subject': 'Задача администратора',
-             'start_date': '2026-12-10', 'due_date': '2026-12-16'},
+             'start_date': '2026-12-15', 'due_date': '2026-12-16'},
             {'id': 102, 'project': {'id': 42}, 'assigned_to': {'id': 2}, 'subject': 'Задача сотрудника',
              'status': {'name': 'В работе'}, 'due_date': '2026-12-10', 'priority': {'name': 'Высокий'},
              'start_date': '2026-12-10', 'created_on': '2026-11-25T10:00:00Z',
@@ -3040,8 +3040,12 @@ assert window.isVisible()
         self.assertIn('без статуса', reader.uot_board.columns)
         self.assertEqual({issue_id for issue_id, _ in reader.uot_list.entries}, {100, 101, 102})
         self.assertFalse(reader.uot_refresh_button.isVisible())
-        self.assertTrue(any(button.accessibleName().startswith('#101 · tester') for button in chart.findChildren(QPushButton)
-                            if button.objectName() == 'UotTimelineTask'))
+        names = [label for label in chart.findChildren(QLabel) if label.objectName() == 'UotAssigneeHeading']
+        self.assertEqual([label.text() for label in names], ['tester', 'Иван Петров'])
+        self.assertEqual([bar[-1].accessibleName().split()[0] for bar in chart.grid.bars], ['#101', '#102', '#100'])
+        APP.processEvents()
+        self.assertEqual([label.mapToGlobal(QPoint()).y() for label in names],
+                         [chart.grid.mapToGlobal(QPoint(0, y)).y() for y in chart.grid.group_tops])
         reader.uot_search.setText('tester')
         self.assertEqual(len(chart.grid.bars), 1)
         chart.grid.bars[0][-1].click()
