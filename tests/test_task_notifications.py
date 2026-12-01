@@ -3,6 +3,7 @@ from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
+from support import add_active_user
 from kanban.store import Store, Conflict, AccessDenied
 from kanban.presentation import task_notification_text
 
@@ -14,9 +15,9 @@ class TaskNotificationsTest(unittest.TestCase):
         self.root = Path(self.tmp.name)
         self.creator = Store(self.root / 'data', 'creator')
         self.creator.initialize_admin('creator')
-        self.aid = self.creator.save_user('alice', 'Алиса')
-        self.bid = self.creator.save_user('bob', 'Борис')
-        self.oid = self.creator.save_user('observer', 'Наблюдатель')
+        self.aid = add_active_user(self.creator, 'alice', 'Алиса')
+        self.bid = add_active_user(self.creator, 'bob', 'Борис')
+        self.oid = add_active_user(self.creator, 'observer', 'Наблюдатель')
         self.board = self.creator.board_action('Рабочая доска')
         self.creator.set_board_access(self.board, [self.aid, self.bid, self.oid], self.creator.profile()['id'])
         self.alice = Store(self.creator.folder, 'alice')
@@ -32,7 +33,7 @@ class TaskNotificationsTest(unittest.TestCase):
         self.alice.subscribe(task, True)
         self.bob.subscribe(task, True)
         self.assertTrue(Store(self.creator.folder, 'bob').detail(task)['subscribed'])
-        outsider_id = self.creator.save_user('hidden', 'Скрытый')
+        outsider_id = add_active_user(self.creator, 'hidden', 'Скрытый')
         outsider = Store(self.creator.folder, 'hidden')
         with self.assertRaises(AccessDenied):
             outsider.subscribe(task, True)

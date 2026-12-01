@@ -3,6 +3,7 @@ import unittest
 from unittest.mock import patch
 from uuid import uuid4
 
+from support import add_active_user
 from kanban.private_chat import HEADER, MAX_TEXT, PROTOCOL_VERSION, STICKER_MARKER, PrivateChatTransport
 from kanban.store import StickerRestricted, Store
 from test_stickers import image_bytes
@@ -13,7 +14,7 @@ class PrivateChatTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             alice = Store(folder, 'alice')
             alice.initialize_admin('alice')
-            bob_id = alice.save_user('bob', 'Борис')
+            bob_id = add_active_user(alice, 'bob', 'Борис')
             bob = Store(folder, 'bob')
             inbox = []
             receipts = []

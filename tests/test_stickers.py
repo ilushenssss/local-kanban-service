@@ -5,6 +5,7 @@ import sqlite3
 import unittest
 from PyQt5.QtCore import QByteArray, QBuffer, QIODevice, Qt
 from PyQt5.QtGui import QImage
+from support import add_active_user
 from kanban.stickers import prepare_sticker, MAX_SOURCE
 from kanban.store import AccessDenied, StickerRestricted, Store, SCHEMA
 from tools.restore import restore
@@ -29,7 +30,7 @@ class StickersTest(unittest.TestCase):
         self.store = Store(self.root / 'data', 'alice')
         self.store.initialize_admin('alice')
         self.bid = self.store.board_action('Стикеры')
-        bob = self.store.save_user('bob', 'bob')
+        bob = add_active_user(self.store, 'bob', 'bob')
         self.store.set_board_access(self.bid, [bob], self.store.profile()['id'])
 
     def test_resize_alpha_and_supported_formats(self):

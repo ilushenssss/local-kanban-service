@@ -2,6 +2,7 @@ from pathlib import Path
 import sqlite3
 import tempfile
 import unittest
+from support import add_active_user
 from kanban.store import Store, SCHEMA, AccessDenied
 from test_stickers import image_bytes
 
@@ -13,8 +14,8 @@ class PersonalBoardsTest(unittest.TestCase):
         self.root = Path(self.tmp.name)
         self.admin = Store(self.root / 'data', 'admin')
         self.admin.initialize_admin('admin')
-        self.uid = self.admin.save_user('alice', 'Алиса')
-        self.bob_id = self.admin.save_user('bob', 'Борис')
+        self.uid = add_active_user(self.admin, 'alice', 'Алиса')
+        self.bob_id = add_active_user(self.admin, 'bob', 'Борис')
         self.alice = Store(self.admin.folder, 'alice')
         self.bob = Store(self.admin.folder, 'bob')
         self.bid = self.alice.board_action('Личные планы', personal=True)

@@ -6,6 +6,7 @@ from pathlib import Path
 import sqlite3
 import tempfile
 import unittest
+from support import add_active_user
 from kanban.store import Store, Conflict, Busy, AccessDenied
 from unittest.mock import patch
 from tools.restore import restore
@@ -23,41 +24,55 @@ class StoreTest(unittest.TestCase):
         self.s = Store(self.root / 'data', 'alice')
         self.s.initialize_admin('alice')
         self.bid = self.s.board_action('Отдел')
-        bob = self.s.save_user('bob', 'bob')
+        bob = add_active_user(self.s, 'bob', 'bob')
         self.s.set_board_access(self.bid, [bob], self.s.profile()['id'])
         self.cols = self.s.columns(self.bid)
         self.base = {'board_id': self.bid, 'column_id': self.cols[0]['id'], 'title': 'Проверить договор', 'description': 'Описание', 'assignees': ['alice', 'bob'], 'labels': ['Документы'], 'checklist': [{'text': 'Подписать', 'done': 0}]}
     def tearDown(self):
         self.temp.cleanup()
 
-    def test_new_employee_notice_on_first_activity_only_and_admin_only(self):
+    def test_new_users_request_access_once_and_only_admin_can_approve(self):
+        from kanban.store import AccessRestricted
+
         manual_id = self.s.save_user('manual', 'Новый сотрудник')
-        manual = Store(self.s.folder, 'manual')
-        automatic = Store(self.s.folder, 'automatic')
         self.assertEqual(self.s.notification_snapshot(0)['joins'], [])
-        self.s.record_activity()
-        manual.record_activity()
-        automatic.record_activity()
-        Store(self.s.folder, 'manual').record_activity()
+        for login in ('manual', 'automatic', 'manual'):
+            with self.assertRaises(AccessRestricted):
+                Store(self.s.folder, login)
         joins = self.s.notification_snapshot(0)['joins']
         self.assertEqual([(row['joined_user_id'], row['login']) for row in joins],
-                         [(manual_id, 'manual'), (automatic.profile()['id'], 'automatic')])
+                         [(manual_id, 'manual'), (joins[1]['joined_user_id'], 'automatic')])
+        self.assertTrue(all(row['access_requested'] for row in joins))
+        automatic_id = joins[1]['joined_user_id']
+        self.s.set_user_restricted(manual_id, False)
+        manual = Store(self.s.folder, 'manual')
         for role in ('employee', 'manager'):
             self.s.set_role(manual_id, role)
             self.assertEqual(manual.notification_snapshot(0)['joins'], [])
             with self.assertRaises(AccessDenied):
                 manual.mark_notification_read('join', joins[1]['id'])
             with self.assertRaises(AccessDenied):
-                manual.employee_profile(automatic.profile()['id'], admin_only=True)
+                manual.set_user_restricted(automatic_id, False)
+        manual.record_activity()
+        self.assertEqual(self.s.notification_snapshot(0)['joins'], joins)
         self.s.mark_notification_read('join', joins[0]['id'])
         self.assertEqual(self.s.notification_snapshot(0)['joins'], joins[1:])
+
+    def test_legacy_user_insert_starts_restricted(self):
+        with sqlite3.connect(self.s.db) as connection:
+            connection.execute("INSERT INTO users(login,display_name) VALUES('legacy-client','Legacy')")
+        with self.assertRaisesRegex(ValueError, 'ограничен администратором'):
+            Store(self.s.folder, 'legacy-client')
+        (request,) = self.s.notification_snapshot(0)['joins']
+        self.assertEqual(request['login'], 'legacy-client')
+        self.assertTrue(request['access_requested'])
     def create(self):
         r = self.s.save_task(self.base)
         return self.s.detail(r['id'])
 
     def test_team_message_reader_list_respects_board_and_excludes_sender(self):
         bob = Store(self.s.folder, 'bob')
-        third = self.s.save_user('third', 'Третий сотрудник')
+        third = add_active_user(self.s, 'third', 'Третий сотрудник')
         outsider = Store(self.s.folder, 'third')
         self.s.set_board_access(self.bid, [bob.profile()['id'], third], self.s.profile()['id'])
         first = self.s.team_send('Первое', board_id=self.bid)
@@ -207,7 +222,7 @@ class StoreTest(unittest.TestCase):
         self.assertEqual([row['id'] for row in bob.board_snapshot(None, {}, 'uot')[-1]['tasks']], [101])
         self.assertEqual(refresh(task, dict(task, id=102, assignee_id=13)), 2)
         self.assertEqual(bob.board_snapshot(None, {}, 'uot')[-1]['tasks'], [])
-        self.s.save_user('other', 'Петров Иван')
+        add_active_user(self.s, 'other', 'Петров Иван')
         self.assertEqual(refresh(task), 1)
         self.assertEqual(bob.board_snapshot(None, {}, 'uot')[-1]['tasks'], [])
         self.assertEqual(refresh(dict(task, login='BOB'), dict(task, id=102, assignee_id=13)), 1)
@@ -216,7 +231,7 @@ class StoreTest(unittest.TestCase):
     def test_bugzilla_cards_are_shared_only_with_board_members(self):
         board = self.s.board_action('Проект / Релиз')
         member = Store(self.s.folder, 'bob')
-        self.s.save_user('outsider', 'outsider')
+        add_active_user(self.s, 'outsider', 'outsider')
         outsider = Store(self.s.folder, 'outsider')
         self.s.set_board_access(board, [member.profile()['id']], self.s.profile()['id'])
         config = {'url': 'https://bugs.example.test', 'domain': 'example.test'}
@@ -292,6 +307,7 @@ class StoreTest(unittest.TestCase):
         self.s.link_redmine_issue(board, 23, 'ТИ', 'Проект ТИ', 'Проект ТИ')
         with self.assertRaises(ValueError):
             self.s.link_redmine_issue(board, 23, 'ТИ', 'Проект ТИ', 'Проект ТИ')
+        add_active_user(self.s, 'outsider', 'outsider')
         outsider = Store(self.s.folder, 'outsider')
         with self.assertRaises(AccessDenied):
             outsider.redmine_tasks(board)
@@ -774,7 +790,7 @@ class StoreTest(unittest.TestCase):
     def test_concurrent_processes(self):
         members = []
         for i in range(4):
-            uid = self.s.save_user('user' + str(i), 'User ' + str(i))
+            uid = add_active_user(self.s, 'user' + str(i), 'User ' + str(i))
             self.s.set_role(uid, 'manager')
             members.append(uid)
         self.s.set_board_access(self.bid, members, self.s.profile()['id'])

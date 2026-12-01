@@ -4,6 +4,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 from uuid import uuid4
+from support import add_active_user
 from kanban.store import CHAT_TYPING_SECONDS, Store, AccessDenied, Conflict
 from test_stickers import image_bytes
 
@@ -16,7 +17,7 @@ class BoardChatLabelsTest(unittest.TestCase):
         self.admin.initialize_admin('admin')
         self.a = self.admin.board_action('A')
         self.b = self.admin.board_action('B')
-        self.uid = self.admin.save_user('employee', 'Сотрудник')
+        self.uid = add_active_user(self.admin, 'employee', 'Сотрудник')
         self.admin.set_board_access(self.a, [self.uid], self.admin.profile()['id'])
         self.employee = Store(self.admin.folder, 'employee')
 

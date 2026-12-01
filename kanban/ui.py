@@ -227,10 +227,11 @@ class DropFiles(QListWidget):
 class CatalogDialog(QDialog, Async):
     changed = pyqtSignal()
 
-    def __init__(self, store, board_id, kind, parent=None):
+    def __init__(self, store, board_id, kind, parent=None, *, select_user_id=None):
         super().__init__(parent)
         self.init_async()
         self.store, self.board_id, self.kind = store, board_id, kind
+        self.select_user_id = select_user_id
         self.edit_id = None
         self.can_manage = False
         self.retry = None
@@ -242,7 +243,8 @@ class CatalogDialog(QDialog, Async):
         heading.setObjectName('Heading')
         root.addWidget(heading)
         self.list = EmployeeList() if kind == 'users' else QListWidget()
-        self.edit_intro = QLabel('Отметка «Ограничить доступ» блокирует вход в TeamSync. Снимите отметку, чтобы восстановить доступ.' if kind == 'users' else 'Метки доступны всем задачам этой доски.')
+        self.edit_intro = QLabel('Новые сотрудники ждут разрешения. Чтобы предоставить доступ, снимите отметку слева от ФИО.'
+                                 if kind == 'users' else 'Метки доступны всем задачам этой доски.')
         self.edit_intro.setObjectName('Muted')
         self.edit_intro.setWordWrap(True)
         root.addWidget(self.edit_intro)
@@ -348,6 +350,9 @@ class CatalogDialog(QDialog, Async):
                     item.setData(3, Qt.AccessibleDescriptionRole, 'Начальник сектора')
                     item.setToolTip(3, 'Показывать задачи всех сотрудников в УОТ')
                 self.list.addTopLevelItem(item)
+                if allowed and row['id'] == self.select_user_id:
+                    self.list.setCurrentItem(item)
+                    self.list.scrollToItem(item)
             self.status.setText('Записей: {}'.format(len(rows)))
         self.work(self.store.employee_directory if self.kind == 'users' else lambda: self.store.catalogs(self.board_id),
                   done)
@@ -3893,11 +3898,11 @@ class MainWindow(QMainWindow, Async):
             combo.setCurrentIndex(max(0, combo.findData(selected)))
             combo.blockSignals(False)
 
-    def open_catalog(self, kind):
+    def open_catalog(self, kind, *, select_user_id=None):
         if not self.store or (kind == 'labels' and not self.board_id):
             self.status.setText('Сначала выберите доску и подключитесь к данным')
             return
-        dialog = CatalogDialog(self.store, self.board_id, kind, self)
+        dialog = CatalogDialog(self.store, self.board_id, kind, self, select_user_id=select_user_id)
         dialog.changed.connect(self.refresh)
         dialog.exec_()
         self.refresh()
@@ -3908,8 +3913,7 @@ class MainWindow(QMainWindow, Async):
 
     def show_join_notification(self, user_id):
         if self.store is not None and not self.access_restricted:
-            open_employee_profile(QUrl(f'employee:{user_id}'), self, self.store, self.work, self.status,
-                                  self.open_private_chat, admin_only=True)
+            self.open_catalog('users', select_user_id=user_id)
 
     def exclusive_selection(self, source):
         if source.selectedItems():

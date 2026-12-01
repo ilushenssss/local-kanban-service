@@ -1,6 +1,7 @@
 import tempfile
 import unittest
 
+from support import add_active_user
 from kanban.project_summary import summarize_project
 from kanban.store import AccessDenied, Store
 
@@ -11,7 +12,7 @@ class ProjectSummaryTest(unittest.TestCase):
             admin = Store(folder, 'admin')
             admin.initialize_admin('admin')
             owner = admin.profile()['id']
-            employee = admin.save_user('employee', 'Сотрудник')
+            employee = add_active_user(admin, 'employee', 'Сотрудник')
             selected = admin.board_action('Продукт / 1.0')
             sibling = admin.board_action('Продукт / 2.0')
             hidden = admin.board_action('Продукт / 3.0')

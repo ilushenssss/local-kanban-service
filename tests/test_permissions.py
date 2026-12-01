@@ -4,6 +4,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from support import add_active_user
 from kanban.store import Store, SCHEMA, AccessDenied, AccessRestricted
 
 
@@ -14,8 +15,8 @@ class PermissionsTest(unittest.TestCase):
         self.root = Path(self.tmp.name)
         self.admin = Store(self.root / 'data', 'admin')
         self.admin.initialize_admin('admin')
-        self.mid = self.admin.save_user('manager', 'Менеджер')
-        self.eid = self.admin.save_user('employee', 'Сотрудник')
+        self.mid = add_active_user(self.admin, 'manager', 'Менеджер')
+        self.eid = add_active_user(self.admin, 'employee', 'Сотрудник')
         self.admin.set_role(self.mid, 'manager')
         self.manager = Store(self.admin.folder, 'manager')
         self.employee = Store(self.admin.folder, 'employee')
@@ -47,7 +48,8 @@ class PermissionsTest(unittest.TestCase):
         self.assertEqual(self.employee.detail(tid)['title'], 'Задача')
         self.assertEqual(Store(self.admin.folder, 'employee').boards()[0]['id'], self.bid)
         with self.admin.connection() as c:
-            self.assertEqual(c.execute("SELECT COUNT(*) FROM access_history WHERE operation='user_restricted'").fetchone()[0], 2)
+            self.assertEqual(c.execute("SELECT COUNT(*) FROM access_history WHERE operation='user_restricted' "
+                                       "AND payload IN (?,?)", (f'[{self.eid}, true]', f'[{self.eid}, false]')).fetchone()[0], 3)
 
     def test_employee_task_rights_are_admin_only_and_board_scoped(self):
         task = self.employee.detail(self.task['id'])

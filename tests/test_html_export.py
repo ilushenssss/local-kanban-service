@@ -3,6 +3,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
+from support import add_active_user
 from kanban.html_export import export_work_boards, shared_html_path
 from kanban.store import AccessRestricted, Store
 
@@ -13,7 +14,7 @@ class HtmlExportTest(unittest.TestCase):
             folder = Path(temporary)
             admin = Store(folder, 'admin')
             admin.initialize_admin('admin')
-            user_id = admin.save_user('employee', 'Сотрудник')
+            user_id = add_active_user(admin, 'employee', 'Сотрудник')
             user = Store(folder, 'employee')
             board = admin.board_action('Рабочая', column_names=['В работе', 'Готово'])
             user.board_action('Личная', personal=True)

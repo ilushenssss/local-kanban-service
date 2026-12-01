@@ -200,10 +200,20 @@ class Store:
                         c.execute("ALTER TABLE redmine_links ADD COLUMN source TEXT NOT NULL DEFAULT 'legacy'")
                     c.execute('INSERT OR IGNORE INTO schema_migrations VALUES(15,?)', (now(),))
                     c.execute('PRAGMA user_version=15')
+                c.execute("""CREATE TRIGGER IF NOT EXISTS restrict_new_users
+                    AFTER INSERT ON users
+                    WHEN NEW.restricted=0 AND NEW.role<>'admin' AND EXISTS(SELECT 1 FROM users WHERE role='admin')
+                    BEGIN
+                        UPDATE users SET restricted=1 WHERE id=NEW.id;
+                        INSERT INTO settings VALUES('employee_awaiting_join:' || NEW.id, '1');
+                    END""")
                 uid = self.user(c, self.login, joining=True)
                 restricted = c.execute('SELECT restricted FROM users WHERE id=?', (uid,)).fetchone()[0]
+                has_admin = c.execute("SELECT 1 FROM users WHERE role='admin'").fetchone() is not None
+                if restricted and has_admin:
+                    self.record_join_in(c, uid, 'user_access_requested')
                 c.commit()
-                if restricted:
+                if restricted and has_admin:
                     raise AccessRestricted()
 
     def actor(self, c):
@@ -292,7 +302,8 @@ class Store:
             if c.execute("SELECT 1 FROM users WHERE role='admin'").fetchone():
                 raise ValueError('Администратор уже назначен. Передайте права из приложения.')
             uid = self.user(c, login)
-            c.execute("UPDATE users SET role='admin' WHERE id=?", (uid,))
+            c.execute("UPDATE users SET role='admin',restricted=0 WHERE id=?", (uid,))
+            c.execute('DELETE FROM settings WHERE key=?', (f'employee_awaiting_join:{uid}',))
             c.execute('UPDATE boards SET owner_id=? WHERE owner_id IS NULL', (uid,))
             self.audit_access(c, 'initialize_admin', {'login': login})
             c.commit()
@@ -332,19 +343,22 @@ class Store:
             c.execute('BEGIN IMMEDIATE')
             actor = self.actor(c)
             uid = actor['id']
-            pending = c.execute('DELETE FROM settings WHERE key=?', (f'employee_awaiting_join:{uid}',)).rowcount
-            if pending and actor['role'] != 'admin':
-                self.audit_access(c, 'user_joined', uid)
+            if actor['role'] != 'admin':
+                self.record_join_in(c, uid, 'user_joined')
             key = f'employee_activity:{uid}'
             c.execute('''INSERT OR REPLACE INTO settings(key,value) SELECT :key,:stamp
                 WHERE NOT EXISTS(SELECT 1 FROM settings WHERE key=:key AND value>:cutoff)''',
                       {'key': key, 'stamp': stamp, 'cutoff': cutoff})
             c.commit()
 
-    def employee_profile(self, user_id, *, admin_only=False):
+    def record_join_in(self, c, user_id, operation):
+        if c.execute('DELETE FROM settings WHERE key=?', (f'employee_awaiting_join:{user_id}',)).rowcount:
+            self.audit_access(c, operation, user_id)
+
+    def employee_profile(self, user_id):
         with self.connection() as c:
             c.execute('BEGIN')
-            actor = self.require(c, 'admin') if admin_only else self.actor(c)
+            actor = self.actor(c)
             row = c.execute('''SELECT u.display_name,s.value AS avatar, u.id<>? AND u.restricted=0 AS can_message FROM users u
                 LEFT JOIN settings s ON s.key='avatar:' || u.id
                 WHERE u.id=? AND (u.restricted=0 OR ?)''', (actor['id'], user_id, actor['role'] != 'employee')).fetchone()
@@ -989,7 +1003,8 @@ class Store:
         name = name.strip()
         if not name:
             raise ValueError('Пустое имя исполнителя')
-        inserted = c.execute('INSERT OR IGNORE INTO users(login,display_name) VALUES(?,?)', (name, name)).rowcount
+        inserted = c.execute('INSERT OR IGNORE INTO users(login,display_name,restricted) VALUES(?,?,?)',
+                             (name, name, int(joining))).rowcount
         uid = c.execute('SELECT id FROM users WHERE login=?', (name,)).fetchone()[0]
         if inserted and joining:
             c.execute('INSERT INTO settings VALUES(?,?)', (f'employee_awaiting_join:{uid}', '1'))
@@ -1096,9 +1111,10 @@ class Store:
             joins = []
             if actor['role'] == 'admin':
                 joins = [dict(row) for row in c.execute('''
-                    SELECT h.id,h.created_at,u.id AS joined_user_id,u.login,u.display_name
+                    SELECT h.id,h.created_at,u.id AS joined_user_id,u.login,u.display_name,
+                           h.operation='user_access_requested' AS access_requested
                     FROM access_history h JOIN users u ON u.id=CAST(h.payload AS INTEGER)
-                    WHERE h.operation='user_joined' AND u.id<>:uid AND NOT EXISTS (
+                    WHERE h.operation IN ('user_joined','user_access_requested') AND u.id<>:uid AND NOT EXISTS (
                         SELECT 1 FROM settings WHERE key='notice_read:join:' || :uid || ':' || h.id)
                     ORDER BY h.id''', {'uid': actor['id']})]
             return {'chat': chat, 'tasks': tasks, 'unread_chat': unread_chat,
@@ -1115,7 +1131,8 @@ class Store:
                 row = c.execute('SELECT board_id FROM team_messages WHERE id=? AND user_id<>?', (notification_id, uid)).fetchone()
             elif source == 'join':
                 self.require(c, 'admin')
-                row = c.execute("SELECT 1 FROM access_history WHERE id=? AND operation='user_joined' AND actor<>?",
+                row = c.execute("SELECT 1 FROM access_history WHERE id=? AND operation IN "
+                                "('user_joined','user_access_requested') AND actor<>?",
                                 (notification_id, self.login)).fetchone()
             else:
                 raise ValueError('Неизвестный тип уведомления')
@@ -1179,7 +1196,7 @@ class Store:
             if user_id is None:
                 if existing:
                     raise ValueError('Пользователь с таким именем Windows уже есть в справочнике')
-                uid = c.execute('INSERT INTO users(login,display_name) VALUES(?,?)', (login, display_name)).lastrowid
+                uid = c.execute('INSERT INTO users(login,display_name,restricted) VALUES(?,?,1)', (login, display_name)).lastrowid
                 c.execute('INSERT INTO settings VALUES(?,?)', (f'employee_awaiting_join:{uid}', '1'))
                 return uid
             if not existing or existing['id'] != user_id:

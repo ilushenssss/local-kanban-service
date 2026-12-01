@@ -283,7 +283,10 @@ class Notifications(QObject):
         for event in sorted(events, key=lambda e: (e['created_at'], e['id']), reverse=True):
             if 'joined_user_id' in event:
                 stamp = date_text(event['created_at'], True, self.window.timezone)
-                text = f"Новый пользователь · {stamp}\nК TeamSync присоединился: {joined_employee(event)}"
+                if event['access_requested']:
+                    text = f"Запрос на доступ · {stamp}\n{joined_employee(event)} запросил доступ к TeamSync"
+                else:
+                    text = f"Новый пользователь · {stamp}\nК TeamSync присоединился: {joined_employee(event)}"
                 rows.append((('join', event['id']), text, (None, event['joined_user_id'])))
                 continue
             if 'task_id' in event:
@@ -421,7 +424,10 @@ class Notifications(QObject):
         last = fresh[-1]
         self.last_join = last['joined_user_id']
         self.last_private = self.last_board = self.last_task = None
-        title = 'TeamSync · Новый пользователь' if len(fresh) == 1 else f'TeamSync · Новых пользователей: {len(fresh)}'
+        if len(fresh) > 1:
+            title = f'TeamSync · Новых пользователей: {len(fresh)}'
+        else:
+            title = 'TeamSync · Запрос на доступ' if last['access_requested'] else 'TeamSync · Новый пользователь'
         self.tray.showMessage(title, joined_employee(last)[:240], QSystemTrayIcon.Information, 6000)
 
     def observe_private(self, user_id, name):

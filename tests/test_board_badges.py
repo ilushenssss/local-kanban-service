@@ -1,6 +1,7 @@
 from pathlib import Path
 import tempfile
 import unittest
+from support import add_active_user
 from kanban.store import Store, AccessDenied
 from kanban.presentation import date_text
 
@@ -11,8 +12,8 @@ class BoardBadgesTest(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.creator = Store(Path(self.tmp.name) / 'data', 'creator')
         self.creator.initialize_admin('creator')
-        self.aid = self.creator.save_user('alice', 'Алиса')
-        self.bid = self.creator.save_user('bob', 'Борис')
+        self.aid = add_active_user(self.creator, 'alice', 'Алиса')
+        self.bid = add_active_user(self.creator, 'bob', 'Борис')
         self.a = self.creator.board_action('Первая')
         self.b = self.creator.board_action('Вторая')
         for board in (self.a, self.b):

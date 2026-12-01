@@ -6,6 +6,7 @@ from PyQt5.QtCore import QSettings, Qt
 from PyQt5.QtGui import QTextCharFormat
 from PyQt5.QtWidgets import QWidget, QVBoxLayout
 from test_ui import APP, wait_for
+from support import add_active_user
 from kanban.notifications import Notifications
 from kanban.store import Store
 from kanban.spellcheck import SpellTextEdit, SpellLineEdit, spell_engine
@@ -96,7 +97,7 @@ class DesktopFeaturesTest(unittest.TestCase):
     def prepare_task_feed(self):
         creator = Store(Path(self.tmp.name) / 'data', 'creator')
         creator.initialize_admin('creator')
-        uid = creator.save_user('alice', 'Алиса')
+        uid = add_active_user(creator, 'alice', 'Алиса')
         board = creator.board_action('Уведомления')
         creator.set_board_access(board, [uid], creator.profile()['id'])
         self.window.store = Store(creator.folder, 'alice')

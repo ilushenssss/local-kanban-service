@@ -11,6 +11,7 @@ from PyQt5.QtCore import Qt, QDate, QPoint, QSettings
 from PyQt5.QtTest import QTest
 from PyQt5.QtWidgets import (QApplication, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QInputDialog, QLabel,
                              QLineEdit, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea, QTableWidget, QTabWidget, QTextEdit)
+from support import add_active_user
 from kanban.store import SCHEMA_VERSION, Store
 from kanban.cards import TASK_NOTICE_ROLE
 from kanban.theme import stylesheet
@@ -111,7 +112,7 @@ assert window.isVisible()
         import getpass
         for login in dict.fromkeys(['colleague', 'designer', 'another', getpass.getuser()]):
             if login != 'tester':
-                uid = self.store.save_user(login, login)
+                uid = add_active_user(self.store, login, login)
                 self.store.set_role(uid, 'manager')
         self.grant_all(self.bid)
         self.result = self.store.save_task({'board_id': self.bid, 'column_id': self.columns[0]['id'], 'title': 'Подготовить договор', 'description': 'Согласовать условия', 'due_date': '2020-01-01', 'priority': 'Высокий', 'assignees': ['tester'], 'labels': ['Документы'], 'checklist': [{'text': 'Проверить реквизиты', 'done': 1}, {'text': 'Подписать', 'done': 0}]})
@@ -423,7 +424,7 @@ assert window.isVisible()
         self.assertEqual(self.store.db.read_bytes(), original)
 
     def test_sidebar_badges_show_source_and_clear_only_read_events(self):
-        self.store.save_user('badge-user', 'Получатель')
+        add_active_user(self.store, 'badge-user', 'Получатель')
         self.grant_all(self.bid)
         second = self.store.board_action('Другая доска')
         self.grant_all(second)
@@ -489,40 +490,41 @@ assert window.isVisible()
         remaining = inbox_items(1)
         self.assertIn('Сообщение второй доски', remaining[0])
 
-    def test_admin_can_open_and_mark_first_login_notification(self):
+    def test_admin_can_approve_new_user_from_access_request(self):
         with patch('kanban.ui.Store', return_value=self.store):
             w = MainWindow(str(self.store.folder))
             self.windows.append(w)
             w.show()
             wait_for(lambda: not w.loading and not w.notifications.loading and w.notifications.join_cursor == 0)
         uid = self.store.save_user('new-user', 'Новый сотрудник')
-        with patch.object(w.notifications, 'available', True), patch.object(w.notifications.tray, 'showMessage') as toast:
-            with patch('kanban.ui.Store', return_value=Store(self.store.folder, 'new-user')):
+        with patch('kanban.ui.Store', side_effect=lambda folder: Store(folder, 'new-user')):
+            with patch.object(w.notifications, 'available', True), patch.object(w.notifications.tray, 'showMessage') as toast:
                 employee = MainWindow(str(self.store.folder))
                 self.windows.append(employee)
                 employee.show()
-                wait_for(lambda: bool(self.store.notification_snapshot(0)['joins']))
-            w.notifications.poll()
-            wait_for(lambda: toast.called and w.notification_button.text() == '1')
-            self.assertIn('Новый сотрудник (new-user)', toast.call_args.args[1])
-        with patch.object(w, 'show_join_notification') as open_profile:
-            w.notifications.tray.messageClicked.emit()
-            open_profile.assert_called_once_with(uid)
+                wait_for(lambda: employee.restricted_page.isVisible())
+                w.notifications.poll()
+                wait_for(lambda: toast.called and w.notification_button.text() == '1')
+                self.assertIn('Запрос на доступ', toast.call_args.args[0])
 
-            def activate(dialog):
-                inbox = w.notifications.inbox
-                wait_for(lambda: inbox.count() == 1)
-                inbox.itemActivated.emit(inbox.item(0))
+            def approve(dialog):
+                wait_for(lambda: not dialog.jobs)
+                item = dialog.list.currentItem()
+                self.assertEqual(item.data(0, Qt.UserRole)['id'], uid)
+                self.assertEqual(item.checkState(0), Qt.Checked)
+                item.setCheckState(0, Qt.Unchecked)
+                wait_for(lambda: not dialog.jobs)
                 return dialog.result()
 
-            with patch.object(QDialog, 'exec_', new=activate):
-                w.notifications.open_inbox()
-            self.assertEqual(open_profile.call_count, 2)
+            with patch.object(QDialog, 'exec_', new=approve):
+                w.notifications.tray.messageClicked.emit()
+            employee.refresh()
+            wait_for(lambda: employee.workspace_page.isVisible() and employee.store is not None)
 
         def inspect(dialog):
             inbox = w.notifications.inbox
             wait_for(lambda: inbox.count() == 1)
-            self.assertIn('К TeamSync присоединился: Новый сотрудник (new-user)', inbox.item(0).text())
+            self.assertIn('Новый сотрудник (new-user) запросил доступ к TeamSync', inbox.item(0).text())
             w.notifications.read_button.click()
             wait_for(lambda: inbox.count() == 0 and not w.notification_button.text())
             return dialog.result()
@@ -532,7 +534,7 @@ assert window.isVisible()
         self.assertEqual(self.store.notification_snapshot(0)['joins'], [])
 
     def test_manual_read_in_inbox_retries_and_clears_badges(self):
-        self.store.save_user('badge-user', 'Получатель')
+        add_active_user(self.store, 'badge-user', 'Получатель')
         self.grant_all(self.bid)
         task = self.store.detail(self.result['id'])
         task['assignees'].append('badge-user')
@@ -592,7 +594,7 @@ assert window.isVisible()
 
     def test_personal_section_employee_creation_management_and_restore(self):
         from PyQt5.QtWidgets import QInputDialog, QMenu
-        self.store.save_user('private-user', 'Личный пользователь')
+        add_active_user(self.store, 'private-user', 'Личный пользователь')
         with patch('kanban.ui.Store', side_effect=lambda folder: Store(folder, 'private-user')):
             w = MainWindow(str(self.store.folder))
             self.windows.append(w)
@@ -3631,7 +3633,7 @@ assert window.isVisible()
         d = self.dialog()
         self.assertTrue(d.grab().save(str(evidence / 'task-linux.png')))
     def test_new_task_catalog_selection_calendar_and_close(self):
-        self.store.save_user('ivanov', 'Иванов Иван')
+        add_active_user(self.store, 'ivanov', 'Иванов Иван')
         self.grant_all(self.bid)
         self.store.add_label(self.bid, 'На проверку')
         d = TaskDialog(self.store, self.columns, {'board_id': self.bid, 'column_id': self.columns[0]['id']})
@@ -3835,7 +3837,7 @@ assert window.isVisible()
             self.assertIsNotNone(add)
         self.assertGreater(add.geometry().top(), cards.geometry().bottom())
         long_name = 'Иванов Иван Иванович — ведущий специалист проектного отдела'
-        self.store.save_user('ivanov', long_name)
+        add_active_user(self.store, 'ivanov', long_name)
         self.grant_all(self.bid)
         d = self.dialog()
         choose_option(d.assignees.combo, 'ivanov')
