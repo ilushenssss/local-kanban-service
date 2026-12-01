@@ -46,7 +46,7 @@ class EmployeeList(QTreeWidget):
         super().keyPressEvent(event)
 
 
-def open_employee_profile(url, owner, store, work, status, open_chat=None):
+def open_employee_profile(url, owner, store, work, status, open_chat=None, *, admin_only=False):
     if url.scheme() != 'employee':
         return
     try:
@@ -94,4 +94,4 @@ def open_employee_profile(url, owner, store, work, status, open_chat=None):
             open_chat(user_id, profile['display_name'])
         dialog.deleteLater()
 
-    work(lambda: store.employee_profile(user_id), done)
+    work(lambda: store.employee_profile(user_id, admin_only=True) if admin_only else store.employee_profile(user_id), done)

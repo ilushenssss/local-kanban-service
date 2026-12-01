@@ -9,6 +9,11 @@ from .store import AccessRestricted
 from .presentation import date_text, task_notification_text
 
 
+def joined_employee(event):
+    name, login = event['display_name'], event['login']
+    return name if name == login else f'{name} ({login})'
+
+
 class Notifications(QObject):
     def __init__(self, window):
         super().__init__(window)
@@ -22,6 +27,9 @@ class Notifications(QObject):
         self.last_board = None
         self.last_task = None
         self.last_private = None
+        self.last_join = None
+        self.join_cursor = None
+        self.join_store = None
         self.private_pending = {}
         self.task_cursor = None
         self.task_pending = []
@@ -128,6 +136,10 @@ class Notifications(QObject):
             self.restore_window()
             self.window.private_chats.open_notification(self.last_private)
             return
+        if self.last_join is not None:
+            self.restore_window()
+            self.window.show_join_notification(self.last_join)
+            return
         if self.last_task is not None:
             self.restore_window()
             self.window.show_task_notification(self.last_task)
@@ -144,6 +156,8 @@ class Notifications(QObject):
         revision = self.read_revision
         def done(result, error):
             self.loading = False
+            if self.window.store is not store:
+                return
             if revision != self.read_revision:
                 self.poll()
                 return
@@ -164,10 +178,13 @@ class Notifications(QObject):
                     return
                 self.observe(result['chat'], store.login)
                 self.observe_tasks(result['tasks'])
+                joins = result['joins']
+                self.observe_joins(store, joins)
                 if hasattr(self.window, 'update_unread_notifications'):
-                    self.window.update_unread_notifications(result['tasks']['events'], result['unread_chat'], result['timezone'])
+                    self.window.update_unread_notifications(result['tasks']['events'], result['unread_chat'],
+                                                            result['timezone'], joins)
                     if self.inbox is not None:
-                        self.fill_inbox(result['tasks']['events'] + result['unread_chat'])
+                        self.fill_inbox(result['tasks']['events'] + result['unread_chat'] + joins)
                 if hasattr(self.window, 'update_board_badges'):
                     self.window.update_board_badges(result['badges'])
         cursor = self.cursor
@@ -205,7 +222,7 @@ class Notifications(QObject):
         layout.addWidget(buttons)
         selected = []
         def activate(item):
-            selected.append(item.data(Qt.UserRole))
+            selected.append((item.data(Qt.UserRole + 1)[0], item.data(Qt.UserRole)))
             dialog.accept()
         self.inbox.itemActivated.connect(activate)
         self.inbox.setFocus()
@@ -214,11 +231,13 @@ class Notifications(QObject):
         self.inbox = None
         dialog.deleteLater()
         if selected:
-            task_id, board_id = selected[0]
-            if task_id is not None:
+            source, (task_id, target_id) = selected[0]
+            if source == 'join':
+                self.window.show_join_notification(target_id)
+            elif task_id is not None:
                 self.window.show_task_notification(task_id)
             else:
-                self.window.show_board_chat(board_id)
+                self.window.show_board_chat(target_id)
 
     def update_read_button(self):
         if self.inbox is not None:
@@ -251,7 +270,7 @@ class Notifications(QObject):
                             break
                 if source == 'chat':
                     self.pending = [m for m in self.pending if m['id'] != notification_id]
-                else:
+                elif source == 'task':
                     self.task_pending = [e for e in self.task_pending if e['id'] != notification_id]
                 self.poll()
             if self.inbox is not None:
@@ -262,6 +281,11 @@ class Notifications(QObject):
     def fill_inbox(self, events, error=None):
         rows = []
         for event in sorted(events, key=lambda e: (e['created_at'], e['id']), reverse=True):
+            if 'joined_user_id' in event:
+                stamp = date_text(event['created_at'], True, self.window.timezone)
+                text = f"Новый пользователь · {stamp}\nК TeamSync присоединился: {joined_employee(event)}"
+                rows.append((('join', event['id']), text, (None, event['joined_user_id'])))
+                continue
             if 'task_id' in event:
                 summary = task_notification_text(event, self.window.store.login)
             else:
@@ -328,6 +352,7 @@ class Notifications(QObject):
             self.last_board = last.get('board_id')
             self.last_task = None
             self.last_private = None
+            self.last_join = None
             self.tray.showMessage(title[:100], text[:240], QSystemTrayIcon.Information, 6000)
 
         store = getattr(self.window, 'store', None)
@@ -377,8 +402,27 @@ class Notifications(QObject):
             self.last_task = last['task_id']
             self.last_board = last['board_id']
             self.last_private = None
+            self.last_join = None
             self.tray.showMessage(title[:100], text[:240], QSystemTrayIcon.Information, 6000)
         self.window.work(read, show)
+
+    def observe_joins(self, store, joins):
+        if self.join_store is not store:
+            self.join_store = store
+            self.join_cursor = None
+            self.last_join = None
+        previous = self.join_cursor
+        self.join_cursor = max([previous or 0, *(event['id'] for event in joins)])
+        if previous is None or not self.available:
+            return
+        fresh = [event for event in joins if event['id'] > previous]
+        if not fresh:
+            return
+        last = fresh[-1]
+        self.last_join = last['joined_user_id']
+        self.last_private = self.last_board = self.last_task = None
+        title = 'TeamSync · Новый пользователь' if len(fresh) == 1 else f'TeamSync · Новых пользователей: {len(fresh)}'
+        self.tray.showMessage(title, joined_employee(last)[:240], QSystemTrayIcon.Information, 6000)
 
     def observe_private(self, user_id, name):
         if not self.available or not self.private_enabled():
@@ -397,6 +441,7 @@ class Notifications(QObject):
         if not fresh:
             return
         self.last_private, name, unread = fresh[-1]
+        self.last_join = None
         self.last_board = self.last_task = None
         title = 'TeamSync · ' + ' '.join(name.split())
         text = 'Новое сообщение' if unread == 1 else f'Непрочитанных сообщений: {unread}'

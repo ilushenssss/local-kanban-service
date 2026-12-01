@@ -29,6 +29,28 @@ class StoreTest(unittest.TestCase):
         self.base = {'board_id': self.bid, 'column_id': self.cols[0]['id'], 'title': 'Проверить договор', 'description': 'Описание', 'assignees': ['alice', 'bob'], 'labels': ['Документы'], 'checklist': [{'text': 'Подписать', 'done': 0}]}
     def tearDown(self):
         self.temp.cleanup()
+
+    def test_new_employee_notice_on_first_activity_only_and_admin_only(self):
+        manual_id = self.s.save_user('manual', 'Новый сотрудник')
+        manual = Store(self.s.folder, 'manual')
+        automatic = Store(self.s.folder, 'automatic')
+        self.assertEqual(self.s.notification_snapshot(0)['joins'], [])
+        self.s.record_activity()
+        manual.record_activity()
+        automatic.record_activity()
+        Store(self.s.folder, 'manual').record_activity()
+        joins = self.s.notification_snapshot(0)['joins']
+        self.assertEqual([(row['joined_user_id'], row['login']) for row in joins],
+                         [(manual_id, 'manual'), (automatic.profile()['id'], 'automatic')])
+        for role in ('employee', 'manager'):
+            self.s.set_role(manual_id, role)
+            self.assertEqual(manual.notification_snapshot(0)['joins'], [])
+            with self.assertRaises(AccessDenied):
+                manual.mark_notification_read('join', joins[1]['id'])
+            with self.assertRaises(AccessDenied):
+                manual.employee_profile(automatic.profile()['id'], admin_only=True)
+        self.s.mark_notification_read('join', joins[0]['id'])
+        self.assertEqual(self.s.notification_snapshot(0)['joins'], joins[1:])
     def create(self):
         r = self.s.save_task(self.base)
         return self.s.detail(r['id'])

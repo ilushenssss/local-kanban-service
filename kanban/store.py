@@ -200,7 +200,7 @@ class Store:
                         c.execute("ALTER TABLE redmine_links ADD COLUMN source TEXT NOT NULL DEFAULT 'legacy'")
                     c.execute('INSERT OR IGNORE INTO schema_migrations VALUES(15,?)', (now(),))
                     c.execute('PRAGMA user_version=15')
-                uid = self.user(c, self.login)
+                uid = self.user(c, self.login, joining=True)
                 restricted = c.execute('SELECT restricted FROM users WHERE id=?', (uid,)).fetchone()[0]
                 c.commit()
                 if restricted:
@@ -329,16 +329,21 @@ class Store:
                   - dt.timedelta(seconds=ACTIVITY_INTERVAL_SECONDS)).isoformat().replace('+00:00', 'Z')
         with self.exclusive(), self.connection() as c:
             c.execute('BEGIN IMMEDIATE')
-            key = 'employee_activity:{}'.format(self.actor(c)['id'])
+            actor = self.actor(c)
+            uid = actor['id']
+            pending = c.execute('DELETE FROM settings WHERE key=?', (f'employee_awaiting_join:{uid}',)).rowcount
+            if pending and actor['role'] != 'admin':
+                self.audit_access(c, 'user_joined', uid)
+            key = f'employee_activity:{uid}'
             c.execute('''INSERT OR REPLACE INTO settings(key,value) SELECT :key,:stamp
                 WHERE NOT EXISTS(SELECT 1 FROM settings WHERE key=:key AND value>:cutoff)''',
                       {'key': key, 'stamp': stamp, 'cutoff': cutoff})
             c.commit()
 
-    def employee_profile(self, user_id):
+    def employee_profile(self, user_id, *, admin_only=False):
         with self.connection() as c:
             c.execute('BEGIN')
-            actor = self.actor(c)
+            actor = self.require(c, 'admin') if admin_only else self.actor(c)
             row = c.execute('''SELECT u.display_name,s.value AS avatar, u.id<>? AND u.restricted=0 AS can_message FROM users u
                 LEFT JOIN settings s ON s.key='avatar:' || u.id
                 WHERE u.id=? AND (u.restricted=0 OR ?)''', (actor['id'], user_id, actor['role'] != 'employee')).fetchone()
@@ -936,12 +941,15 @@ class Store:
             if json.loads(self.lock.read_text(encoding='utf-8')).get('token') == token:
                 self.lock.unlink()
 
-    def user(self, c, name):
+    def user(self, c, name, *, joining=False):
         name = name.strip()
         if not name:
             raise ValueError('Пустое имя исполнителя')
-        c.execute('INSERT OR IGNORE INTO users(login,display_name) VALUES(?,?)', (name, name))
-        return c.execute('SELECT id FROM users WHERE login=?', (name,)).fetchone()[0]
+        inserted = c.execute('INSERT OR IGNORE INTO users(login,display_name) VALUES(?,?)', (name, name)).rowcount
+        uid = c.execute('SELECT id FROM users WHERE login=?', (name,)).fetchone()[0]
+        if inserted and joining:
+            c.execute('INSERT INTO settings VALUES(?,?)', (f'employee_awaiting_join:{uid}', '1'))
+        return uid
 
     def write(self, operation, payload, fn, request_id=None):
         request_id = request_id or uuid.uuid4().hex
@@ -1041,8 +1049,16 @@ class Store:
                     count[source] += 1
                     count['total'] += 1
             zone = c.execute("SELECT value FROM settings WHERE key='timezone'").fetchone()
+            joins = []
+            if actor['role'] == 'admin':
+                joins = [dict(row) for row in c.execute('''
+                    SELECT h.id,h.created_at,u.id AS joined_user_id,u.login,u.display_name
+                    FROM access_history h JOIN users u ON u.id=CAST(h.payload AS INTEGER)
+                    WHERE h.operation='user_joined' AND u.id<>:uid AND NOT EXISTS (
+                        SELECT 1 FROM settings WHERE key='notice_read:join:' || :uid || ':' || h.id)
+                    ORDER BY h.id''', {'uid': actor['id']})]
             return {'chat': chat, 'tasks': tasks, 'unread_chat': unread_chat,
-                    'badges': badges, 'timezone': zone[0] if zone else 'UTC'}
+                    'joins': joins, 'badges': badges, 'timezone': zone[0] if zone else 'UTC'}
 
     def board_badges(self):
         return self.notification_snapshot(0)['badges']
@@ -1053,11 +1069,16 @@ class Store:
                 row = c.execute('SELECT t.board_id FROM task_notifications n JOIN task_history h ON h.id=n.history_id JOIN tasks t ON t.id=h.task_id WHERE n.id=? AND n.user_id=? AND h.user_id<>?', (notification_id, uid, uid)).fetchone()
             elif source == 'chat':
                 row = c.execute('SELECT board_id FROM team_messages WHERE id=? AND user_id<>?', (notification_id, uid)).fetchone()
+            elif source == 'join':
+                self.require(c, 'admin')
+                row = c.execute("SELECT 1 FROM access_history WHERE id=? AND operation='user_joined' AND actor<>?",
+                                (notification_id, self.login)).fetchone()
             else:
                 raise ValueError('Неизвестный тип уведомления')
-            if not row or row['board_id'] is None:
+            if not row or (source != 'join' and row['board_id'] is None):
                 raise ValueError('Уведомление недоступно')
-            self.chat_board(c, row['board_id'])
+            if source != 'join':
+                self.chat_board(c, row['board_id'])
             key = 'notice_read:{}:{}:{}'.format(source, uid, notification_id)
             c.execute('INSERT OR IGNORE INTO settings VALUES(?,?)', (key, '1'))
             return True
@@ -1114,7 +1135,9 @@ class Store:
             if user_id is None:
                 if existing:
                     raise ValueError('Пользователь с таким именем Windows уже есть в справочнике')
-                return c.execute('INSERT INTO users(login,display_name) VALUES(?,?)', (login, display_name)).lastrowid
+                uid = c.execute('INSERT INTO users(login,display_name) VALUES(?,?)', (login, display_name)).lastrowid
+                c.execute('INSERT INTO settings VALUES(?,?)', (f'employee_awaiting_join:{uid}', '1'))
+                return uid
             if not existing or existing['id'] != user_id:
                 raise ValueError('Имя пользователя Windows нельзя менять; создайте отдельного пользователя')
             c.execute('UPDATE users SET display_name=? WHERE id=?', (display_name, user_id))

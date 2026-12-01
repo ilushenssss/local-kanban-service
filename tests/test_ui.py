@@ -489,6 +489,48 @@ assert window.isVisible()
         remaining = inbox_items(1)
         self.assertIn('Сообщение второй доски', remaining[0])
 
+    def test_admin_can_open_and_mark_first_login_notification(self):
+        with patch('kanban.ui.Store', return_value=self.store):
+            w = MainWindow(str(self.store.folder))
+            self.windows.append(w)
+            w.show()
+            wait_for(lambda: not w.loading and not w.notifications.loading and w.notifications.join_cursor == 0)
+        uid = self.store.save_user('new-user', 'Новый сотрудник')
+        with patch.object(w.notifications, 'available', True), patch.object(w.notifications.tray, 'showMessage') as toast:
+            with patch('kanban.ui.Store', return_value=Store(self.store.folder, 'new-user')):
+                employee = MainWindow(str(self.store.folder))
+                self.windows.append(employee)
+                employee.show()
+                wait_for(lambda: bool(self.store.notification_snapshot(0)['joins']))
+            w.notifications.poll()
+            wait_for(lambda: toast.called and w.notification_button.text() == '1')
+            self.assertIn('Новый сотрудник (new-user)', toast.call_args.args[1])
+        with patch.object(w, 'show_join_notification') as open_profile:
+            w.notifications.tray.messageClicked.emit()
+            open_profile.assert_called_once_with(uid)
+
+            def activate(dialog):
+                inbox = w.notifications.inbox
+                wait_for(lambda: inbox.count() == 1)
+                inbox.itemActivated.emit(inbox.item(0))
+                return dialog.result()
+
+            with patch.object(QDialog, 'exec_', new=activate):
+                w.notifications.open_inbox()
+            self.assertEqual(open_profile.call_count, 2)
+
+        def inspect(dialog):
+            inbox = w.notifications.inbox
+            wait_for(lambda: inbox.count() == 1)
+            self.assertIn('К TeamSync присоединился: Новый сотрудник (new-user)', inbox.item(0).text())
+            w.notifications.read_button.click()
+            wait_for(lambda: inbox.count() == 0 and not w.notification_button.text())
+            return dialog.result()
+
+        with patch.object(QDialog, 'exec_', new=inspect):
+            w.notifications.open_inbox()
+        self.assertEqual(self.store.notification_snapshot(0)['joins'], [])
+
     def test_manual_read_in_inbox_retries_and_clears_badges(self):
         self.store.save_user('badge-user', 'Получатель')
         self.grant_all(self.bid)

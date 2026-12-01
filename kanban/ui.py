@@ -3137,7 +3137,7 @@ class MainWindow(QMainWindow, Async):
         self.notification_button.setAccessibleName(label)
         self.notification_button.setToolTip(label)
 
-    def update_unread_notifications(self, tasks, chat, timezone):
+    def update_unread_notifications(self, tasks, chat, timezone, joins=()):
         counts = {}
         for event in tasks:
             tid = event['task_id']
@@ -3148,7 +3148,7 @@ class MainWindow(QMainWindow, Async):
             for cards in self.card_lists:
                 for row in range(cards.count()):
                     self.update_card_notice(cards.item(row))
-        self.update_notification_button(len(tasks) + len(chat))
+        self.update_notification_button(len(tasks) + len(chat) + len(joins))
         self.set_display_timezone(timezone)
 
     def update_card_notice(self, item):
@@ -3889,6 +3889,11 @@ class MainWindow(QMainWindow, Async):
     def open_private_chat(self, user_id, name):
         if self.store is not None and not self.access_restricted:
             self.private_chats.open(user_id, name)
+
+    def show_join_notification(self, user_id):
+        if self.store is not None and not self.access_restricted:
+            open_employee_profile(QUrl(f'employee:{user_id}'), self, self.store, self.work, self.status,
+                                  self.open_private_chat, admin_only=True)
 
     def exclusive_selection(self, source):
         if source.selectedItems():
