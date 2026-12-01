@@ -30,6 +30,7 @@ class HtmlExportTest(unittest.TestCase):
             self.assertEqual(export_work_boards(admin.db, 'employee', output), 1)
             html = output.read_text(encoding='utf-8')
             self.assertNotIn(title, html)
+            self.assertNotIn('id="sqlite-binary"', html)
             raw = html.split('<script id="board-data" type="application/json">', 1)[1].split('</script>', 1)[0]
             snapshot = json.loads(raw)
             self.assertEqual([item['name'] for item in snapshot['boards']], ['Рабочая'])

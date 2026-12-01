@@ -66,6 +66,9 @@ def export_work_boards(database, login, output):
     data = {'name': name, 'generated': datetime.now().astimezone().isoformat(timespec='seconds'),
             'logo': logo, 'boards': boards}
     template = (PROTOTYPE / 'index.html').read_text(encoding='utf-8')
+    start, body = template.split('<!-- sqlite-embedded:start -->', 1)
+    _, end = body.split('<!-- sqlite-embedded:end -->', 1)
+    template = start + end
     marker = '<script id="board-data" type="application/json">'
     start, body = template.split(marker, 1)
     _, end = body.split('</script>', 1)
