@@ -3,7 +3,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from kanban.html_export import export_work_boards
+from kanban.html_export import export_work_boards, shared_html_path
 from kanban.store import AccessRestricted, Store
 
 
@@ -26,7 +26,7 @@ class HtmlExportTest(unittest.TestCase):
             admin.save_task({'board_id': board, 'column_id': admin.columns(board)[0]['id'],
                              'title': 'Архивная задача', 'archived': True})
             before = admin.db.read_bytes()
-            output = folder / 'boards.html'
+            output = shared_html_path(admin.db, 'employee')
             self.assertEqual(export_work_boards(admin.db, 'employee', output), 1)
             html = output.read_text(encoding='utf-8')
             self.assertNotIn(title, html)
@@ -38,6 +38,11 @@ class HtmlExportTest(unittest.TestCase):
             self.assertEqual([card['title'] for card in column['cards']], [title])
             self.assertEqual(admin.db.read_bytes(), before)
             self.assertFalse(admin.lock.exists())
+            admin_output = shared_html_path(admin.db, 'admin')
+            self.assertNotEqual(admin_output, output)
+            self.assertEqual(export_work_boards(admin.db, 'admin', admin_output), 2)
+            self.assertIn('Чужая', admin_output.read_text(encoding='utf-8'))
+            self.assertNotIn('Чужая', output.read_text(encoding='utf-8'))
             admin.set_user_restricted(user_id, True)
             with self.assertRaises(AccessRestricted):
                 export_work_boards(admin.db, 'employee', output)

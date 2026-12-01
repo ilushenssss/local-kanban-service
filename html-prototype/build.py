@@ -10,14 +10,14 @@ PROTOTYPE = Path(__file__).resolve().parent
 ROOT = PROTOTYPE.parent
 sys.path.insert(0, str(ROOT))
 
-from kanban.html_export import export_work_boards
+from kanban.html_export import export_work_boards, shared_html_path
 from kanban.installation import load_folder
 
 
 def main():
     parser = argparse.ArgumentParser(description='Выгрузка рабочих досок TeamSync в автономный HTML')
     parser.add_argument('--db', type=Path, help='Путь к kanban.db или к папке с базой')
-    parser.add_argument('--output', type=Path, default=PROTOTYPE / 'boards.html', help='Путь к готовому HTML')
+    parser.add_argument('--output', type=Path, help='Путь к готовому HTML. По умолчанию сохраняется рядом с базой.')
     args = parser.parse_args()
     try:
         database = args.db
@@ -28,10 +28,12 @@ def main():
             database = Path(folder)
         if database.is_dir():
             database /= 'kanban.db'
-        output = args.output.resolve()
+        database = database.resolve(strict=True)
+        login = getpass.getuser()
+        output = args.output.resolve() if args.output else shared_html_path(database, login)
         if output.suffix.lower() != '.html' or output == (PROTOTYPE / 'index.html').resolve():
             raise ValueError('Выберите отдельный HTML-файл для результата, например boards.html.')
-        count = export_work_boards(database.resolve(strict=True), getpass.getuser(), output)
+        count = export_work_boards(database, login, output)
     except (OSError, sqlite3.Error, ValueError) as error:
         parser.exit(1, f'{error}\n')
     print(f'Рабочих досок: {count}\nФайл: {output}')

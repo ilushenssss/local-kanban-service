@@ -834,12 +834,13 @@ assert window.isVisible()
         self.assertTrue(w.centralWidget().isVisible())
         self.assertTrue(task_dialog.isVisible())
 
-    def test_settings_opens_fresh_local_html_for_an_employee(self):
+    def test_settings_opens_fresh_shared_html_for_an_employee(self):
+        from kanban.html_export import shared_html_path
+
         employee = Store(self.store.folder, 'colleague')
         self.store.set_role(employee.profile()['id'], 'employee')
         self.grant_all(self.bid)
-        local = Path(self.tmp.name) / 'local'
-        output = local / 'TeamSync' / 'html' / 'boards.html'
+        output = shared_html_path(employee.db, employee.login)
         with patch('kanban.ui.Store', return_value=employee):
             window = MainWindow(str(self.store.folder))
             self.windows.append(window)
@@ -852,12 +853,12 @@ assert window.isVisible()
             action.click()
             return dialog.result()
 
-        with patch('kanban.ui.QStandardPaths.writableLocation', return_value=str(local)), \
-             patch('kanban.ui.QDesktopServices.openUrl', return_value=True) as open_url, \
+        with patch('kanban.ui.QDesktopServices.openUrl', return_value=True) as open_url, \
              patch.object(QDialog, 'exec_', new=choose):
             window.workspace_menu()
             wait_for(lambda: not window.html_exporting and open_url.call_count == 1)
             self.assertTrue(output.exists())
+            self.assertEqual(output.parent.parent, employee.db.parent / 'html')
             self.assertEqual(open_url.call_args.args[0].toLocalFile(), str(output))
             self.store.save_task({'board_id': self.bid, 'column_id': self.columns[0]['id'],
                                   'title': 'Задача после первой выгрузки'})

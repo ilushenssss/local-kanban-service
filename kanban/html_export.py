@@ -3,6 +3,7 @@
 import base64
 from contextlib import closing
 from datetime import datetime
+import hashlib
 import json
 from pathlib import Path
 import sqlite3
@@ -16,6 +17,11 @@ PROTOTYPE = ROOT / 'html-prototype'
 
 CARD_FIELDS = ('number', 'title', 'due_date', 'priority', 'completed_at', 'assignee_names',
                'labels', 'check_total', 'check_done', 'comment_count', 'attachment_count')
+
+
+def shared_html_path(database, login):
+    account = hashlib.sha256(login.encode('utf-8')).hexdigest()[:24]
+    return database.parent / 'html' / account / 'boards.html'
 
 
 class ReadonlyBoards(Store):
