@@ -231,17 +231,20 @@ class MessageText(QTextEdit):
         self.setFrameStyle(QFrame.NoFrame)
         self.setReadOnly(True)
         self.setUndoRedoEnabled(False)
-        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
         self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.setFocusPolicy(Qt.ClickFocus)
-        self.setWordWrapMode(QTextOption.WrapAtWordBoundaryOrAnywhere)
+        self.setWordWrapMode(QTextOption.WordWrap)
         self.document().setDocumentMargin(0)
         self.document().documentLayout().documentSizeChanged.connect(self.fit_height)
+        self.horizontalScrollBar().rangeChanged.connect(lambda: self.fit_height(self.document().size()))
         self.setPlainText(text)
         self.setAccessibleDescription('Исходящее сообщение' if outgoing else 'Входящее сообщение')
 
     def fit_height(self, size):
-        self.setFixedHeight(max(self.fontMetrics().height(), ceil(size.height())))
+        scrollbar = self.horizontalScrollBar()
+        scroll_height = scrollbar.sizeHint().height() if scrollbar.maximum() > 0 else 0
+        self.setFixedHeight(max(self.fontMetrics().height(), ceil(size.height())) + scroll_height)
 
     def wheelEvent(self, event):
         event.ignore()
@@ -399,6 +402,7 @@ class PrivateConversation(QWidget):
         compose.addWidget(self.preview)
         self.input = StickerInput()
         self.input.setAcceptRichText(False)
+        self.input.setWordWrapMode(QTextOption.WordWrap)
         self.input.setAccessibleName('Сообщение сотруднику')
         self.input.setPlaceholderText('Написать сообщение…')
         self.input.setMaximumHeight(84)

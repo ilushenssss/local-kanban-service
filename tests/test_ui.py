@@ -307,6 +307,36 @@ assert window.isVisible()
             QTest.keyClicks(window.search, ' more')
             self.assertFalse(record.called)
 
+    def test_private_messages_wrap_between_words_in_a_narrow_chat(self):
+        from kanban.private_chat import PrivateConversation
+
+        chat = PrivateConversation('Сотрудник', lambda _: None, None)
+        self.windows.append(chat)
+        chat.resize(325, 360)
+        chat.show()
+        ordinary = 'Перенос целых слов в узком окне личной переписки'
+        long_word = 'длинноеслово' * 16
+        long_message = f'{long_word}\nСледующая строка'
+        chat.timeline.append_message(ordinary, outgoing=True)
+        chat.timeline.append_message(long_message, outgoing=False)
+        chat.input.setPlainText(long_message)
+        ordinary_body, long_body = [body for _, body in chat.timeline.bubbles]
+        wait_for(lambda: ordinary_body.document().begin().layout().lineCount() > 1)
+
+        layout = ordinary_body.document().begin().layout()
+        lines = [layout.lineAt(i) for i in range(layout.lineCount())]
+        words = [ordinary[line.textStart():line.textStart() + line.textLength()].strip() for line in lines]
+        self.assertEqual(' '.join(words), ordinary)
+        self.assertFalse(ordinary_body.horizontalScrollBar().isVisible())
+        for field in (long_body, chat.input):
+            block = field.document().begin()
+            self.assertEqual(block.layout().lineCount(), 1)
+            self.assertEqual(block.layout().lineAt(0).textLength(), len(long_word))
+            self.assertEqual(block.next().text(), 'Следующая строка')
+            self.assertTrue(field.horizontalScrollBar().isVisible())
+            self.assertGreater(field.horizontalScrollBar().maximum(), 0)
+        self.assertGreaterEqual(long_body.viewport().height(), long_body.document().size().height())
+
     def test_employee_directory_opens_profile_and_sends_ephemeral_message(self):
         from PyQt5.QtCore import QMimeData
         from PyQt5.QtGui import QImage
