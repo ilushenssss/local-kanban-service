@@ -134,6 +134,41 @@ class PermissionsTest(unittest.TestCase):
         with self.assertRaises(AccessDenied):
             self.manager.set_board_access(self.bid, [], self.admin.profile()['id'])
 
+    def test_manager_can_sync_unassigned_shared_boards(self):
+        work = self.admin.board_action('Рабочая')
+        project = self.admin.board_action('Проект / Релиз')
+        private = self.admin.board_action('Личная', personal=True)
+        self.assertEqual({board['id'] for board in self.manager.boards()}, {work, project, self.bid})
+        self.assertEqual(self.manager.board_cards(work), [])
+        with self.assertRaises(AccessDenied):
+            self.manager.board_cards(private)
+        column = self.manager.columns(project)[0]
+        permissions = self.manager.catalogs(project)['permissions']
+        self.assertTrue(permissions['sync_integrations'])
+        for action in ('create', 'edit', 'archive', 'edit_external', 'manage'):
+            self.assertFalse(permissions[action])
+        with self.assertRaises(AccessDenied):
+            self.manager.save_task({'board_id': project, 'column_id': column['id'], 'title': 'Задача'})
+        with self.assertRaises(AccessDenied):
+            self.manager.set_redmine_sppi_project(project, 'Другой проект')
+
+        self.admin.set_redmine_sppi_project(project, 'СППИ')
+        self.admin.set_redmine_basis_project(project, 'Основания')
+        config = {'url': 'https://bugs.example.test', 'domain': 'example.test'}
+        self.admin.set_connection_settings(bugzilla_config=config)
+        self.manager.link_redmine_issue(project, 101, 'Из Redmine', column['name'], column['name'])
+        update = (102, None, 'Из СППИ', column['name'], column['name'], 'ТИ', [], {}, None)
+        self.assertEqual(self.manager.update_redmine_tasks(project, [update], sppi_project='СППИ'), [])
+        self.assertEqual({task['issue_id'] for task in self.admin.redmine_tasks(project)}, {101, 102})
+        self.manager.save_redmine_summary(project, 'Проект / Релиз', 'СППИ', [])
+        self.manager.save_identification_cards(project, 'Основания', [])
+        self.manager.save_bugzilla_cards(project, config, {'42': {'id': 42, 'summary': 'Баг'}}, replace=True)
+        self.assertEqual(self.admin.bugzilla_board_snapshot(project)['cards']['42']['summary'], 'Баг')
+        with self.assertRaises(AccessDenied):
+            self.employee.save_bugzilla_cards(project, config, {})
+        with self.assertRaises(ValueError):
+            self.manager.save_bugzilla_cards(work, config, {})
+
     def test_single_admin_transfer_and_no_reinitialization(self):
         with self.assertRaises(ValueError):
             self.admin.initialize_admin('employee')

@@ -8898,7 +8898,7 @@ rqCbX3Et/vJrvwOXXnQR9vf3QUR5GIYvMvP/JCq/debM3q9ffPHFf0hEKKUslvkA8P8AoWg6ZF89u8cA
       if (user.restricted) throw new Error("Доступ к TeamSync ограничен администратором.");
       const boards = rows(`SELECT b.id, b.name FROM boards b
         WHERE b.archived=0 AND b.personal=0 AND instr(b.name, ' / ')=0
-          AND (?='admin' OR b.owner_id=? OR EXISTS (
+          AND (? IN ('admin', 'manager') OR b.owner_id=? OR EXISTS (
             SELECT 1 FROM board_members m WHERE m.board_id=b.id AND m.user_id=?)) ORDER BY b.id`,
         [user.role, user.id, user.id]);
       return {name: user.display_name, boards: boards.map(board => {

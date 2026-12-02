@@ -610,10 +610,13 @@ assert window.isVisible()
             w.open_notifications()
 
     def test_task_notification_opens_card_and_keeps_existing_draft(self):
-        w = MainWindow(str(self.store.folder))
-        self.windows.append(w)
-        w.show()
-        wait_for(lambda: not w.loading and not w.jobs)
+        employee = Store(self.store.folder, 'colleague')
+        self.store.set_role(employee.profile()['id'], 'employee')
+        with patch('kanban.ui.Store', return_value=employee):
+            w = MainWindow(str(self.store.folder))
+            self.windows.append(w)
+            w.show()
+            wait_for(lambda: not w.loading and not w.jobs)
         w.show_task_notification(self.result['id'])
         wait_for(lambda: bool(w.dialogs) and not w.jobs and not any(d.jobs for d in w.dialogs))
         dialog = next(iter(w.dialogs))
@@ -625,8 +628,7 @@ assert window.isVisible()
         self.assertEqual(dialog.title.text(), 'Несохранённый черновик')
         self.store.set_board_access(self.bid, [], self.store.profile()['id'])
         w.show_task_notification(self.result['id'])
-        wait_for(lambda: not w.jobs)
-        self.assertIn('Не удалось открыть задачу', w.status.text())
+        wait_for(lambda: 'Не удалось открыть задачу' in w.status.text())
         self.assertEqual(dialog.title.text(), 'Несохранённый черновик')
 
     def test_personal_section_employee_creation_management_and_restore(self):
@@ -1392,6 +1394,13 @@ assert window.isVisible()
             window.open_connection_settings()
             wait_for(lambda: not window.loading)
         self.assertEqual(self.store.bugzilla_settings(), {'url': url, 'domain': domain})
+        manager = add_active_user(self.store, 'bugzilla-manager', 'Менеджер Bugzilla')
+        self.store.set_role(manager, 'manager')
+        with patch('kanban.ui.Store', side_effect=lambda folder: Store(folder, 'bugzilla-manager')):
+            window = MainWindow(None, installation_base=base)
+            self.windows.append(window)
+            window.show()
+            wait_for(lambda: not window.loading and board in window.board_items)
         window.redmine_login = 'redmine-user@old.example.test'
         window.select_tree_board(window.board_items[board], 0)
         wait_for(lambda: not window.loading and window.project_sections_board == board)
@@ -2203,6 +2212,15 @@ assert window.isVisible()
             wait_for(lambda: not window.jobs and not window.mutating and not window.loading)
         self.assertEqual(self.store.redmine_sppi_project(board), 'СППИ')
         self.assertEqual(self.store.redmine_sppi_project(other), 'Другой СППИ')
+        manager = add_active_user(self.store, 'sppi-manager', 'Менеджер СППИ')
+        self.store.set_role(manager, 'manager')
+        with patch('kanban.ui.Store', side_effect=lambda folder: Store(folder, 'sppi-manager')):
+            window = MainWindow(None, installation_base=base)
+            self.windows.append(window)
+            window.show()
+            wait_for(lambda: not window.loading and board in window.board_items)
+        window.select_tree_board(window.board_items[board], 0)
+        wait_for(lambda: not window.loading and window.project_sections_board == board and window.card_lists[0].count() == 1)
         window.redmine_client = object()
         subtasks = [{'id': 120, 'title': 'Подзадача', 'status': 'В работе'}]
         issue = {'title': 'ТИ из СППИ', 'status': 'Проект ТИ', 'tracker_name': 'ТИ-119',
@@ -2894,7 +2912,7 @@ assert window.isVisible()
         wait_for(lambda: 'employees_bugs.json' in page.hint.text())
         self.assertIn('ТИ: 1 · Баги: 0', page.hint.text())
 
-    def test_uot_admin_import_and_employee_read_only_view(self):
+    def test_uot_admin_and_manager_import_and_employee_read_only_view(self):
         from importlib.util import find_spec
         from types import SimpleNamespace
         from unittest.mock import Mock
@@ -3051,8 +3069,14 @@ assert window.isVisible()
         issues[1]['due_date'] = '2026-12-31'
         admin.refresh()
         wait_for(lambda: not admin.loading and admin.redmine_statuses == {'завершено в redmine': 'Готово'})
-        admin.uot_refresh_button.click()
-        wait_for(lambda: not admin.mutating and not admin.loading)
+        manager_id = add_active_user(self.store, 'uot-manager', 'Менеджер УОТ')
+        self.store.set_role(manager_id, 'manager')
+        manager = open_uot(Store(self.store.folder, 'uot-manager'))
+        manager.redmine_client = client
+        self.assertTrue(manager.uot_refresh_button.isVisible())
+        self.assertTrue(manager.uot_refresh_button.isEnabled())
+        manager.uot_refresh_button.click()
+        wait_for(lambda: client.issue.filter.call_count == 2 and not manager.mutating and not manager.loading)
         reader.refresh()
         wait_for(lambda: 'готово' in reader.uot_board.columns)
         self.assertNotIn('в работе', reader.uot_board.columns)

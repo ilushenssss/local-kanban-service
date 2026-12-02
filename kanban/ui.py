@@ -2201,7 +2201,7 @@ class MainWindow(QMainWindow, Async):
                                                     self.project_sections_board == self.board_id and self.board_id is not None))
         permissions = getattr(self, 'permissions', {})
         project = self.project_sections_board == self.board_id and self.board_id is not None
-        can_create = permissions.get('create_external' if project else 'create', False)
+        can_create = permissions.get('sync_integrations' if project else 'create', False)
         current_work = self.pages.currentIndex() == 0 and not empty_section
         self.new_task_button.setVisible(not empty_section and self.pages.currentWidget() not in (self.my_tasks, self.uot_page))
         self.new_task_button.setEnabled(can_create and bool(self.board_id) and (current_work or not project))
@@ -2213,8 +2213,9 @@ class MainWindow(QMainWindow, Async):
             control.setVisible(project and current_work)
         self.reflow_board_toolbar()
         ready = not self.mutating and not self.pending_action
-        self.uot_refresh_button.setVisible(permissions.get('admin', False))
-        self.uot_refresh_button.setEnabled(ready and bool(self.uot_project))
+        can_sync = permissions.get('sync_integrations', False)
+        self.uot_refresh_button.setVisible(can_sync)
+        self.uot_refresh_button.setEnabled(can_sync and ready and bool(self.uot_project))
         self.refresh_ti_button.setEnabled(ready)
         self.import_sppi_button.setEnabled(ready and can_create)
 
@@ -2559,7 +2560,7 @@ class MainWindow(QMainWindow, Async):
                 and self.board_id == self.project_sections_board)
 
     def can_edit_bug(self):
-        return self.can_comment_bug() and getattr(self, 'permissions', {}).get('create_external', False)
+        return self.can_comment_bug() and getattr(self, 'permissions', {}).get('edit_external', False)
 
     def open_bugzilla_page(self, number):
         if self.access_restricted:
@@ -4147,7 +4148,7 @@ class MainWindow(QMainWindow, Async):
             copy.setAccessibleName('Копировать номер ТИ')
             status_combo = status_save = None
             can_edit_status = (self.board_id == current['board_id'] and not current['archived']
-                               and self.permissions.get('create_external', False) and self.columns_data)
+                               and self.permissions.get('edit_external', False) and self.columns_data)
             if can_edit_status:
                 status_combo = FitComboBox()
                 status_combo.setAccessibleName('Статус задачи ТИ')
@@ -4774,7 +4775,7 @@ class MainWindow(QMainWindow, Async):
 
     def refresh_uot(self):
         store = self.store
-        if not store or self.access_restricted or not self.permissions.get('admin'):
+        if not store or self.access_restricted or not self.permissions.get('sync_integrations'):
             return
 
         def done(config, error):
@@ -4961,7 +4962,7 @@ class MainWindow(QMainWindow, Async):
     def import_sppi_ti(self):
         if not self.store or self.board_id is None or self.project_sections_board != self.board_id:
             return
-        if not self.permissions.get('create_external'):
+        if not self.permissions.get('sync_integrations'):
             self.status.setText('Выгружать ТИ из СППИ могут менеджер и администратор')
             return
         board_id = self.board_id
@@ -5152,7 +5153,7 @@ class MainWindow(QMainWindow, Async):
 
     def new_task(self):
         project = self.project_sections_board == self.board_id
-        if not getattr(self, 'permissions', {}).get('create_external' if project else 'create', False):
+        if not getattr(self, 'permissions', {}).get('sync_integrations' if project else 'create', False):
             self.status.setText('Нет права создавать задачи на этой доске')
             return
         if not self.board_id or not self.columns_data:

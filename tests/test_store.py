@@ -140,7 +140,7 @@ class StoreTest(unittest.TestCase):
         self.s.set_connection_settings(bugzilla_config=config)
         self.assertEqual(member.bugzilla_settings(), {'url': 'https://bugs.example.test/bugzilla', 'domain': 'example.test'})
 
-    def test_uot_snapshot_is_personal_and_only_admin_can_replace_it(self):
+    def test_uot_snapshot_is_personal_and_managers_can_refresh_it(self):
         url = 'https://redmine.example.test'
         self.s.set_redmine_settings(url, {})
         project = {'id': 42, 'name': 'УОТ'}
@@ -155,10 +155,14 @@ class StoreTest(unittest.TestCase):
             with self.assertRaises(AccessDenied):
                 bob.set_uot_project(project)
             with self.assertRaises(AccessDenied):
-                bob.save_uot_tasks(project, None, url, [task])
-            with self.assertRaises(AccessDenied):
                 bob.set_uot_sector_head(bob_id, True)
-        self.s.save_uot_tasks(project, None, url, [task])
+            if role == 'employee':
+                with self.assertRaises(AccessDenied):
+                    bob.uot_refresh_config()
+                with self.assertRaises(AccessDenied):
+                    bob.save_uot_tasks(project, None, url, [task])
+        self.assertEqual(bob.uot_refresh_config(), (project, None))
+        bob.save_uot_tasks(project, None, url, [task])
         bob = Store(self.s.folder, 'bob')
         with sqlite3.connect(self.s.db) as connection:
             row = connection.execute("SELECT value FROM settings WHERE key='uot_tasks:bob'").fetchone()
@@ -252,7 +256,7 @@ class StoreTest(unittest.TestCase):
         self.s.set_redmine_basis_project(project, 'Новые основания')
         self.assertNotIn('id', bob.board_snapshot(project, {}, 'board')[-2]['project_sync'])
 
-    def test_bugzilla_cards_are_shared_only_with_board_members(self):
+    def test_bugzilla_cards_are_shared_with_board_members_and_managers(self):
         board = self.s.board_action('Проект / Релиз')
         member = Store(self.s.folder, 'bob')
         add_active_user(self.s, 'outsider', 'outsider')
@@ -285,6 +289,10 @@ class StoreTest(unittest.TestCase):
             self.s.save_bugzilla_cards(board, config, {}, replace=True, revision=snapshot['revision'])
         self.assertEqual(set(member.bugzilla_board_snapshot(board)['cards']), {'42', '43'})
         self.s.set_board_access(board, [], self.s.profile()['id'])
+        self.assertEqual(set(member.bugzilla_board_snapshot(board)['cards']), {'42', '43'})
+        with self.assertRaises(AccessDenied):
+            member.require_bugzilla_card(board, config, '42', edit=True)
+        self.s.set_role(member.profile()['id'], 'employee')
         with self.assertRaises(AccessDenied):
             member.bugzilla_board_snapshot(board)
 

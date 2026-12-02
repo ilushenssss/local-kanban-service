@@ -241,11 +241,12 @@ class Store:
     @staticmethod
     def board_visibility(uid=':uid', role=':role'):
         return (f'(b.personal=1 AND b.owner_id={uid}) OR (b.personal=0 AND '
-                f'({role}="admin" OR b.owner_id={uid} OR EXISTS(SELECT 1 FROM board_members m '
+                f'({role} IN ("admin","manager") OR b.owner_id={uid} OR EXISTS(SELECT 1 FROM board_members m '
                 f'WHERE m.board_id=b.id AND m.user_id={uid})))')
 
     def require(self, c, action='read', board_id=None):
         actor = self.actor(c)
+        board = None
         if board_id is not None:
             board = c.execute('SELECT * FROM boards WHERE id=?', (board_id,)).fetchone()
             if board and board['personal']:
@@ -259,21 +260,31 @@ class Store:
             return actor
         allowed = action == 'read' and board_id is None
         if board_id is not None:
-            board = c.execute('SELECT * FROM boards WHERE id=?', (board_id,)).fetchone()
-            member = c.execute('SELECT role FROM board_members WHERE board_id=? AND user_id=?', (board_id, actor['id'])).fetchone()
-            owner = board and board['owner_id'] == actor['id']
-            allowed = bool(board and (member or owner))
-            if action == 'manage':
-                allowed = bool(owner and actor['role'] == 'manager')
-            elif action in ('create_task', 'archive_task'):
-                allowed = allowed and actor['role'] == 'manager'
-            elif action in ('create_local_task', 'edit'):
-                allowed = allowed and (actor['role'] == 'manager' or bool(member and member['role'] == BOARD_TASK_EDITOR))
-        elif action == 'create_board':
+            manager = actor['role'] == 'manager'
+            active_shared = bool(board and not board['archived'])
+            if action == 'sync_integrations':
+                allowed = manager and active_shared
+            elif manager and active_shared and action == 'read':
+                allowed = True
+            else:
+                member = self.board_member(c, board_id, actor['id'])
+                owner = board and board['owner_id'] == actor['id']
+                allowed = bool(board and (member or owner))
+                if action == 'manage':
+                    allowed = bool(owner and manager)
+                elif action in ('create_task', 'archive_task'):
+                    allowed = allowed and manager
+                elif action in ('create_local_task', 'edit'):
+                    allowed = allowed and (manager or bool(member and member['role'] == BOARD_TASK_EDITOR))
+        elif action in ('create_board', 'sync_integrations'):
             allowed = actor['role'] == 'manager'
         if not allowed:
             raise AccessDenied('Недостаточно прав или доступ к доске отозван')
         return actor
+
+    @staticmethod
+    def board_member(c, board_id, user_id):
+        return c.execute('SELECT role FROM board_members WHERE board_id=? AND user_id=?', (board_id, user_id)).fetchone()
 
     def profile(self):
         with self.connection() as c:
@@ -521,8 +532,10 @@ class Store:
         self.actor(c)
         if operation in ('role', 'user', 'timezone', 'user_restricted', 'redmine_settings', 'redmine_basis_project',
                          'redmine_sppi_project', 'connection_settings', 'standard_sticker', 'stickers_restricted',
-                         'uot_project', 'uot_refresh', 'uot_sector_head'):
+                         'uot_project', 'uot_sector_head'):
             self.require(c, 'admin')
+        elif operation == 'uot_refresh':
+            self.require(c, 'sync_integrations')
         elif operation == 'board':
             self.require(c, ('create_personal_board' if payload[4] else 'create_board') if payload[1] is None else 'manage', payload[1])
         elif operation in ('columns', 'label', 'label_change', 'access'):
@@ -537,8 +550,9 @@ class Store:
                 self.require_stickers(c, self.actor(c)['id'])
         elif operation in ('redmine_link', 'redmine_unlink', 'redmine_archive', 'redmine_refresh', 'redmine_identification', 'redmine_ti_status',
                            'redmine_kris_progress', 'bugzilla_cards', 'redmine_summary'):
-            permission = {'redmine_link': 'create_task', 'redmine_unlink': 'archive_task', 'redmine_ti_status': 'create_task',
-                          'redmine_archive': 'archive_task', 'redmine_summary': 'create_task'}.get(operation, 'read')
+            permission = {'redmine_link': 'sync_integrations', 'redmine_unlink': 'archive_task',
+                          'redmine_ti_status': 'create_task', 'redmine_archive': 'archive_task',
+                          'redmine_summary': 'sync_integrations'}.get(operation, 'read')
             self.require(c, permission, payload[0])
             board = c.execute('SELECT name,personal,archived FROM boards WHERE id=?', (payload[0],)).fetchone()
             if not board or not self.project_board(board):
@@ -700,7 +714,7 @@ class Store:
     def uot_refresh_config(self):
         with self.connection() as c:
             c.execute('BEGIN')
-            self.require(c, 'admin')
+            self.require(c, 'sync_integrations')
             return self.uot_config_in(c)
 
     def set_uot_project(self, project, request_id=None):
@@ -1189,20 +1203,23 @@ class Store:
         if is_personal:
             users = [u for u in users if u['id'] == actor['id']]
         labels = [dict(r) for r in c.execute('SELECT l.id,l.name,COUNT(t.task_id) AS task_count FROM labels l LEFT JOIN task_labels t ON t.label_id=l.id WHERE l.board_id=? GROUP BY l.id ORDER BY l.name COLLATE NOCASE', (board_id,))]
-        elevated = is_personal or actor['role'] in ('admin', 'manager')
-        task_editor = elevated or bool(c.execute('SELECT 1 FROM board_members WHERE board_id=? AND user_id=? AND role=?',
-                                                 (board_id, actor['id'], BOARD_TASK_EDITOR)).fetchone())
+        admin = actor['role'] == 'admin'
+        manager = actor['role'] == 'manager'
+        member = self.board_member(c, board_id, actor['id']) if board and not (admin or is_personal) else None
+        owner = bool(board and board['owner_id'] == actor['id'])
+        elevated = is_personal or admin or (manager and (owner or bool(member)))
+        task_editor = elevated or bool(member and member['role'] == BOARD_TASK_EDITOR)
         permissions = {
-            'admin': actor['role'] == 'admin',
+            'admin': admin,
             'personal': is_personal,
             'share': not is_personal,
-            'create_board': actor['role'] in ('admin', 'manager'),
+            'create_board': admin or manager,
             'create': task_editor,
             'edit': task_editor,
             'archive': elevated,
-            'create_external': elevated,
-            'manage': is_personal or actor['role'] == 'admin'
-                      or bool(board and board['owner_id'] == actor['id'] and actor['role'] == 'manager'),
+            'sync_integrations': admin or manager,
+            'edit_external': elevated,
+            'manage': is_personal or admin or (owner and manager),
         }
         return {'users': users, 'labels': labels, 'permissions': permissions}
 
@@ -1912,7 +1929,7 @@ class Store:
     def update_redmine_tasks(self, board_id, updates, *, sppi_project=None, request_id=None):
         def apply(c, uid):
             if any(revision is None for _, revision, *_ in updates):
-                self.require(c, 'create_task', board_id)
+                self.require(c, 'sync_integrations', board_id)
                 if not sppi_project:
                     raise ValueError('Проект СППИ изменился. Обновите доску повторно.')
             if sppi_project is not None and self.redmine_sppi_project_in(c, board_id) != sppi_project:
