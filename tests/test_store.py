@@ -228,6 +228,30 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(refresh(dict(task, login='BOB'), dict(task, id=102, assignee_id=13)), 1)
         self.assertEqual([row['id'] for row in bob.board_snapshot(None, {}, 'uot')[-1]['tasks']], [101])
 
+    def test_project_update_times_are_shared_and_scoped_by_source_and_board(self):
+        project = self.s.board_action('Проект / Версия', column_names=['Проект ТИ'])
+        other = self.s.board_action('Проект / Другая')
+        bob = Store(self.s.folder, 'bob')
+        self.s.set_board_access(project, [bob.profile()['id']], self.s.profile()['id'])
+        self.s.set_redmine_basis_project(project, 'Основания')
+        config = {'url': 'https://bugs.example.test', 'domain': 'example.test'}
+        self.s.set_connection_settings(bugzilla_config=config)
+        with patch('kanban.store.now', return_value='2026-12-01T10:00:00Z'):
+            self.s.link_redmine_issue(project, 1, 'ТИ', 'Проект ТИ', 'Проект ТИ')
+        with patch('kanban.store.now', return_value='2026-12-01T11:00:00Z'):
+            self.s.save_identification_cards(project, 'Основания', [])
+        with patch('kanban.store.now', return_value='2026-12-01T12:00:00Z'):
+            self.s.save_bugzilla_cards(project, config, {})
+        self.assertEqual(bob.board_snapshot(project, {}, 'board')[-2]['project_sync'], {
+            'ti': '2026-12-01T10:00:00Z', 'id': '2026-12-01T11:00:00Z', 'bugs': '2026-12-01T12:00:00Z',
+        })
+        self.assertEqual(self.s.board_snapshot(other, {}, 'board')[-2]['project_sync'], {})
+        with self.assertRaises(ValueError):
+            self.s.save_identification_cards(project, 'Чужой проект', [])
+        self.assertEqual(bob.board_snapshot(project, {}, 'board')[-2]['project_sync']['id'], '2026-12-01T11:00:00Z')
+        self.s.set_redmine_basis_project(project, 'Новые основания')
+        self.assertNotIn('id', bob.board_snapshot(project, {}, 'board')[-2]['project_sync'])
+
     def test_bugzilla_cards_are_shared_only_with_board_members(self):
         board = self.s.board_action('Проект / Релиз')
         member = Store(self.s.folder, 'bob')

@@ -600,7 +600,11 @@ class Store:
             board = c.execute('SELECT name,personal,archived FROM boards WHERE id=?', (board_id,)).fetchone()
             if not board or not self.project_board(board):
                 raise ValueError('Баги доступны только на активной проектной доске.')
-            return self.bugzilla_cards_in(c, board_id, self.bugzilla_settings_in(c))
+            snapshot = self.bugzilla_cards_in(c, board_id, self.bugzilla_settings_in(c))
+            if snapshot is not None:
+                stamp = c.execute('SELECT value FROM settings WHERE key=?', (f'project_sync:bugs:{board_id}',)).fetchone()
+                snapshot['updated'] = stamp[0] if stamp else None
+            return snapshot
 
     def require_bugzilla_comment(self, board_id, config, number):
         self.require_bugzilla_card(board_id, config, number)
@@ -653,6 +657,7 @@ class Store:
                         'summary': history, 'board_name': name}
             c.execute('INSERT OR REPLACE INTO settings VALUES(?,?)',
                       (f'bugzilla_cards:{board_id}', json.dumps(snapshot, ensure_ascii=False)))
+            self.record_project_sync(c, board_id, 'bugs')
             return True
 
         return self.write('bugzilla_cards', [board_id, config, cards, replace, revision, board_name, observed], apply)
@@ -671,9 +676,12 @@ class Store:
                 previous = self.redmine_settings_in(c) or {}
                 if previous.get('url', '') != redmine['url']:
                     self.clear_uot_snapshot(c)
+                    c.execute("DELETE FROM settings WHERE key GLOB 'project_sync:ti:*' OR key GLOB 'project_sync:id:*'")
                 c.execute("INSERT OR REPLACE INTO settings VALUES('redmine',?)",
                           (json.dumps(redmine, ensure_ascii=False),))
             if bugzilla_config is not None:
+                if self.bugzilla_settings_in(c) != bugzilla_config:
+                    c.execute("DELETE FROM settings WHERE key GLOB 'project_sync:bugs:*'")
                 c.executemany('INSERT OR REPLACE INTO settings VALUES(?,?)',
                               [('bugzilla_' + key, value) for key, value in bugzilla_config.items()])
             return {'redmine': self.redmine_settings_in(c), 'bugzilla': self.bugzilla_settings_in(c)}
@@ -886,7 +894,8 @@ class Store:
             if not board or not self.project_board(board):
                 raise ValueError('Поиск оснований доступен только на активной проектной доске')
             if self.redmine_basis_project_in(c, board_id) != project:
-                c.execute('DELETE FROM settings WHERE key=?', ('redmine_identification:{}'.format(board_id),))
+                c.execute('DELETE FROM settings WHERE key IN (?,?)',
+                          (f'redmine_identification:{board_id}', f'project_sync:id:{board_id}'))
             c.execute('INSERT OR REPLACE INTO settings VALUES(?,?)',
                       ('redmine_basis_project:{}'.format(board_id), project))
             return True
@@ -899,6 +908,7 @@ class Store:
                 raise ValueError('Проект поиска оснований изменился. Обновите ИД.')
             c.execute('INSERT OR REPLACE INTO settings VALUES(?,?)',
                       ('redmine_identification:{}'.format(board_id), json.dumps(cards, ensure_ascii=False)))
+            self.record_project_sync(c, board_id, 'id')
             return True
 
         return self.write('redmine_identification', [board_id, project, cards], apply, request_id)
@@ -918,6 +928,7 @@ class Store:
             index = matching[0]
             cards[index:index + 1] = [card] if card is not None else []
             c.execute('UPDATE settings SET value=? WHERE key=?', (json.dumps(cards, ensure_ascii=False), key))
+            self.record_project_sync(c, board_id, 'id')
             return True
 
         return self.write('redmine_identification', [board_id, project, previous, card], apply, request_id)
@@ -1813,6 +1824,7 @@ class Store:
             c.execute('''UPDATE redmine_links SET status=?, column_id=?, issue_references=?, revision=revision+1
                          WHERE board_id=? AND issue_id=?''',
                       (status, column_id, json.dumps(references, ensure_ascii=False), board_id, issue_id))
+            self.record_project_sync(c, board_id, 'ti')
             return row['revision'] + 1
 
         return self.write('redmine_ti_status', [board_id, issue_id, expected, column_id, column, result, url],
@@ -1829,9 +1841,12 @@ class Store:
 
     def save_kris_progress(self, board_id, ti_id, revision, progress, request_id=None):
         def apply(c, uid):
-            return bool(c.execute('''UPDATE redmine_links SET kris_progress=?, revision=revision+1
+            updated = bool(c.execute('''UPDATE redmine_links SET kris_progress=?, revision=revision+1
                                      WHERE board_id=? AND issue_id=? AND revision=?''',
                                   (json.dumps(progress), board_id, ti_id, revision)).rowcount)
+            if updated:
+                self.record_project_sync(c, board_id, 'ti')
+            return updated
 
         return self.write('redmine_kris_progress', [board_id, ti_id, revision, progress], apply, request_id)
 
@@ -1870,6 +1885,7 @@ class Store:
             if not self.insert_redmine_link(c, board_id, issue_id, title, status, column_id, tracker_name, approvals,
                                             issue_references or {}, kris_progress, 'manual'):
                 raise ValueError('Задача Redmine #{} уже добавлена на эту доску'.format(issue_id))
+            self.record_project_sync(c, board_id, 'ti')
             return True
 
         return self.write('redmine_link',
@@ -1902,6 +1918,7 @@ class Store:
             if sppi_project is not None and self.redmine_sppi_project_in(c, board_id) != sppi_project:
                 raise ValueError('Проект СППИ изменился. Обновите доску повторно.')
             errors = []
+            updated = False
             archived = self.archived_ti_in(c, board_id)
             for issue_id, revision, title, status, target_column, tracker_name, approvals, references, progress in updates:
                 if issue_id in archived:
@@ -1912,8 +1929,9 @@ class Store:
                     errors.append('#{}: {}'.format(issue_id, error))
                     continue
                 if revision is None:
-                    self.insert_redmine_link(c, board_id, issue_id, title, status, column_id, tracker_name, approvals,
-                                             references, progress, 'sppi')
+                    inserted = self.insert_redmine_link(c, board_id, issue_id, title, status, column_id, tracker_name,
+                                                        approvals, references, progress, 'sppi')
+                    updated = bool(inserted) or updated
                     continue
                 if not c.execute('''UPDATE redmine_links SET title=?, status=?, column_id=?, revision=revision+1,
                                      tracker_name=COALESCE(NULLIF(?,''), tracker_name), approvals=?, issue_references=?,
@@ -1923,6 +1941,10 @@ class Store:
                                   json.dumps(references, ensure_ascii=False), json.dumps(progress),
                                   board_id, issue_id, revision)).rowcount:
                     errors.append('#{}: карточка уже обновлена другим пользователем'.format(issue_id))
+                else:
+                    updated = True
+            if updated:
+                self.record_project_sync(c, board_id, 'ti')
             return errors
 
         return self.write('redmine_refresh', [board_id, updates, sppi_project], apply, request_id)
@@ -1930,6 +1952,10 @@ class Store:
     @staticmethod
     def project_board(board):
         return not board['personal'] and not board['archived'] and ' / ' in board['name']
+
+    @staticmethod
+    def record_project_sync(c, board_id, source):
+        c.execute('INSERT OR REPLACE INTO settings VALUES(?,?)', (f'project_sync:{source}:{board_id}', now()))
 
     def save_redmine_summary(self, board_id, board_name, source, records, *, expected_url=None):
         def apply(c, uid):
@@ -2021,6 +2047,11 @@ class Store:
             catalogs['profile'] = actor['display_name'], profile_avatar
             catalogs['redmine'] = self.redmine_settings_in(c)
             catalogs['bugzilla'] = self.bugzilla_settings_in(c)
+            board = next((b for b in boards if b['id'] == selected), None)
+            if board and self.project_board(board) and view not in ('personal', 'uot'):
+                catalogs['project_sync'] = {key.split(':')[1]: stamp for key, stamp in c.execute(
+                    'SELECT key,value FROM settings WHERE key IN (?,?,?)',
+                    tuple(f'project_sync:{source}:{selected}' for source in ('ti', 'id', 'bugs')))}
             tasks, totals, personal = [], {}, []
             if view == 'personal':
                 personal = self.cards_in(c, None, {'assignee': self.login}, actor)
@@ -2038,6 +2069,8 @@ class Store:
                     tasks = self.identification_in(c, board, actor)
             elif view == 'bugs' and selected is not None:
                 tasks = self.bugzilla_cards_in(c, selected, catalogs['bugzilla'])
+                if tasks is not None:
+                    tasks['updated'] = catalogs.get('project_sync', {}).get('bugs')
                 catalogs['linked_bug_ids'] = self.linked_bug_ids(c.execute(
                     'SELECT issue_references FROM redmine_links WHERE board_id=?', (selected,)))
             elif selected is not None:

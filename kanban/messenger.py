@@ -180,6 +180,9 @@ class Messenger(QWidget):
         if width > 0 and bottom >= top:
             self.setGeometry(bounds.right() - width + 1, top, width, bottom - top + 1)
         self.raise_()
+        overlay = getattr(w, 'loading_overlay', None)
+        if overlay is not None and overlay.operations:
+            overlay.raise_()
 
     def open_chat(self):
         if not self.active:

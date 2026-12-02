@@ -67,6 +67,43 @@ def choose_option(combo, value, mouse=False):
 
 
 class UITest(unittest.TestCase):
+    def test_foreground_refresh_blocks_controls_and_releases_them_on_error(self):
+        from threading import Event
+
+        with patch('kanban.ui.Store', return_value=self.store):
+            w = MainWindow(str(self.store.folder))
+            self.windows.append(w)
+            w.show()
+            self.assertTrue(w.loading_overlay.isVisible())
+            wait_for(lambda: not w.loading and not w.loading_overlay.isVisible())
+        w.timer.stop()
+        release = Event()
+        snapshot = self.store.board_snapshot
+
+        def delayed(*args):
+            if not release.wait(5):
+                raise TimeoutError('snapshot not released')
+            return snapshot(*args)
+
+        with patch.object(self.store, 'board_snapshot', side_effect=delayed):
+            w.refresh_workspace()
+            try:
+                self.assertTrue(w.loading_overlay.isVisible())
+                self.assertFalse(w.settings_button.isEnabled())
+                self.assertTrue(w.loading_overlay.timer.isActive())
+                first = w.loading_overlay.grab().toImage()
+                QTest.qWait(120)
+                self.assertNotEqual(first, w.loading_overlay.grab().toImage())
+            finally:
+                release.set()
+            wait_for(lambda: not w.loading_overlay.isVisible() and not w.loading)
+        with patch.object(self.store, 'board_snapshot', side_effect=OSError('SMB')):
+            w.refresh_workspace()
+            wait_for(lambda: not w.loading_overlay.isVisible() and not w.loading)
+        self.assertIn('Обновление не выполнено', w.status.text())
+        self.assertTrue(w.settings_button.isEnabled())
+        self.assertFalse(w.loading_overlay.timer.isActive())
+
     def test_startup_and_template_icons_without_qtsvg(self):
         import subprocess
         import sys
@@ -1981,6 +2018,7 @@ assert window.isVisible()
             admin.new_task_button.click()
             wait_for(lambda: not admin.mutating and not admin.loading and admin.card_lists[0].count() == 1)
             self.assertEqual(auth.call_count, 2)
+            self.assertRegex(admin.project_sync_status.text(), r'ТИ: \d{2}\.\d{2}\.\d{4}')
             self.assertEqual(admin.redmine_login, 'tester-redmine')
             kris.assert_called_once_with(admin.redmine_client, [23018], 49)
             basis.assert_called_once_with(admin.redmine_client, 88, {'ТИ(200)-0123-04'})

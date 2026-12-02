@@ -23,6 +23,7 @@ from .widgets import RegistrySelection, DateField, ChecklistEditor, PriorityComb
 from .presentation import history_html, date_text, comments_html
 from .cards import Cards, EXPANDED_ROLE, DETAILS_ROLE, set_card_notice, update_cards
 from .chat_typing import TypingLabel, TypingPublisher
+from .loading import LoadingOverlay
 from .identification import IdentificationPage
 from .bugzilla_page import BugEditDialog, BugzillaPage
 from .bug_report import BugAnalysisReport
@@ -1778,6 +1779,14 @@ class MainWindow(QMainWindow, Async):
         tab_bar.hide()
         self.project_sections_board = None
         board_layout.addWidget(self.project_sections)
+        self.project_sync_status = QLabel()
+        self.project_sync_status.setObjectName('Muted')
+        self.project_sync_status.setTextFormat(Qt.PlainText)
+        self.project_sync_status.setWordWrap(True)
+        self.project_sync_status.setContentsMargins(20, 1, 20, 5)
+        board_layout.addWidget(self.project_sync_status)
+        self.project_sync_status.hide()
+        self.project_sync = {}
         current_work = QWidget()
         self.project_sections.addTab(current_work, 'Текущие работы')
         self.identification_page = IdentificationPage(self.refresh_identification, self.refresh_identification_card,
@@ -1788,7 +1797,7 @@ class MainWindow(QMainWindow, Async):
         self.project_sections.addTab(self.bugzilla_page, 'Баги')
         self.project_summary = ProjectSummaryPage()
         self.summary_request = 0
-        self.project_summary.requested.connect(self.load_project_summary)
+        self.project_summary.requested.connect(lambda period: self.load_project_summary(period, foreground=True))
         self.project_summary.bug_report_requested.connect(self.open_bug_analysis_report)
         self.project_sections.addTab(self.project_summary, 'Сводка')
         for index, name in enumerate(('board', 'doc', 'bug')):
@@ -1941,10 +1950,34 @@ class MainWindow(QMainWindow, Async):
         self.board_chats = {None: self.messenger}
         self.notifications = Notifications(self)
         self.private_chats.incoming_message.connect(self.notifications.observe_private)
+        self.loading_overlay = LoadingOverlay(self)
         QApplication.instance().installEventFilter(self)
         self.connect_store()
 
+    def work_with_loading(self, fn, callback, message):
+        overlay = self.loading_overlay
+        token = overlay.begin(message)
+        self.workspace_page.setEnabled(False)
+
+        def done(result, error):
+            overlay.end(token)
+            if not overlay.operations:
+                self.workspace_page.setEnabled(True)
+            callback(result, error)
+
+        self.work(fn, done)
+
     def eventFilter(self, watched, event):
+        if self.loading_overlay.operations and event.type() in (
+                QEvent.KeyPress, QEvent.KeyRelease, QEvent.Shortcut, QEvent.ShortcutOverride,
+                QEvent.MouseButtonPress, QEvent.MouseButtonRelease, QEvent.MouseButtonDblClick,
+                QEvent.Wheel, QEvent.ContextMenu, QEvent.TouchBegin):
+            widget = watched
+            while widget is not None and not isinstance(widget, QWidget):
+                widget = widget.parent()
+            if widget is not None and widget.window() is self:
+                event.accept()
+                return True
         if event.type() in (QEvent.KeyPress, QEvent.MouseButtonPress, QEvent.Wheel, QEvent.TouchBegin):
             widget = watched
             while isinstance(widget, QWidget):
@@ -1964,6 +1997,9 @@ class MainWindow(QMainWindow, Async):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
+        if hasattr(self, 'loading_overlay') and self.loading_overlay.operations:
+            self.loading_overlay.setGeometry(self.rect())
+            self.loading_overlay.raise_()
         if not hasattr(self, 'search'):
             return
         if hasattr(self, 'messenger'):
@@ -2027,7 +2063,19 @@ class MainWindow(QMainWindow, Async):
             self.render_bugzilla_cards()
             self.project_sections.setCurrentIndex(0)
             self.project_sections.tabBar().setVisible(project_board is not None)
+        self.render_project_sync()
         self.update_board_controls()
+
+    def render_project_sync(self):
+        project = self.project_sections_board
+        visible = project is not None and project == self.board_id and self.pages.currentIndex() == 0
+        self.project_sync_status.setVisible(visible)
+        if not visible:
+            return
+        stamps = self.project_sync.get(project, {})
+        values = [f'{label}: ' + (date_text(stamps[source], True, self.timezone) if source in stamps else '—')
+                  for source, label in (('ti', 'ТИ'), ('id', 'ИД'), ('bugs', 'Баги'))]
+        self.project_sync_status.setText('Последнее обновление · ' + '  |  '.join(values))
 
     def project_section_changed(self):
         self.update_navigation()
@@ -2039,7 +2087,7 @@ class MainWindow(QMainWindow, Async):
     def summary_visible(self):
         return self.pages.currentIndex() == 0 and self.project_sections.currentWidget() is self.project_summary
 
-    def load_project_summary(self, period=None):
+    def load_project_summary(self, period=None, *, foreground=False):
         if not self.summary_visible() or not self.store or self.access_restricted:
             return
         store, board_id = self.store, self.board_id
@@ -2075,10 +2123,15 @@ class MainWindow(QMainWindow, Async):
             else:
                 stats, warning = result
                 page.update_results(stats)
+                stamp = dt.datetime.now(dt.timezone.utc).isoformat()
+                page.hint.setText(page.hint.text() + '\nПоследний расчёт: ' + date_text(stamp, True, self.timezone))
                 if warning:
                     page.hint.setText(page.hint.text() + '\nСводка по багам недоступна. ' + warning)
 
-        self.work(read, done)
+        if foreground:
+            self.work_with_loading(read, done, 'Расчёт сводки проекта…')
+        else:
+            self.work(read, done)
 
     def open_bug_analysis_report(self):
         from PyQt5 import sip
@@ -2457,16 +2510,14 @@ class MainWindow(QMainWindow, Async):
             warning = self.remember_password('bugzilla', epoch, *scope, used_password) if remember else ''
             if mode != 'single':
                 if board_id in self.board_items and result is not None:
-                    self.bugzilla_cards[board_id] = result['cards']
-                    self.render_bugzilla_cards()
+                    self.apply_bugzilla_snapshot(board_id, result)
                     self.status.setText(f'Выгружено багов из Bugzilla: {len(result["cards"])}' + warning)
                     if self.summary_visible():
                         self.load_project_summary()
                 return
             raw, snapshot, notice = result
             if board_id in self.board_items and snapshot is not None:
-                self.bugzilla_cards[board_id] = snapshot['cards']
-                self.render_bugzilla_cards()
+                self.apply_bugzilla_snapshot(board_id, snapshot)
                 if self.summary_visible():
                     self.load_project_summary()
             self.status.setText(f'Баг #{number} загружен из Bugzilla' + warning)
@@ -2501,7 +2552,7 @@ class MainWindow(QMainWindow, Async):
         self.bugzilla_loading = True
         self.bugzilla_page.set_loading(True)
         self.status.setText('Запрос к Bugzilla…' if mode != 'single' else f'Загрузка бага #{number} из Bugzilla…')
-        self.work(load, done)
+        self.work_with_loading(load, done, self.status.text())
 
     def can_comment_bug(self):
         return (self.store is not None and not self.access_restricted and self.board_id is not None
@@ -2653,8 +2704,7 @@ class MainWindow(QMainWindow, Async):
                     return
                 updated, snapshot = result
                 if same_session() and snapshot is not None:
-                    self.bugzilla_cards[board_id] = snapshot['cards']
-                    self.render_bugzilla_cards()
+                    self.apply_bugzilla_snapshot(board_id, snapshot)
                 message = f'Баг #{number} сохранён в Bugzilla.'
                 if snapshot is None:
                     message += ' Обновите вкладку «Баги».'
@@ -2763,7 +2813,7 @@ class MainWindow(QMainWindow, Async):
 
         dialog = BugEditDialog(number, lambda: self.open_bugzilla_page(number), save, send_comment, self,
                                read_comments, open_related_ti, comment_login=login)
-        self.work(load, loaded)
+        self.work_with_loading(load, loaded, f'Загрузка бага #{number} из Bugzilla…')
         dialog.exec_()
         dialog.deleteLater()
 
@@ -2829,6 +2879,13 @@ class MainWindow(QMainWindow, Async):
             password_input.clear()
         dialog.deleteLater()
         return (number, password, remember_password) if accepted else None
+
+    def apply_bugzilla_snapshot(self, board_id, snapshot):
+        self.bugzilla_cards[board_id] = snapshot['cards']
+        if snapshot.get('updated'):
+            self.project_sync.setdefault(board_id, {})['bugs'] = snapshot['updated']
+        self.render_project_sync()
+        self.render_bugzilla_cards()
 
     def render_bugzilla_cards(self):
         board_id = self.project_sections_board
@@ -3145,6 +3202,9 @@ class MainWindow(QMainWindow, Async):
         if name == self.timezone:
             return
         self.timezone = name
+        self.render_project_sync()
+        if self.pages.currentWidget() is self.uot_page:
+            self.render_uot_tasks()
         for dialog in self.dialogs:
             dialog.render_dates()
             dialog.render_history()
@@ -3426,17 +3486,18 @@ class MainWindow(QMainWindow, Async):
                 return
             self.uot_snapshot = None
             self.store = store
+            self.project_sync.clear()
             self.record_activity()
             self.private_chats.start(store)
             self.private_chat_button.setEnabled(True)
             self.notifications.poll()
-            self.refresh()
+            self.refresh(foreground=True)
         def connect():
             if self.installation_base is not None and not (Path(self.folder) / 'kanban.db').is_file():
                 raise ValueError('В указанной папке нет kanban.db')
             return Store(self.folder)
 
-        self.work(connect, done)
+        self.work_with_loading(connect, done, 'Подключение к TeamSync…')
 
     def filters_changed(self, *args):
         count = sum(bool(v) for v in (self.assignee_filter.currentData(), self.label_filter.currentData(), self.due_from.value(), self.due_to.value()))
@@ -3544,7 +3605,7 @@ class MainWindow(QMainWindow, Async):
             self.refresh_deferred = False
             self.debounce.start(0)
 
-    def refresh(self):
+    def refresh(self, *, foreground=False):
         if self.drag_active:
             self.refresh_deferred = True
             return
@@ -3639,6 +3700,8 @@ class MainWindow(QMainWindow, Async):
             if page in (0, 1, 2) and f != self.filters():
                 self.debounce.start(1)
             self.board_id = selected
+            if 'project_sync' in catalogs:
+                self.project_sync[selected] = catalogs['project_sync']
             self.activate_board_chat(selected, next((b["name"] for b in boards if b["id"] == selected), ""))
             for chat_board_id, chat in self.board_chats.items():
                 if chat_board_id is not None and not any(b["id"] == chat_board_id for b in boards):
@@ -3695,7 +3758,10 @@ class MainWindow(QMainWindow, Async):
                 self.redmine_refresh_message = ''
             else:
                 self.status.clear()
-        self.work(read, done)
+        if foreground:
+            self.work_with_loading(read, done, 'Обновление данных TeamSync…')
+        else:
+            self.work(read, done)
 
     def rebuild_board_tree(self, structure):
         self.board_tree.clear()
@@ -4592,7 +4658,7 @@ class MainWindow(QMainWindow, Async):
                 completed(result['redmine_data'], '\n'.join(result['redmine_errors']))
 
         self.mutate(apply, success, busy_message=busy_message, completed=done if completed is not None else None,
-                    refresh_board=refresh_board)
+                    refresh_board=refresh_board, show_loading=True)
         return True
 
     def redmine_project_id(self, project):
@@ -4876,19 +4942,19 @@ class MainWindow(QMainWindow, Async):
 
     def refresh_workspace(self):
         if self.summary_visible():
-            self.load_project_summary()
+            self.load_project_summary(foreground=True)
             return
         if self.pages.currentWidget() is self.uot_page:
-            self.refresh()
+            self.refresh(foreground=True)
             return
         if self.pages.currentIndex() == 0 and self.project_sections.currentWidget() is self.bugzilla_page:
-            self.refresh()
+            self.refresh(foreground=True)
             return
         if self.pages.currentIndex() == 0 and self.project_sections.currentWidget() is self.identification_page:
             self.refresh_identification()
             return
         if not self.store or self.project_sections_board is None or self.project_sections_board != self.board_id:
-            self.refresh()
+            self.refresh(foreground=True)
             return
         self.sync_project_ti()
 
@@ -5011,7 +5077,7 @@ class MainWindow(QMainWindow, Async):
     def sync_project_ti(self, issue_id=None):
         board_id = self.board_id
         if not self.redmine_url:
-            self.refresh()
+            self.refresh(foreground=True)
             return
         project = self.board_items[board_id].parent().text(0)
         snapshot = None
@@ -5099,7 +5165,7 @@ class MainWindow(QMainWindow, Async):
         self.open_task({'board_id': self.board_id, 'column_id': self.columns_data[0]['id']})
 
     def mutate(self, fn, success='Сохранено', retry=False, *, busy_message='Сохранение…', completed=None,
-               refresh_board=True):
+               refresh_board=True, show_loading=False):
         if self.pending_action and not retry:
             self.status.setText('Результат прошлой записи неизвестен. Нажмите «Повторить запись»; новая операция пока недоступна.')
             return
@@ -5107,7 +5173,7 @@ class MainWindow(QMainWindow, Async):
             self.status.setText('Дождитесь текущей операции')
             return
         if not retry:
-            self.pending_action = (fn, success, uuid.uuid4().hex, completed, refresh_board)
+            self.pending_action = (fn, success, uuid.uuid4().hex, completed, refresh_board, show_loading)
         rid = self.pending_action[2]
         self.generation += 1
         self.mutating = True
@@ -5157,16 +5223,22 @@ class MainWindow(QMainWindow, Async):
             if completed is not None:
                 completed(result, error)
             if not error and refresh_board:
-                self.refresh()
+                if show_loading:
+                    self.refresh(foreground=True)
+                else:
+                    self.refresh()
                 if self.summary_visible():
                     self.load_project_summary()
             self.update_board_controls()
-        self.work(lambda: fn(rid), done)
+        if show_loading:
+            self.work_with_loading(lambda: fn(rid), done, busy_message)
+        else:
+            self.work(lambda: fn(rid), done)
 
     def retry_mutation(self):
         if self.pending_action:
-            fn, success, _, completed, refresh_board = self.pending_action
-            self.mutate(fn, success, retry=True, completed=completed, refresh_board=refresh_board)
+            fn, success, _, completed, refresh_board, show_loading = self.pending_action
+            self.mutate(fn, success, retry=True, completed=completed, refresh_board=refresh_board, show_loading=show_loading)
         else:
             self.status.setText('Нет незавершённой записи')
 
