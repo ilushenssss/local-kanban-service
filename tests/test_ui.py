@@ -315,12 +315,12 @@ assert window.isVisible()
         chat.resize(325, 360)
         chat.show()
         ordinary = 'Перенос целых слов в узком окне личной переписки'
-        long_word = 'длинноеслово' * 16
+        long_word = 'длинноеслово' * 6
         long_message = f'{long_word}\nСледующая строка'
         chat.timeline.append_message(ordinary, outgoing=True)
         chat.timeline.append_message(long_message, outgoing=False)
         chat.input.setPlainText(long_message)
-        ordinary_body, long_body = [body for _, body in chat.timeline.bubbles]
+        (ordinary_bubble, ordinary_body), (long_bubble, long_body) = chat.timeline.bubbles
         wait_for(lambda: ordinary_body.document().begin().layout().lineCount() > 1)
 
         layout = ordinary_body.document().begin().layout()
@@ -333,9 +333,22 @@ assert window.isVisible()
             self.assertEqual(block.layout().lineCount(), 1)
             self.assertEqual(block.layout().lineAt(0).textLength(), len(long_word))
             self.assertEqual(block.next().text(), 'Следующая строка')
-            self.assertTrue(field.horizontalScrollBar().isVisible())
-            self.assertGreater(field.horizontalScrollBar().maximum(), 0)
+        self.assertTrue(chat.input.horizontalScrollBar().isVisible())
+        self.assertFalse(long_body.horizontalScrollBar().isVisible())
+        self.assertEqual(long_body.horizontalScrollBar().maximum(), 0)
         self.assertGreaterEqual(long_body.viewport().height(), long_body.document().size().height())
+        timeline = chat.timeline
+        scroll = timeline.horizontalScrollBar()
+        wait_for(lambda: scroll.isVisible() and scroll.maximum() > 0)
+        self.assertEqual(long_bubble.x(), 0)
+        self.assertEqual(ordinary_bubble.geometry().right(), ordinary_bubble.parentWidget().width() - 1)
+        scroll.setValue(scroll.maximum())
+        right_edge = long_body.mapTo(timeline.viewport(), QPoint(long_body.width() - 1, 0)).x()
+        self.assertIn(right_edge, range(timeline.viewport().width()))
+        chat.resize(900, 360)
+        wait_for(lambda: not scroll.isVisible())
+        chat.resize(325, 360)
+        wait_for(scroll.isVisible)
 
         available = chat.timeline.viewport().width() - 32
         wide_word = 'М' * (int(available * 0.85) // ordinary_body.fontMetrics().horizontalAdvance('М'))

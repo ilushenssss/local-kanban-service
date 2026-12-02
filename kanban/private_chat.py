@@ -231,20 +231,17 @@ class MessageText(QTextEdit):
         self.setFrameStyle(QFrame.NoFrame)
         self.setReadOnly(True)
         self.setUndoRedoEnabled(False)
-        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.setFocusPolicy(Qt.ClickFocus)
         self.setWordWrapMode(QTextOption.WordWrap)
         self.document().setDocumentMargin(0)
         self.document().documentLayout().documentSizeChanged.connect(self.fit_height)
-        self.horizontalScrollBar().rangeChanged.connect(lambda: self.fit_height(self.document().size()))
         self.setPlainText(text)
         self.setAccessibleDescription('Исходящее сообщение' if outgoing else 'Входящее сообщение')
 
     def fit_height(self, size):
-        scrollbar = self.horizontalScrollBar()
-        scroll_height = scrollbar.sizeHint().height() if scrollbar.maximum() > 0 else 0
-        self.setFixedHeight(max(self.fontMetrics().height(), ceil(size.height())) + scroll_height)
+        self.setFixedHeight(max(self.fontMetrics().height(), ceil(size.height())))
 
     def wheelEvent(self, event):
         event.ignore()
@@ -277,7 +274,8 @@ class MessageTimeline(QScrollArea):
         self.setObjectName('PrivateChatTimeline')
         self.setAccessibleName('История личной переписки')
         self.setWidgetResizable(True)
-        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        self.horizontalScrollBar().setAccessibleName('Горизонтальная прокрутка личной переписки')
         canvas = QWidget()
         canvas.setObjectName('PrivateChatCanvas')
         self.rows = QVBoxLayout(canvas)
@@ -309,30 +307,34 @@ class MessageTimeline(QScrollArea):
         stamp.setAlignment(Qt.AlignRight)
         layout.addWidget(stamp)
         row_layout.addWidget(bubble, 0, Qt.AlignTop | (Qt.AlignRight if outgoing else Qt.AlignLeft))
+        self.rows.insertWidget(self.rows.count() - 1, row, alignment=Qt.AlignLeft)
+        body.ensurePolished()
         self.bubbles.append((bubble, body))
         self.fit_bubble(bubble, body)
-        self.rows.insertWidget(self.rows.count() - 1, row)
         if at_end or outgoing:
             self.follow.start(0)
         return stamp
 
     def fit_bubble(self, bubble, body):
-        available = max(1, self.viewport().width() - 32)
+        margins = self.rows.contentsMargins()
+        available = max(1, self.viewport().width() - margins.left() - margins.right())
+        row = bubble.parentWidget()
         if isinstance(body, MessageSticker):
             body.fit(max(1, min(180, int(available * 0.75) - 30)))
             bubble.setFixedWidth(max(76, body.width() + 24))
-            bubble.parentWidget().setMinimumHeight(bubble.sizeHint().height())
-            return
-        text = body.toPlainText()
-        measure = body.fontMetrics().horizontalAdvance
-        natural = max(map(measure, text.splitlines()), default=0)
-        longest_word = max(map(measure, text.split()), default=0)
-        preferred = min(max(76, natural + 26), int(available * 0.75), 540)
-        width = min(available, max(preferred, longest_word + 26))
-        bubble.setFixedWidth(width)
-        document = body.document()
-        document.setTextWidth(max(1, width - 26))
-        body.fit_height(document.size())
+            row.setMinimumHeight(bubble.sizeHint().height())
+        else:
+            text = body.toPlainText()
+            measure = body.fontMetrics().horizontalAdvance
+            natural = max(map(measure, text.splitlines()), default=0)
+            preferred = min(max(76, natural + 26), int(available * 0.75), 540)
+            document = body.document()
+            document.setTextWidth(max(1, preferred - 26))
+            width = max(preferred, ceil(document.size().width()) + 26)
+            bubble.setFixedWidth(width)
+            document.setTextWidth(max(1, width - 26))
+            body.fit_height(document.size())
+        row.setFixedWidth(max(available, bubble.width()))
 
     def resizeEvent(self, event):
         bar = self.verticalScrollBar()
