@@ -2912,6 +2912,34 @@ assert window.isVisible()
         wait_for(lambda: 'employees_bugs.json' in page.hint.text())
         self.assertIn('ТИ: 1 · Баги: 0', page.hint.text())
 
+    def test_uot_exclusion_settings_save_and_restore_checkboxes(self):
+        from PyQt5.QtWidgets import QListWidget
+
+        person = Store(self.store.folder, 'colleague').profile()
+        with patch('kanban.ui.Store', return_value=self.store):
+            window = MainWindow(str(self.store.folder))
+            self.windows.append(window)
+            window.show()
+            wait_for(lambda: not window.loading and window.permissions.get('admin'))
+
+        def select(dialog, save, expected):
+            checklist = dialog.findChild(QListWidget)
+            colleague = next(checklist.item(i) for i in range(checklist.count())
+                             if checklist.item(i).data(Qt.UserRole) == person['id'])
+            self.assertIn(person['login'], colleague.text())
+            self.assertEqual(colleague.checkState(), expected)
+            colleague.setCheckState(Qt.Checked if save else Qt.Unchecked)
+            return QDialog.Accepted if save else QDialog.Rejected
+
+        with patch.object(QDialog, 'exec_', new=lambda dialog: select(dialog, True, Qt.Unchecked)):
+            window.edit_uot_exclusions()
+            wait_for(lambda: not window.jobs and not window.loading and not window.mutating)
+        self.assertEqual(self.store.uot_exclusion_settings()[1], {person['id']})
+        with patch.object(QDialog, 'exec_', new=lambda dialog: select(dialog, False, Qt.Checked)):
+            window.edit_uot_exclusions()
+            wait_for(lambda: not window.jobs)
+        self.assertEqual(self.store.uot_exclusion_settings()[1], {person['id']})
+
     def test_uot_admin_and_manager_import_and_employee_read_only_view(self):
         from importlib.util import find_spec
         from types import SimpleNamespace

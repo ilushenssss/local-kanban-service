@@ -532,7 +532,7 @@ class Store:
         self.actor(c)
         if operation in ('role', 'user', 'timezone', 'user_restricted', 'redmine_settings', 'redmine_basis_project',
                          'redmine_sppi_project', 'connection_settings', 'standard_sticker', 'stickers_restricted',
-                         'uot_project', 'uot_sector_head'):
+                         'uot_project', 'uot_excluded_users', 'uot_sector_head'):
             self.require(c, 'admin')
         elif operation == 'uot_refresh':
             self.require(c, 'sync_integrations')
@@ -730,6 +730,29 @@ class Store:
 
         return self.write('uot_project', project, apply, request_id)
 
+    @staticmethod
+    def uot_excluded_user_ids(c):
+        row = c.execute("SELECT value FROM settings WHERE key='uot_excluded_users'").fetchone()
+        return set(json.loads(row[0])) if row else set()
+
+    def uot_exclusion_settings(self):
+        with self.connection() as c:
+            c.execute('BEGIN')
+            self.require(c, 'admin')
+            users = [dict(row) for row in c.execute('SELECT id,login,display_name FROM users ORDER BY display_name,login')]
+            return users, self.uot_excluded_user_ids(c)
+
+    def set_uot_excluded_users(self, user_ids, request_id=None):
+        user_ids = sorted(set(user_ids))
+
+        def apply(c, uid):
+            if not set(user_ids).issubset({row[0] for row in c.execute('SELECT id FROM users')}):
+                raise ValueError('Один из выбранных сотрудников больше не найден.')
+            c.execute("INSERT OR REPLACE INTO settings VALUES('uot_excluded_users',?)", (json.dumps(user_ids),))
+            return True
+
+        return self.write('uot_excluded_users', user_ids, apply, request_id)
+
     def save_uot_tasks(self, project, previous_update, url, tasks, request_id=None):
         tasks = [task for task in tasks if not uot_cancelled(task['status'])]
 
@@ -741,12 +764,15 @@ class Store:
             current = self.redmine_settings_in(c) or {}
             if self.uot_config_in(c) != (project, previous_update) or current.get('url') != url:
                 raise ValueError('Проект или данные УОТ уже изменились. Запустите обновление повторно.')
-            employees, names, restricted = {}, {}, set()
-            for login, display_name, blocked in c.execute('SELECT login,display_name,restricted FROM users'):
+            employees, names, restricted, excluded = {}, {}, set(), set()
+            excluded_ids = self.uot_excluded_user_ids(c)
+            for user_id, login, display_name, blocked in c.execute('SELECT id,login,display_name,restricted FROM users'):
                 employees.setdefault(login.casefold(), []).append(login)
                 names.setdefault(name_key(display_name), []).append(login)
                 if blocked:
                     restricted.add(login)
+                if user_id in excluded_ids:
+                    excluded.add(login)
             source_names, source_logins = {}, {}
             for task in tasks:
                 assignee_id = task.get('assignee_id')
@@ -766,6 +792,8 @@ class Store:
                     matches = names.get(key, ()) if key and len(source_names[key]) == 1 else ()
                     if len(matches) == 1 and matches[0].casefold() in source_logins:
                         matches = ()
+                if len(matches) == 1 and matches[0] in excluded:
+                    continue
                 if len(matches) == 1 and matches[0] not in restricted:
                     login = matches[0]
                     card = {key: task[key] for key in ('id', 'title', 'status', 'due_date')}

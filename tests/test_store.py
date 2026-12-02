@@ -140,6 +140,46 @@ class StoreTest(unittest.TestCase):
         self.s.set_connection_settings(bugzilla_config=config)
         self.assertEqual(member.bugzilla_settings(), {'url': 'https://bugs.example.test/bugzilla', 'domain': 'example.test'})
 
+    def test_uot_exclusions_apply_to_manager_refresh_and_can_be_removed(self):
+        url = 'https://redmine.example.test'
+        project = {'id': 42, 'name': 'УОТ'}
+        self.s.set_redmine_settings(url, {})
+        self.s.set_uot_project(project)
+        bob = Store(self.s.folder, 'bob')
+        bob_id = bob.profile()['id']
+        self.s.save_user('bob', 'Боб Петров', bob_id)
+        self.s.set_role(bob_id, 'manager')
+        self.s.set_uot_sector_head(self.s.profile()['id'], True)
+        common = {'title': 'Задача УОТ', 'status': 'Новая', 'due_date': '', 'details': {'description': 'Детали'}}
+        tasks = [dict(common, id=1, login='alice'), dict(common, id=2, login='', name='Петров Боб', assignee_id=3)]
+
+        def refresh():
+            source, updated = bob.uot_refresh_config()
+            return bob.save_uot_tasks(source, updated, url, tasks)
+
+        def visible(store):
+            return {task['id'] for task in store.board_snapshot(None, {}, 'uot')[-1]['tasks']}
+
+        self.assertEqual(self.s.uot_exclusion_settings()[1], set())
+        self.assertEqual(refresh(), 0)
+        self.assertEqual(visible(bob), {2})
+        with self.assertRaises(AccessDenied):
+            bob.uot_exclusion_settings()
+        with self.assertRaises(AccessDenied):
+            bob.set_uot_excluded_users([bob_id])
+        self.s.set_uot_excluded_users([bob_id])
+        reopened = Store(self.s.folder, 'alice')
+        self.assertEqual(reopened.uot_exclusion_settings()[1], {bob_id})
+        self.assertEqual(refresh(), 0)
+        self.assertEqual(visible(bob), set())
+        self.assertEqual(visible(reopened), {1})
+        with self.assertRaises(AccessDenied):
+            reopened.uot_task_context(2)
+        reopened.set_uot_excluded_users([])
+        self.assertEqual(refresh(), 0)
+        self.assertEqual(visible(bob), {2})
+        self.assertEqual(visible(reopened), {1, 2})
+
     def test_uot_snapshot_is_personal_and_managers_can_refresh_it(self):
         url = 'https://redmine.example.test'
         self.s.set_redmine_settings(url, {})

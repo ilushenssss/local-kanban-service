@@ -2224,7 +2224,7 @@ class MainWindow(QMainWindow, Async):
         for action in menu.actions():
             text = action.text()
             if text in ('Роли сотрудников', 'Набор стандартных стикеров…', 'Резервная копия', 'Часовой пояс…', 'Проект поиска оснований…',
-                        'Проект СППИ…', 'Проект УОТ…'):
+                        'Проект СППИ…', 'Проект УОТ…', 'Исключения выгрузки УОТ…'):
                 action.setEnabled(permissions.get('admin', False))
             elif text == 'Выгрузить баг из Bugzilla…':
                 action.setEnabled(self.store is not None and not self.access_restricted and not self.bugzilla_loading)
@@ -2280,6 +2280,7 @@ class MainWindow(QMainWindow, Async):
             menu.addAction('Проект поиска оснований…', self.edit_basis_project)
             menu.addAction('Проект СППИ…', self.edit_sppi_project)
         menu.addAction('Проект УОТ…', self.edit_uot_project)
+        menu.addAction('Исключения выгрузки УОТ…', self.edit_uot_exclusions)
         menu.addSeparator()
         menu.addAction('Переименовать доску', lambda: self.board_action('rename'))
         menu.addAction('Архивировать доску', lambda: self.board_action('archive'))
@@ -4772,6 +4773,47 @@ class MainWindow(QMainWindow, Async):
             self.mutate(save, 'Проект УОТ сохранён')
 
         self.work(store.uot_refresh_config, done)
+
+    def edit_uot_exclusions(self):
+        store = self.store
+        if not store or self.access_restricted or not self.permissions.get('admin'):
+            return
+
+        def done(config, error):
+            if error:
+                self.status.setText(error_text(error))
+                return
+            if self.store is not store or self.access_restricted:
+                return
+            users, excluded = config
+            dialog = QDialog(self)
+            dialog.setWindowTitle('Исключения выгрузки УОТ')
+            dialog.resize(470, 440)
+            layout = QVBoxLayout(dialog)
+            hint = QLabel('Отметьте сотрудников, чьи задачи нужно пропускать при обновлении УОТ.')
+            hint.setWordWrap(True)
+            layout.addWidget(hint)
+            checklist = QListWidget(dialog)
+            checklist.setAccessibleName('Сотрудники, исключённые из выгрузки УОТ')
+            layout.addWidget(checklist)
+            for user in users:
+                item = QListWidgetItem(f"{user['display_name']} ({user['login']})", checklist)
+                item.setData(Qt.UserRole, user['id'])
+                item.setCheckState(Qt.Checked if user['id'] in excluded else Qt.Unchecked)
+            buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
+            buttons.button(QDialogButtonBox.Save).setText('Сохранить')
+            buttons.button(QDialogButtonBox.Cancel).setText('Отмена')
+            buttons.accepted.connect(dialog.accept)
+            buttons.rejected.connect(dialog.reject)
+            layout.addWidget(buttons)
+            accepted = dialog.exec_()
+            selected = [checklist.item(i).data(Qt.UserRole) for i in range(checklist.count())
+                        if checklist.item(i).checkState() == Qt.Checked]
+            dialog.deleteLater()
+            if accepted and self.store is store and not self.access_restricted:
+                self.mutate(lambda rid: store.set_uot_excluded_users(selected, rid), 'Исключения выгрузки УОТ сохранены')
+
+        self.work(store.uot_exclusion_settings, done)
 
     def refresh_uot(self):
         store = self.store
