@@ -13,7 +13,7 @@ import time
 import uuid
 
 from . import bugzilla
-from .redmine import TI_NUMBER, basis_number, column_name, issue_label, status_key, ti_sort_key, uot_cancelled, validate_url
+from .redmine import TI_NUMBER, basis_number, issue_label, status_key, ti_column_name, ti_sort_key, uot_cancelled, validate_url
 
 
 SCHEMA_VERSION = 16
@@ -1860,8 +1860,9 @@ class Store:
         def apply(c, uid):
             row = self.ti_status_target_in(c, board_id, issue_id, expected, column_id, column)
             config = self.redmine_settings_in(c)
+            columns = [entry['name'] for entry in self.columns_in(c, board_id)]
             if config is not None and (config['url'] != url or
-                                       status_key(column_name(status, config['statuses'])) != status_key(column)):
+                                       status_key(ti_column_name(status, config['statuses'], columns)) != status_key(column)):
                 raise ValueError('Настройки Redmine изменились.')
             references = json.loads(row['issue_references'])
             if updated_at:
@@ -1971,7 +1972,7 @@ class Store:
                 try:
                     column_id = self.redmine_column(c, board_id, target_column)
                 except ValueError as error:
-                    errors.append('#{}: {}'.format(issue_id, error))
+                    errors.append(f'#{issue_id} (статус Redmine «{status}»): {error}')
                     continue
                 if revision is None:
                     inserted = self.insert_redmine_link(c, board_id, issue_id, title, status, column_id, tracker_name,

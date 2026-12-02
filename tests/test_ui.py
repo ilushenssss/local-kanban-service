@@ -2375,6 +2375,40 @@ assert window.isVisible()
         window.archive_filter.setChecked(False)
         wait_for(lambda: not window.loading and window.card_lists[1].count() == 1)
 
+    def test_refresh_moves_ti_from_adjacent_departments_to_project_manager(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock, call
+
+        adjacent = 'ТИ согласовано со смежными отделами'
+        manager = 'ТИ согласовано с РП'
+        variant = 'Согласовано с РП'
+        self.store.set_redmine_settings('https://redmine.example.test', {manager: adjacent})
+        board = self.store.board_action('Разработка / Релиз', column_names=[adjacent, manager])
+        for number in (701, 702):
+            self.store.link_redmine_issue(board, number, f'Задача #{number}', adjacent, adjacent)
+        with patch('kanban.ui.Store', return_value=self.store):
+            window = MainWindow(str(self.store.folder))
+            self.windows.append(window)
+            window.show()
+            wait_for(lambda: not window.loading and board in window.board_items)
+        window.select_tree_board(window.board_items[board], 0)
+        wait_for(lambda: not window.loading and window.project_sections_board == board and window.card_lists[0].count() == 2)
+
+        client = window.redmine_client = Mock()
+        statuses = {701: manager, 702: variant}
+        client.issue.get.side_effect = lambda number, **kwargs: SimpleNamespace(
+            raw=lambda: {'subject': f'Задача #{number}', 'status': {'id': 5, 'name': statuses[number]}, 'children': []})
+        with patch.object(window, 'read_project_kris_progress', return_value=({}, [])):
+            window.refresh_ti_button.click()
+            wait_for(lambda: not window.loading and not window.mutating and window.card_lists[1].count() == 2)
+
+        self.assertEqual(client.issue.get.call_args_list, [call(701, include='children'), call(702, include='children')])
+        client.issue.update.assert_not_called()
+        self.assertEqual(window.card_lists[0].count(), 0)
+        target = self.store.columns(board)[1]['id']
+        self.assertEqual({task['issue_id']: (task['status'], task['column_id']) for task in self.store.redmine_tasks(board)},
+                         {number: (status, target) for number, status in statuses.items()})
+
     def test_ti_card_refresh_requests_only_the_selected_issue(self):
         from kanban.installation import save_folder
         from kanban.theme import card_refresh_rect

@@ -645,7 +645,7 @@ def change_kris_status(client, ti_id, issue_id, parent_id, role, expected_status
                 actual.get('name') or actual['id']))
 
 
-def change_ti_status(client, issue_id, expected, column, mapping):
+def change_ti_status(client, issue_id, expected, column, mapping, *, columns=()):
     from redminelib.exceptions import AuthError, ForbiddenError, ResourceNotFoundError, ValidationError
 
     try:
@@ -654,13 +654,13 @@ def change_ti_status(client, issue_id, expected, column, mapping):
         if not current.get('id') or status_key(current.get('name') or '') != status_key(expected):
             raise RedmineError('Статус ТИ в Redmine изменился. Обновите карточку и повторите действие.')
         target = status_key(column)
-        if status_key(column_name(current['name'], mapping)) == target:
+        if status_key(ti_column_name(current['name'], mapping, columns)) == target:
             return current['name'], issue.get('updated_on')
         allowed = issue.get('allowed_statuses')
         if allowed is None:
             allowed = (status.raw() for status in client.issue_status.all())
         options = {entry['id'] for entry in allowed if entry['id'] != current['id']
-                   and status_key(column_name(entry['name'], mapping)) == target}
+                   and status_key(ti_column_name(entry['name'], mapping, columns)) == target}
         if len(options) != 1:
             raise RedmineError(f'Redmine не разрешает переход в «{column}».' if not options else
                                f'Колонке «{column}» соответствует несколько доступных статусов Redmine.')
@@ -669,7 +669,7 @@ def change_ti_status(client, issue_id, expected, column, mapping):
             raise RedmineError('Redmine не подтвердил смену статуса ТИ. Обновите карточку перед повтором.')
         saved = client.issue.get(issue_id).raw()
         actual = saved.get('status') or {}
-        if actual.get('id') != status_id or status_key(column_name(actual.get('name') or '', mapping)) != target:
+        if actual.get('id') != status_id or status_key(ti_column_name(actual.get('name') or '', mapping, columns)) != target:
             raise RedmineError('Redmine не подтвердил выбранный статус ТИ. Обновите карточку перед повтором.')
         return actual['name'], saved.get('updated_on')
     except AuthError:
@@ -894,3 +894,19 @@ def uot_cancelled(status):
 
 def column_name(status, mapping):
     return mapping.get(status_key(status), status)
+
+
+TI_PROJECT_MANAGER_APPROVAL = re.compile(
+    r'(?:ти )?согласовано (?:с )?(?:[рpr]\.?\s*[пp]|руководителем проекта)\.?'
+)
+
+
+def ti_column_name(status, mapping, columns):
+    def project_manager_approval(name):
+        return TI_PROJECT_MANAGER_APPROVAL.fullmatch(status_key(name))
+
+    if project_manager_approval(status):
+        matches = [name for name in columns if project_manager_approval(name)]
+        if len(matches) == 1:
+            return matches[0]
+    return column_name(status, mapping)

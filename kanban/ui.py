@@ -4479,10 +4479,11 @@ class MainWindow(QMainWindow, Async):
         board_id, issue_id = task['board_id'], task['issue_id']
         expected = task['status'], task['column_id']
         store, url = self.store, self.redmine_url
+        columns = [entry['name'] for entry in self.columns_data]
 
         def apply(client, rid, statuses):
             store.require_ti_status_target(board_id, issue_id, expected, target, column)
-            result = redmine.change_ti_status(client, issue_id, expected[0], column, statuses)
+            result = redmine.change_ti_status(client, issue_id, expected[0], column, statuses, columns=columns)
             try:
                 revision = store.save_ti_status(board_id, issue_id, expected, target, column, result, url, rid)
             except (ValueError, OSError, sqlite3.Error, Busy):
@@ -5100,10 +5101,10 @@ class MainWindow(QMainWindow, Async):
         column_names = {redmine.status_key(name) for name in columns.values()}
         for issue_id, issue in issues:
             task = linked.get(issue_id, {})
-            target = redmine.column_name(issue['status'], statuses)
+            target = redmine.ti_column_name(issue['status'], statuses, columns.values())
             references = redmine.with_basis_statuses(issue['issue_references'], basis_project, basis_statuses)
             if redmine.status_key(target) not in column_names:
-                fallback = redmine.column_name(parent_status, statuses) if parent_status else ''
+                fallback = redmine.ti_column_name(parent_status, statuses, columns.values()) if parent_status else ''
                 if fallback and redmine.status_key(fallback) in column_names:
                     target = fallback
                 elif task.get('source') == 'sppi' and references.get('parent_id'):
@@ -5185,7 +5186,8 @@ class MainWindow(QMainWindow, Async):
                 references = redmine.with_basis_statuses(issue['issue_references'], basis_project, basis_statuses)
                 snapshot = issue, progress.get(issue_id), references, warnings + basis_warnings
             issue, progress, references, warnings = snapshot
-            target = redmine.column_name(issue['status'], statuses)
+            columns = [entry['name'] for entry in self.store.columns(board_id)]
+            target = redmine.ti_column_name(issue['status'], statuses, columns)
             self.store.link_redmine_issue(board_id, issue_id, issue['title'], issue['status'], target, rid,
                                           tracker_name=issue['tracker_name'], approvals=issue['approvals'],
                                           issue_references=references, kris_progress=progress)

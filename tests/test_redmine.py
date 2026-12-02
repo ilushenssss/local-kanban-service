@@ -13,6 +13,18 @@ from kanban.redmine import (APPROVAL_COLORS, department_approvals, issue_referen
 
 
 class RedmineTest(unittest.TestCase):
+    def test_ti_project_manager_approval_prefers_the_matching_board_column(self):
+        manager = 'ТИ согласовано с РП'
+        adjacent = 'ТИ согласовано со смежными отделами'
+        mapping = {status_key(manager): adjacent, 'готово': 'ТИ открыто'}
+        columns = [adjacent, manager, 'ТИ открыто']
+        for status in (manager, 'Согласовано с РП', 'ТИ согласовано с Р. П.', 'Согласовано руководителем проекта'):
+            with self.subTest(status=status):
+                self.assertEqual(redmine.ti_column_name(status, mapping, columns), manager)
+        self.assertEqual(redmine.ti_column_name(adjacent, mapping, columns), adjacent)
+        self.assertEqual(redmine.ti_column_name('Готово', mapping, columns), 'ТИ открыто')
+        self.assertEqual(redmine.ti_column_name(manager, mapping, [adjacent]), adjacent)
+
     @unittest.skipUnless(find_spec('redminelib'), 'python-redmine is optional')
     def test_ti_status_uses_the_board_mapping_and_verifies_redmine(self):
         client = Mock()

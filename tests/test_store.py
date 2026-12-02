@@ -389,7 +389,10 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(member.update_redmine_tasks(
             board, [(23, 1, 'Открытая ТИ', 'ТИ открыто', 'ТИ открыто', 'Редакция к ТИ-1157р4', [], {}, progress)]), [])
         self.assertTrue(self.s.update_redmine_tasks(board, [(23, 1, 'Устаревшие данные', 'Старый статус', 'Проект ТИ', '', [], {}, None)]))
-        self.assertTrue(self.s.update_redmine_tasks(board, [(23, 2, 'Неизвестная ТИ', 'Неизвестный', 'Неизвестный', '', [], {}, None)]))
+        failures = self.s.update_redmine_tasks(
+            board, [(23, 2, 'Неизвестная ТИ', 'Неизвестный', 'Несуществующая колонка', '', [], {}, None)])
+        self.assertIn('#23 (статус Redmine «Неизвестный»)', failures[0])
+        self.assertIn('Несуществующая колонка', failures[0])
         _, _, columns, tasks, totals, _, _ = member.board_snapshot(board, {'query': 'ТИ-1157р4'}, 'board')
         self.assertEqual([(t['redmine_id'], t['title'], t['status'], t['column_id']) for t in tasks],
                          [(23, 'Открытая ТИ', 'ТИ открыто', columns[1]['id'])])
