@@ -337,6 +337,22 @@ assert window.isVisible()
             self.assertGreater(field.horizontalScrollBar().maximum(), 0)
         self.assertGreaterEqual(long_body.viewport().height(), long_body.document().size().height())
 
+        available = chat.timeline.viewport().width() - 32
+        wide_word = 'М' * (int(available * 0.85) // ordinary_body.fontMetrics().horizontalAdvance('М'))
+        chat.timeline.append_message(wide_word, outgoing=True)
+        wide_bubble, wide_body = chat.timeline.bubbles[-1]
+        wait_for(lambda: int(available * 0.75) < wide_bubble.width() <= available
+                 and wide_body.horizontalScrollBar().maximum() == 0)
+        self.assertEqual(wide_body.document().begin().layout().lineCount(), 1)
+
+        chat.input.clear()
+        wait_for(lambda: chat.input.horizontalScrollBar().maximum() == 0)
+        empty_height = chat.input.height()
+        chat.input.setPlainText('Первая строка\nВторая строка\nТретья строка\nЧетвёртая строка\nПятая строка')
+        wait_for(lambda: chat.input.height() > empty_height and chat.input.verticalScrollBar().maximum() == 0)
+        chat.input.clear()
+        wait_for(lambda: chat.input.height() == empty_height)
+
     def test_employee_directory_opens_profile_and_sends_ephemeral_message(self):
         from PyQt5.QtCore import QMimeData
         from PyQt5.QtGui import QImage

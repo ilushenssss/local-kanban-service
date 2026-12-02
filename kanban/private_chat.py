@@ -323,8 +323,12 @@ class MessageTimeline(QScrollArea):
             bubble.setFixedWidth(max(76, body.width() + 24))
             bubble.parentWidget().setMinimumHeight(bubble.sizeHint().height())
             return
-        natural = max(map(body.fontMetrics().horizontalAdvance, body.toPlainText().splitlines() or ['']))
-        width = min(max(76, natural + 26), max(1, int(available * 0.75)), 540)
+        text = body.toPlainText()
+        measure = body.fontMetrics().horizontalAdvance
+        natural = max(map(measure, text.splitlines()), default=0)
+        longest_word = max(map(measure, text.split()), default=0)
+        preferred = min(max(76, natural + 26), int(available * 0.75), 540)
+        width = min(available, max(preferred, longest_word + 26))
         bubble.setFixedWidth(width)
         document = body.document()
         document.setTextWidth(max(1, width - 26))
@@ -405,7 +409,6 @@ class PrivateConversation(QWidget):
         self.input.setWordWrapMode(QTextOption.WordWrap)
         self.input.setAccessibleName('Сообщение сотруднику')
         self.input.setPlaceholderText('Написать сообщение…')
-        self.input.setMaximumHeight(84)
         compose.addWidget(self.input)
         row = QHBoxLayout()
         self.status = QLabel()
@@ -424,6 +427,24 @@ class PrivateConversation(QWidget):
         row.addWidget(self.send_button)
         compose.addLayout(row)
         layout.addWidget(composer)
+        self.input.document().documentLayout().documentSizeChanged.connect(self.fit_input)
+        self.input.horizontalScrollBar().rangeChanged.connect(self.fit_input)
+        self.fit_input()
+
+    def fit_input(self):
+        field = self.input
+        margins = field.contentsMargins()
+        frame_height = margins.top() + margins.bottom()
+        scrollbar = field.horizontalScrollBar()
+        if scrollbar.maximum() > 0:
+            frame_height += scrollbar.sizeHint().height()
+        line_height = field.fontMetrics().lineSpacing()
+        text_height = max(2 * line_height, ceil(field.document().size().height()))
+        field.setFixedHeight(min(text_height + frame_height, max(64, self.height() // 2)))
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.fit_input()
 
     def set_avatar(self, data):
         pixmap = QPixmap.fromImage(avatar_image(data)) if data else QPixmap()
