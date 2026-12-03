@@ -1706,7 +1706,7 @@ assert window.isVisible()
                                                         'assigned_to': 'ANNA@example.test'},))
         column = self.store.columns(board)[0]['name']
         self.store.link_redmine_issue(board, 27001, 'ТИ со ссылкой', column, column,
-                                      tracker_name='ТИ-1', issue_references={'bugs': ['142', 'BZ #00042']})
+                                      tracker_name='ТИ-1', issue_references={'bugs': ['142， BZ #00042']})
         bulk = {'42': window.bugzilla_page.snapshot[0], '4': {
             'id': 4, 'summary': 'Свободный баг', 'cf_event_1': 'Проверить', 'cf_cr_num': 'ТИ-2',
         }}
@@ -1748,6 +1748,7 @@ assert window.isVisible()
         self.assertEqual({item.data(Qt.UserRole)['redmine_id']: item.data(Qt.UserRole)['linked_bugs']
                           for item in items}, {27001: ['BZ #00042'], 27002: ['4']})
         linked_ti = next(item for item in items if item.data(Qt.UserRole)['redmine_id'] == 27001)
+        self.assertEqual(linked_ti.data(Qt.UserRole)['issue_references']['bugs'], ['142', 'BZ #00042'])
         self.assertIn(expected_deadline, linked_ti.toolTip())
         self.assertEqual(linked_ti.data(Qt.UserRole)['bug_deadline_tone'], 'green')
         self.assertEqual(linked_ti.data(Qt.UserRole)['mismatched_bugs'], {'142': 'ТИ-9'})

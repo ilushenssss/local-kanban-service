@@ -86,6 +86,13 @@ def basis_number(value):
 
 
 CHECK_SHEET_FIELD = 'Лист проверки оформлен?'
+BUG_REFERENCE_SEPARATOR = re.compile(r'[,，﹐、､،\r\n\x85\u2028\u2029]+')
+
+
+def bug_reference_values(value):
+    values = value if isinstance(value, list) else [value]
+    return [part.strip() for entry in values if isinstance(entry, str) or type(entry) is int
+            for part in BUG_REFERENCE_SEPARATOR.split(str(entry)) if part.strip()]
 
 
 def issue_references(fields):
@@ -104,11 +111,11 @@ def issue_references(fields):
                 references['check_sheet'] = answer
             continue
         key = names.get(name)
-        if key and isinstance(value, str):
+        if key == 'bugs':
+            references[key] = bug_reference_values(value)
+        elif key == 'basis' and isinstance(value, str):
             parts = re.split(r'[,\r\n]+', value)
-            references[key] = [part.strip() for part in parts if part.strip()]
-            if key == 'basis':
-                references[key] = [basis_number(part) or part for part in references[key]]
+            references[key] = [basis_number(part) or part for raw in parts if (part := raw.strip())]
     return references
 
 

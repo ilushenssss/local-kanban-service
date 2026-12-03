@@ -13,7 +13,7 @@ import time
 import uuid
 
 from . import bugzilla
-from .redmine import (TI_NUMBER, basis_number, issue_label, status_key, ti_bug_deadline_tone, ti_column_name,
+from .redmine import (TI_NUMBER, basis_number, bug_reference_values, issue_label, status_key, ti_bug_deadline_tone, ti_column_name,
                       ti_sort_key, uot_cancelled, validate_url)
 
 
@@ -2021,6 +2021,8 @@ class Store:
     @staticmethod
     def redmine_entry(row, basis_project):
         references = json.loads(row['issue_references'])
+        if 'bugs' in references:
+            references['bugs'] = bug_reference_values(references['bugs'])
         if references.get('basis_project') != basis_project:
             references.pop('basis_statuses', None)
         return dict(row, approvals=json.loads(row['approvals']), issue_references=references,
@@ -2232,7 +2234,7 @@ class Store:
     @staticmethod
     def linked_bug_ids(entries):
         return {number for entry in entries
-                for value in json.loads(entry['issue_references']).get('bugs', [])
+                for value in bug_reference_values(json.loads(entry['issue_references']).get('bugs'))
                 for number in bugzilla.reference_ids(value)}
 
     def board_linked_bug_ids(self, board_id):

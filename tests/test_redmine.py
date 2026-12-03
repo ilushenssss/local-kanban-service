@@ -476,6 +476,9 @@ class RedmineTest(unittest.TestCase):
             'bugs': ['48316', '70245', '61428\t89537'],
         })
         self.assertEqual(issue_references([{'name': '№ bz', 'value': ' ,\n '}]), {'bugs': []})
+        self.assertEqual(issue_references([
+            {'name': '№ BZ', 'value': ['42，43, 44', '45\u202846', '47 48', 49]},
+        ]), {'bugs': ['42', '43', '44', '45', '46', '47 48', '49']})
         for value, expected in [(1, 'Да'), ('1', 'Да'), (0, 'Нет'), ('0', 'Нет'),
                                 (' Да ', 'Да'), ('НЕТ', 'Нет'), ('', None), (None, None), (2, None)]:
             with self.subTest(value=value):

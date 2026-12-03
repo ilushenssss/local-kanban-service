@@ -336,6 +336,18 @@ class StoreTest(unittest.TestCase):
         with self.assertRaises(AccessDenied):
             member.bugzilla_board_snapshot(board)
 
+    def test_ti_normalizes_bug_references_from_saved_cards(self):
+        board = self.s.board_action('Проект / Релиз', column_names=['Проект ТИ'])
+        for issue_id, bugs in ((49, ['BZ #0041, 42', '43，44', '45 46']), (50, '51, 52')):
+            self.s.link_redmine_issue(board, issue_id, 'Документ', 'Проект ТИ', 'Проект ТИ',
+                                      issue_references={'bugs': bugs})
+        expected = {49: ['BZ #0041', '42', '43', '44', '45 46'], 50: ['51', '52']}
+        cards = self.s.board_snapshot(board, {}, 'board')[3]
+        self.assertEqual({card['issue_id']: card['issue_references']['bugs'] for card in cards}, expected)
+        self.assertEqual({task['issue_id']: task['issue_references']['bugs'] for task in self.s.redmine_tasks(board)},
+                         expected)
+        self.assertEqual(self.s.board_linked_bug_ids(board), {'41', '42', '43', '44', '45', '46', '51', '52'})
+
     def test_ti_flags_only_linked_bugs_that_name_a_different_ti_or_revision(self):
         board = self.s.board_action('Проект / Релиз', column_names=['Проект ТИ'])
         config = {'url': 'https://bugs.example.test', 'domain': 'example.test'}
