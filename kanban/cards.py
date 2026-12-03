@@ -477,7 +477,10 @@ class CardDelegate(QStyledItemDelegate):
                     chip(approval['department'], QRect(x+column*(span+4), y+row*CHIP_PITCH, span, CHIP_HEIGHT),
                          palette=palette)
                 y += chip_rows(task['approvals'], DEPARTMENT_CHIPS_PER_ROW)*CHIP_PITCH
-        text(bug_deadline_text(task), x, y, width)
+        deadline = bug_deadline_text(task)
+        tone = task.get('bug_deadline_tone')
+        palette = STICKERS[DEPARTMENT_PALETTE[tone]] if tone in DEPARTMENT_PALETTE else None
+        chip(deadline, QRect(x, y, coding_width(deadline, width), CHIP_HEIGHT), palette=palette)
         y += CHIP_PITCH
         text('КРИС ТИ', x, y, width-106)
         text(kris_progress_text(progress), x+width-100, y, 100, align=Qt.AlignRight)

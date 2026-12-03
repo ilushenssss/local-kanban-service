@@ -13,7 +13,8 @@ import time
 import uuid
 
 from . import bugzilla
-from .redmine import TI_NUMBER, basis_number, issue_label, status_key, ti_column_name, ti_sort_key, uot_cancelled, validate_url
+from .redmine import (TI_NUMBER, basis_number, issue_label, status_key, ti_bug_deadline_tone, ti_column_name,
+                      ti_sort_key, uot_cancelled, validate_url)
 
 
 SCHEMA_VERSION = 16
@@ -1915,9 +1916,17 @@ class Store:
                      if include_archived or row['issue_id'] not in archived]
             if tasks and include_bug_deadline:
                 snapshot = self.bugzilla_cards_in(c, board_id, self.bugzilla_settings_in(c))
+                column_names = {column['id']: column['name'] for column in self.columns_in(c, board_id)}
+                today = dt.date.today()
                 for task in tasks:
-                    task['bug_deadline'] = bugzilla.latest_linked_deadline(task['issue_references'], snapshot)
+                    self.ti_bug_deadline_in(task, snapshot, column_names, today)
             return tasks
+
+    @staticmethod
+    def ti_bug_deadline_in(task, snapshot, column_names, today):
+        deadline = bugzilla.latest_linked_deadline(task['issue_references'], snapshot)
+        task['bug_deadline'] = deadline
+        task['bug_deadline_tone'] = ti_bug_deadline_tone(deadline, column_names.get(task['column_id'], ''), today)
 
     def kris_status_context(self, board_id, ti_id, kris_id, parent_id):
         with self.connection() as c:
@@ -2277,6 +2286,8 @@ class Store:
                     basis_project = self.redmine_basis_project_in(c, selected)
                     bug_snapshot = self.bugzilla_cards_in(c, selected, catalogs['bugzilla']) if view == 'board' else None
                     bugs = bug_snapshot['cards'] if bug_snapshot else {}
+                    column_names = {column['id']: column['name'] for column in columns}
+                    today = dt.date.today()
                     entries = c.execute('SELECT * FROM redmine_links WHERE board_id=? ORDER BY issue_id',
                                         (selected,)).fetchall()
                     archived_ti = self.archived_ti_in(c, selected)
@@ -2315,7 +2326,7 @@ class Store:
                         card['linked_bugs'] = [value for value in card['issue_references'].get('bugs', [])
                                                if bugs and bugzilla.reference_ids(value) & bugs.keys()]
                         if view == 'board':
-                            card['bug_deadline'] = bugzilla.latest_linked_deadline(card['issue_references'], bug_snapshot)
+                            self.ti_bug_deadline_in(card, bug_snapshot, column_names, today)
                         if unlinked_by_ti and col not in opened:
                             missing, number, revision, *_ = ti_sort_key(card)
                             if not missing:

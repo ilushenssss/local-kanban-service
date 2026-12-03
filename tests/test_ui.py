@@ -1611,6 +1611,7 @@ assert window.isVisible()
         self.assertEqual(cards['99']['assigned_to'], 'old@example.test')
 
     def test_bugzilla_export_saves_the_json_response(self):
+        from datetime import date, timedelta
         from kanban.bugzilla import BugzillaAuthError, BugzillaEmployees
         from kanban.installation import save_folder
 
@@ -1706,8 +1707,10 @@ assert window.isVisible()
         bulk = {'42': window.bugzilla_page.snapshot[0], '4': {
             'id': 4, 'summary': 'Свободный баг', 'cf_event_1': 'Проверить', 'cf_cr_num': 'ТИ-2',
         }}
+        future = date.today() + timedelta(days=2)
+        expected_deadline = f'Срок по багам: {future:%d.%m.%Y}'
         with patch('kanban.bugzilla.search_board_bugs', return_value=bulk) as search, \
-             patch('kanban.bugzilla.read_linked_deadlines', return_value={'42': '2026-12-10', '142': '2026-12-24'}) as deadlines, \
+             patch('kanban.bugzilla.read_linked_deadlines', return_value={'142': future.isoformat()}) as deadlines, \
              patch.object(QDialog, 'exec_') as prompt:
             window.bugzilla_page.refresh_button.click()
             wait_for(lambda: not window.bugzilla_loading)
@@ -1735,11 +1738,13 @@ assert window.isVisible()
         self.assertEqual({item.data(Qt.UserRole)['redmine_id']: item.data(Qt.UserRole)['linked_bugs']
                           for item in items}, {27001: ['BZ #00042'], 27002: ['4']})
         linked_ti = next(item for item in items if item.data(Qt.UserRole)['redmine_id'] == 27001)
-        self.assertIn('Срок по багам: 24.12.2026', linked_ti.toolTip())
+        self.assertIn(expected_deadline, linked_ti.toolTip())
+        self.assertEqual(linked_ti.data(Qt.UserRole)['bug_deadline_tone'], 'green')
         opened = []
 
         def inspect_ti(dialog):
-            self.assertIn('Срок по багам: 24.12.2026', [label.text() for label in dialog.findChildren(QLabel)])
+            badge = next(label for label in dialog.findChildren(QLabel, 'FactChip') if label.text() == expected_deadline)
+            self.assertEqual(badge.property('tone'), 'green')
             opened.append(True)
             return QDialog.Accepted
 

@@ -4483,7 +4483,9 @@ class MainWindow(QMainWindow, Async):
                 basis_panel.addWidget(ti_text('Нет оснований', 'Muted'))
 
             bug_panel = ti_panel(overview.records, 'Связанные баги')
-            bug_panel.addWidget(ti_text(bug_deadline_text(current), 'Muted'))
+            bug_deadline_badge = ti_text(bug_deadline_text(current), 'FactChip')
+            bug_deadline_badge.setProperty('tone', current['bug_deadline_tone'])
+            bug_panel.addWidget(bug_deadline_badge, alignment=Qt.AlignLeft)
             numbers = dict.fromkeys(number for raw in references.get('bugs', ()) for number in bugzilla.reference_ids(raw))
             for number in numbers:
                 def open_bug(_=False, entry=number):
@@ -4538,6 +4540,9 @@ class MainWindow(QMainWindow, Async):
                     if result is not None:
                         status, revision = result
                         current.update(status=status, column_id=target, revision=revision)
+                        bug_deadline_badge.setProperty('tone', redmine.ti_bug_deadline_tone(current['bug_deadline'], column))
+                        bug_deadline_badge.style().unpolish(bug_deadline_badge)
+                        bug_deadline_badge.style().polish(bug_deadline_badge)
                         status_combo.setToolTip(status)
                         update_ti_actions()
                     else:

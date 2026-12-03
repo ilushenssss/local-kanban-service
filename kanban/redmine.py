@@ -914,3 +914,15 @@ def ti_column_name(status, mapping, columns):
         if len(matches) == 1:
             return matches[0]
     return column_name(status, mapping)
+
+
+def ti_bug_deadline_tone(deadline, column, today=None):
+    if not deadline:
+        return 'neutral'
+    today = (today or date.today()).isoformat()
+    if deadline > today:
+        return 'green'
+    key = status_key(column)
+    if key == 'ти открыто' or TI_PROJECT_MANAGER_APPROVAL.fullmatch(key):
+        return 'neutral'
+    return 'yellow' if deadline == today else 'red'

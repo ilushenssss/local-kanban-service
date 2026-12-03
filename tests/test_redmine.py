@@ -1,4 +1,5 @@
 import unittest
+from datetime import date
 from importlib.util import find_spec
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -13,6 +14,19 @@ from kanban.redmine import (APPROVAL_COLORS, department_approvals, issue_referen
 
 
 class RedmineTest(unittest.TestCase):
+    def test_ti_bug_deadline_colors_follow_the_board_column(self):
+        today = date(2026, 12, 3)
+        draft = 'ТИ согласовано со смежными отделами'
+        for column in (draft, 'ТИ согласовано с РП', 'Согласовано с РП', 'ТИ открыто'):
+            with self.subTest(column=column):
+                final = column != draft
+                self.assertEqual(redmine.ti_bug_deadline_tone('2026-12-04', column, today), 'green')
+                self.assertEqual(redmine.ti_bug_deadline_tone('2026-12-03', column, today),
+                                 'neutral' if final else 'yellow')
+                self.assertEqual(redmine.ti_bug_deadline_tone('2026-12-02', column, today),
+                                 'neutral' if final else 'red')
+                self.assertEqual(redmine.ti_bug_deadline_tone('', column, today), 'neutral')
+
     def test_ti_project_manager_approval_prefers_the_matching_board_column(self):
         manager = 'ТИ согласовано с РП'
         adjacent = 'ТИ согласовано со смежными отделами'
