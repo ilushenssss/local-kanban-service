@@ -537,7 +537,7 @@ class Store:
         self.actor(c)
         if operation in ('role', 'user', 'timezone', 'user_restricted', 'redmine_settings', 'redmine_basis_project',
                          'redmine_sppi_project', 'connection_settings', 'standard_sticker', 'stickers_restricted',
-                         'uot_project', 'uot_excluded_users', 'uot_sector_head'):
+                         'uot_project', 'uot_excluded_users', 'uot_sector_head', 'auto_refresh'):
             self.require(c, 'admin')
         elif operation == 'uot_refresh':
             self.require(c, 'sync_integrations')
@@ -1033,6 +1033,57 @@ class Store:
         return [dict(card, links=list(links[card['number']].values()), link_targets=[
             {'label': label, 'issue_id': issue_id, 'board_id': targets[card['number']][issue_id]}
             for issue_id, label in links[card['number']].items()]) for card in cards]
+
+    @staticmethod
+    def auto_refresh_minutes_in(c):
+        row = c.execute("SELECT value FROM settings WHERE key='auto_refresh_minutes'").fetchone()
+        return int(row[0]) if row else 0
+
+    def set_auto_refresh_minutes(self, minutes, request_id=None):
+        if type(minutes) is not int or not 0 <= minutes <= 10080:
+            raise ValueError('Укажите интервал от 0 до 10 080 минут.')
+
+        def apply(c, uid):
+            c.execute("INSERT OR REPLACE INTO settings VALUES('auto_refresh_minutes',?)", (str(minutes),))
+            return True
+
+        return self.write('auto_refresh', minutes, apply, request_id)
+
+    @staticmethod
+    def auto_refresh_state(c, service):
+        row = c.execute('SELECT value FROM settings WHERE key=?', (f'auto_refresh_run:{service}',)).fetchone()
+        return json.loads(row[0]) if row else {}
+
+    def claim_auto_refresh(self, service, token):
+        def due(c, timestamp):
+            self.require(c, 'sync_integrations')
+            minutes = self.auto_refresh_minutes_in(c)
+            state = self.auto_refresh_state(c, service)
+            return (minutes and timestamp >= state.get('lease_until', 0)
+                    and timestamp >= state.get('finished', 0) + minutes * 60)
+
+        with self.connection() as c:
+            if not due(c, time.time()):
+                return False
+        with self.exclusive(), self.connection() as c:
+            c.execute('BEGIN IMMEDIATE')
+            timestamp = time.time()
+            if not due(c, timestamp):
+                return False
+            state = {'token': token, 'lease_until': timestamp + 7200}
+            c.execute('INSERT OR REPLACE INTO settings VALUES(?,?)',
+                      (f'auto_refresh_run:{service}', json.dumps(state)))
+            c.commit()
+        return True
+
+    def finish_auto_refresh(self, service, token):
+        with self.exclusive(), self.connection() as c:
+            c.execute('BEGIN IMMEDIATE')
+            if self.auto_refresh_state(c, service).get('token') != token:
+                return
+            c.execute('UPDATE settings SET value=? WHERE key=?',
+                      (json.dumps({'finished': time.time()}), f'auto_refresh_run:{service}'))
+            c.commit()
 
     def timezone(self):
         with self.connection() as c:
@@ -2155,6 +2206,7 @@ class Store:
             catalogs['profile'] = actor['display_name'], profile_avatar
             catalogs['redmine'] = self.redmine_settings_in(c)
             catalogs['bugzilla'] = self.bugzilla_settings_in(c)
+            catalogs['auto_refresh_minutes'] = self.auto_refresh_minutes_in(c)
             board = next((b for b in boards if b['id'] == selected), None)
             if board and self.project_board(board) and view not in ('personal', 'uot'):
                 catalogs['project_sync'] = {key.split(':')[1]: stamp for key, stamp in c.execute(

@@ -15,7 +15,7 @@ from PyQt5.QtGui import QDesktopServices, QDrag, QIcon, QPixmap
 from PyQt5.QtWidgets import (QApplication, QMainWindow, QWidget, QHBoxLayout, QVBoxLayout, QBoxLayout,
     QListWidget, QListWidgetItem, QPushButton, QLabel, QLineEdit, QTextEdit, QTextBrowser, QPlainTextEdit, QComboBox,
     QCheckBox, QDialog, QDialogButtonBox, QFormLayout, QMessageBox, QInputDialog,
-    QScrollArea, QFileDialog, QTabWidget, QTableWidget, QTableWidgetItem, QHeaderView, QMenu, QTabBar, QSplitter,
+    QScrollArea, QFileDialog, QTabWidget, QTableWidget, QTableWidgetItem, QHeaderView, QMenu, QTabBar, QSplitter, QSpinBox,
     QStackedWidget, QTreeWidget, QTreeWidgetItem, QSizePolicy)
 from .store import Store, Busy, Conflict, AccessDenied, AccessRestricted, DatabaseTooNew, ACTIVITY_INTERVAL_SECONDS
 from . import bugzilla, installation, redmine
@@ -1945,6 +1945,12 @@ class MainWindow(QMainWindow, Async):
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.refresh)
         self.timer.start(5000)
+        self.auto_refresh_minutes = 0
+        self.auto_refresh_running = False
+        self.auto_refresh_redmine = False
+        self.auto_refresh_timer = QTimer(self)
+        self.auto_refresh_timer.timeout.connect(self.poll_auto_refresh)
+        self.auto_refresh_timer.start(15000)
         self.card_lists = []
         self.messenger = Messenger(self)
         self.board_chats = {None: self.messenger}
@@ -2224,7 +2230,7 @@ class MainWindow(QMainWindow, Async):
         for action in menu.actions():
             text = action.text()
             if text in ('Роли сотрудников', 'Набор стандартных стикеров…', 'Резервная копия', 'Часовой пояс…', 'Проект поиска оснований…',
-                        'Проект СППИ…', 'Проект УОТ…', 'Исключения выгрузки УОТ…'):
+                        'Проект СППИ…', 'Проект УОТ…', 'Исключения выгрузки УОТ…', 'Автообновление досок…'):
                 action.setEnabled(permissions.get('admin', False))
             elif text == 'Выгрузить баг из Bugzilla…':
                 action.setEnabled(self.store is not None and not self.access_restricted and not self.bugzilla_loading)
@@ -2281,6 +2287,7 @@ class MainWindow(QMainWindow, Async):
             menu.addAction('Проект СППИ…', self.edit_sppi_project)
         menu.addAction('Проект УОТ…', self.edit_uot_project)
         menu.addAction('Исключения выгрузки УОТ…', self.edit_uot_exclusions)
+        menu.addAction('Автообновление досок…', self.edit_auto_refresh)
         menu.addSeparator()
         menu.addAction('Переименовать доску', lambda: self.board_action('rename'))
         menu.addAction('Архивировать доску', lambda: self.board_action('archive'))
@@ -2528,15 +2535,8 @@ class MainWindow(QMainWindow, Async):
         def load():
             if store.bugzilla_settings() != config:
                 raise bugzilla.BugzillaError('Настройки Bugzilla изменились. Обновите TeamSync и повторите выгрузку.')
-            shared = store.bugzilla_board_snapshot(board_id) if board_id is not None else None
             if mode != 'single':
-                employees = installation.load_bugzilla_employees(self.redmine_config_base())
-                summary = {}
-                cards = bugzilla.search_board_bugs(scope[0], project, board, employees, login=login, password=password,
-                                                  summary=summary)
-                store.save_bugzilla_cards(board_id, config, cards, replace=True,
-                                          revision=shared['revision'] if shared else None, board_name=f'{project} / {board}',
-                                          summary=summary)
+                self.sync_board_bugs(store, board_id, project, board, config, login, password)
                 return store.bugzilla_board_snapshot(board_id)
             raw = bugzilla.read_bug(scope[0], number, login=login, password=password)
             if board_id is None:
@@ -2555,6 +2555,16 @@ class MainWindow(QMainWindow, Async):
         self.bugzilla_page.set_loading(True)
         self.status.setText('Запрос к Bugzilla…' if mode != 'single' else f'Загрузка бага #{number} из Bugzilla…')
         self.work_with_loading(load, done, self.status.text())
+
+    def sync_board_bugs(self, store, board_id, project, board, config, login, password):
+        shared = store.bugzilla_board_snapshot(board_id)
+        employees = installation.load_bugzilla_employees(self.redmine_config_base())
+        summary = {}
+        cards = bugzilla.search_board_bugs(config['url'], project, board, employees, login=login, password=password,
+                                          summary=summary)
+        store.save_bugzilla_cards(board_id, config, cards, replace=True,
+                                  revision=shared['revision'] if shared else None, board_name=f'{project} / {board}',
+                                  summary=summary)
 
     def can_comment_bug(self):
         return (self.store is not None and not self.access_restricted and self.board_id is not None
@@ -3822,6 +3832,7 @@ class MainWindow(QMainWindow, Async):
             self.last_snapshot = snapshot
             boards, selected, columns, tasks, totals, catalogs, personal = result
             self.permissions = catalogs.get('permissions', {})
+            self.auto_refresh_minutes = catalogs.get('auto_refresh_minutes', 0)
             self.update_profile_button(*catalogs['profile'])
             self.apply_redmine_settings(catalogs.get('redmine'))
             self.apply_bugzilla_settings(catalogs['bugzilla'])
@@ -4738,6 +4749,9 @@ class MainWindow(QMainWindow, Async):
         if self.access_restricted or self.mutating or self.pending_action:
             self.status.setText('Дождитесь завершения текущей операции')
             return
+        if self.auto_refresh_redmine:
+            self.status.setText('Дождитесь фонового обновления Redmine.')
+            return
         if not self.redmine_url:
             self.status.setText('Администратору нужно указать адрес Redmine в «Настройки → Подключение…».')
             return
@@ -5057,12 +5071,12 @@ class MainWindow(QMainWindow, Async):
             return {}, [str(error)]
         return redmine.read_kris_progress(client, issue_ids, project_id, **options)
 
-    def read_project_basis_statuses(self, client, board_id, issues, **options):
+    def read_project_basis_statuses(self, client, board_id, issues, *, store=None, **options):
         numbers = {number for issue in issues for number in issue['issue_references'].get('basis', [])
                    if redmine.basis_number(number)}
         if not numbers:
             return '', {}, []
-        project = self.store.redmine_basis_project(board_id)
+        project = (store or self.store).redmine_basis_project(board_id)
         if not project:
             return '', {}, []
         try:
@@ -5149,6 +5163,170 @@ class MainWindow(QMainWindow, Async):
         else:
             self.status.setText('CSV сохранён.')
 
+    def edit_auto_refresh(self):
+        if not self.store or self.access_restricted or not self.permissions.get('admin'):
+            return
+        dialog = QDialog(self)
+        dialog.setWindowTitle('Автообновление досок')
+        layout = QVBoxLayout(dialog)
+        hint = QLabel('TeamSync обновляет ТИ, ИД, баги и УОТ в фоне, пока открыт клиент администратора '
+                      'или менеджера с подключением к нужному сервису.')
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+        form = QFormLayout()
+        interval = QSpinBox()
+        interval.setRange(0, 10080)
+        interval.setSuffix(' мин')
+        interval.setSpecialValueText('Выключено')
+        interval.setValue(self.auto_refresh_minutes)
+        form.addRow('Интервал', interval)
+        layout.addLayout(form)
+        buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
+        buttons.button(QDialogButtonBox.Save).setText('Сохранить')
+        buttons.button(QDialogButtonBox.Cancel).setText('Отмена')
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+        accepted = dialog.exec_()
+        minutes = interval.value()
+        dialog.deleteLater()
+        if accepted:
+            store = self.store
+            self.mutate(lambda rid: store.set_auto_refresh_minutes(minutes, rid), 'Интервал автообновления сохранён')
+
+    def poll_auto_refresh(self):
+        store = self.store
+        if (not store or not self.auto_refresh_minutes or self.auto_refresh_running or self.access_restricted
+                or not self.permissions.get('sync_integrations') or self.mutating or self.pending_action
+                or self.bugzilla_loading):
+            return
+        url, statuses, client = self.redmine_url, self.redmine_statuses, self.redmine_client
+        redmine_auth = self.saved_passwords.load('redmine', url, self.redmine_login) if url and client is None else None
+        config = self.bugzilla_config.copy()
+        login = self.bugzilla_login_for(config)
+        password = self.bugzilla_password((config['url'], login)) if config['url'] and login else None
+        sources = {}
+        if url and (client is not None or redmine_auth):
+            sources['redmine'] = lambda boards: self.auto_refresh_redmine_boards(
+                store, boards, client if client is not None else redmine.connect(url, *redmine_auth), url, statuses)
+        if config['url'] and config['domain'] and password:
+            sources['bugzilla'] = lambda boards: self.auto_refresh_bugzilla_boards(store, boards, config, login, password)
+        if not sources:
+            return
+        token = uuid.uuid4().hex
+
+        def run():
+            completed, rejected, warnings = [], [], []
+            for service, sync in sources.items():
+                if not store.claim_auto_refresh(service, token):
+                    continue
+                try:
+                    boards = [board for board in store.boards() if store.project_board(board)]
+                    warnings.extend(sync(boards))
+                    completed.append(service)
+                except (redmine.RedmineAuthError, bugzilla.BugzillaAuthError) as error:
+                    rejected.append(service)
+                    warnings.append(error_text(error))
+                except AccessRestricted:
+                    raise
+                except (ValueError, Busy, sqlite3.Error, OSError) as error:
+                    warnings.append(error_text(error))
+                finally:
+                    store.finish_auto_refresh(service, token)
+            return completed, rejected, warnings
+
+        def done(result, error):
+            self.auto_refresh_running = self.auto_refresh_redmine = False
+            if self.store is not store or self.access_restricted:
+                return
+            if isinstance(error, AccessRestricted):
+                self.set_access_restricted(True)
+                return
+            if error:
+                self.status.setText('Автообновление: ' + error_text(error))
+                return
+            completed, rejected, warnings = result
+            if 'redmine' in rejected and self.redmine_url == url:
+                if self.redmine_client is client:
+                    self.redmine_client = None
+                if redmine_auth:
+                    self.forget_rejected_password('redmine', url, *redmine_auth)
+            if 'bugzilla' in rejected and self.bugzilla_config == config:
+                self.reject_bugzilla_password((config['url'], login), password)
+            if completed:
+                self.refresh()
+                if self.summary_visible():
+                    self.load_project_summary()
+            if warnings:
+                message = '\n'.join(warnings[:3])
+                if len(warnings) > 3:
+                    message += f'\nДругих сообщений: {len(warnings) - 3}'
+                self.redmine_refresh_message = 'Автообновление: ' + message
+                self.status.setText(self.redmine_refresh_message)
+
+        self.auto_refresh_running = True
+        self.auto_refresh_redmine = 'redmine' in sources
+        self.work(run, done)
+
+    def auto_refresh_redmine_boards(self, store, boards, client, url, statuses):
+        expected = {'url': url, 'statuses': statuses}
+        warnings = []
+
+        def sync(label, fn):
+            if store.redmine_settings() != expected:
+                raise ValueError('Настройки Redmine изменились.')
+            try:
+                warnings.extend(f'{label}: {error}' for error in (fn() or ()))
+            except (redmine.RedmineAuthError, AccessRestricted):
+                raise
+            except (ValueError, Busy, sqlite3.Error, OSError) as error:
+                warnings.append(f'{label}: {error_text(error)}')
+
+        for board in boards:
+            board_id = board['id']
+            project, _, name = board['name'].partition(' / ')
+
+            def sync_ti():
+                if store.redmine_sppi_project(board_id):
+                    return self.stream_sppi_tasks(client, board_id, name, project, statuses, url,
+                                                  store=store, publish=False)
+                updates, errors = self.read_linked_ti_updates(store, client, board_id, project, statuses)
+                return errors + (store.update_redmine_tasks(board_id, updates) if updates else [])
+
+            def sync_identification():
+                basis = store.redmine_basis_project(board_id)
+                if basis:
+                    cards = redmine.read_identification_cards(client, self.redmine_project_id(basis))
+                    store.save_identification_cards(board_id, basis, cards)
+
+            sync(board['name'], sync_ti)
+            sync(board['name'] + ' · ИД', sync_identification)
+
+        def sync_uot():
+            project, updated = store.uot_refresh_config()
+            if project:
+                tasks = redmine.read_uot_issues(client, project['id'])
+                skipped = store.save_uot_tasks(project, updated, url, tasks)
+                if skipped:
+                    return [f'Пропущено без однозначного исполнителя: {skipped}.']
+
+        sync('УОТ', sync_uot)
+        return warnings
+
+    def auto_refresh_bugzilla_boards(self, store, boards, config, login, password):
+        warnings = []
+        for board in boards:
+            if store.bugzilla_settings() != config:
+                raise ValueError('Настройки Bugzilla изменились.')
+            project, _, name = board['name'].partition(' / ')
+            try:
+                self.sync_board_bugs(store, board['id'], project, name, config, login, password)
+            except (bugzilla.BugzillaAuthError, AccessRestricted):
+                raise
+            except (ValueError, Busy, sqlite3.Error, OSError) as error:
+                warnings.append(f"{board['name']} · Баги: {error_text(error)}")
+        return warnings
+
     def refresh_workspace(self):
         if self.summary_visible():
             self.load_project_summary(foreground=True)
@@ -5193,14 +5371,15 @@ class MainWindow(QMainWindow, Async):
             if self.board_id == board_id:
                 self.debounce.start(0)
 
-    def stream_sppi_tasks(self, client, board_id, board_name, project, statuses, redmine_url):
-        sppi_project = self.store.redmine_sppi_project(board_id)
+    def stream_sppi_tasks(self, client, board_id, board_name, project, statuses, redmine_url, *, store=None, publish=True):
+        store = store or self.store
+        sppi_project = store.redmine_sppi_project(board_id)
         if not sppi_project:
             raise ValueError('Укажите проект СППИ в настройках.')
         employees = installation.load_redmine_employees(self.redmine_config_base())
         source_id = self.redmine_project_id(sppi_project)
-        linked = {task['issue_id']: task for task in self.store.redmine_tasks(board_id, include_archived=True)}
-        columns = {column['id']: column['name'] for column in self.store.columns(board_id)}
+        linked = {task['issue_id']: task for task in store.redmine_tasks(board_id, include_archived=True)}
+        columns = {column['id']: column['name'] for column in store.columns(board_id)}
         errors = []
         attempted = set()
         kris_cache, basis_cache = {}, {}
@@ -5222,17 +5401,18 @@ class MainWindow(QMainWindow, Async):
             updates, warnings = self.prepare_ti_updates(
                 client, board_id, project, statuses, linked, [(issue_id, issue)],
                 columns=columns, parent_status=parent_status, kris_options={'cache': kris_cache},
-                basis_options={'cache': basis_cache})
+                basis_options={'cache': basis_cache}, store=store)
             errors.extend(warnings)
-            failures = self.store.update_redmine_tasks(board_id, updates, sppi_project=sppi_project)
+            failures = store.update_redmine_tasks(board_id, updates, sppi_project=sppi_project)
             errors.extend(failures)
-            if not failures:
+            if publish and not failures:
                 self.sppi_card_saved.emit(board_id)
 
         summary = {}
         candidates = redmine.iter_sppi_issues(
             client, source_id, board_name, employees, summary=summary,
-            on_issue=lambda message: self.sppi_progress.emit(board_id, message), on_fallback=errors.append)
+            on_issue=(lambda message: self.sppi_progress.emit(board_id, message)) if publish else None,
+            on_fallback=errors.append)
         try:
             for issue_id, data, parent_status in candidates:
                 save(issue_id, parent_status, data=data)
@@ -5241,15 +5421,15 @@ class MainWindow(QMainWindow, Async):
         except redmine.RedmineError as error:
             errors.append(str(error))
         else:
-            self.store.save_redmine_summary(board_id, f'{project} / {board_name}', sppi_project, summary,
-                                            expected_url=redmine_url)
+            store.save_redmine_summary(board_id, f'{project} / {board_name}', sppi_project, summary,
+                                       expected_url=redmine_url)
         for issue_id, task in linked.items():
             if issue_id not in attempted and not redmine.ti_is_closed(task['status']):
                 save(issue_id)
         return list(dict.fromkeys(errors))
 
     def prepare_ti_updates(self, client, board_id, project, statuses, linked, issues, *, columns,
-                           parent_status=None, kris_options=None, basis_options=None):
+                           parent_status=None, kris_options=None, basis_options=None, store=None):
         known_parents = {}
         for issue_id, _ in issues:
             saved_parent = (linked.get(issue_id, {}).get('kris_progress') or {}).get('parent_id')
@@ -5261,7 +5441,7 @@ class MainWindow(QMainWindow, Async):
         progress, warnings = self.read_project_kris_progress(
             client, (issue_id for issue_id, _ in issues), project, **options)
         basis_project, basis_statuses, basis_warnings = self.read_project_basis_statuses(
-            client, board_id, (issue for _, issue in issues), **(basis_options or {}))
+            client, board_id, (issue for _, issue in issues), store=store, **(basis_options or {}))
         updates = []
         column_names = {redmine.status_key(name) for name in columns.values()}
         for issue_id, issue in issues:
@@ -5283,6 +5463,28 @@ class MainWindow(QMainWindow, Async):
         if not task.get('archived') and task['board_id'] == self.board_id == self.project_sections_board:
             self.sync_project_ti(task['redmine_id'])
 
+    def read_linked_ti_updates(self, store, client, board_id, project, statuses, issue_id=None):
+        issues, errors = [], []
+        linked = {task['issue_id']: task for task in store.redmine_tasks(board_id, issue_id=issue_id)}
+        if issue_id is not None and not linked:
+            return [], ['Карточка ТИ уже убрана с доски.']
+        responsible_cache = {}
+        for linked_id in linked:
+            try:
+                issue = redmine.read_issue(client, linked_id, responsible_cache=responsible_cache)
+            except redmine.RedmineAuthError:
+                raise
+            except redmine.RedmineError as error:
+                errors.append(str(error))
+                continue
+            issues.append((linked_id, issue))
+        if not issues:
+            return [], errors
+        columns = {column['id']: column['name'] for column in store.columns(board_id)}
+        updates, warnings = self.prepare_ti_updates(client, board_id, project, statuses, linked, issues,
+                                                    columns=columns, store=store)
+        return updates, errors + warnings
+
     def sync_project_ti(self, issue_id=None):
         board_id = self.board_id
         if not self.redmine_url:
@@ -5291,32 +5493,11 @@ class MainWindow(QMainWindow, Async):
         project = self.board_items[board_id].parent().text(0)
         snapshot = None
 
-        def prepare(client, statuses):
-            issues, errors = [], []
-            linked = {task['issue_id']: task for task in self.store.redmine_tasks(board_id, issue_id=issue_id)}
-            if issue_id is not None and not linked:
-                return [], ['Карточка ТИ уже убрана с доски.']
-            responsible_cache = {}
-            self.sppi_progress.emit(board_id, '')
-            for linked_id in linked:
-                try:
-                    issue = redmine.read_issue(client, linked_id, responsible_cache=responsible_cache)
-                except redmine.RedmineAuthError:
-                    raise
-                except redmine.RedmineError as error:
-                    errors.append(str(error))
-                    continue
-                issues.append((linked_id, issue))
-            if not issues:
-                return [], errors
-            columns = {column['id']: column['name'] for column in self.store.columns(board_id)}
-            updates, warnings = self.prepare_ti_updates(client, board_id, project, statuses, linked, issues, columns=columns)
-            return updates, errors + warnings
-
         def update(client, rid, statuses):
             nonlocal snapshot
             if snapshot is None:
-                snapshot = prepare(client, statuses)
+                self.sppi_progress.emit(board_id, '')
+                snapshot = self.read_linked_ti_updates(self.store, client, board_id, project, statuses, issue_id)
             updates, errors = snapshot
             if updates:
                 return errors + self.store.update_redmine_tasks(board_id, updates, request_id=rid)
@@ -5674,6 +5855,7 @@ class MainWindow(QMainWindow, Async):
             self.uot_dialog.close()
         QApplication.instance().removeEventFilter(self)
         self.timer.stop()
+        self.auto_refresh_timer.stop()
         for chat in self.board_chats.values():
             chat.timer.stop()
         self.notifications.shutdown()

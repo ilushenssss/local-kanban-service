@@ -67,6 +67,65 @@ def choose_option(combo, value, mouse=False):
 
 
 class UITest(unittest.TestCase):
+    def test_auto_refresh_runs_all_projects_and_uot_without_changing_the_open_board(self):
+        from PyQt5.QtWidgets import QSpinBox
+
+        url = 'https://redmine.example.test'
+        config = {'url': 'https://bugs.example.test', 'domain': 'example.test'}
+        self.store.set_redmine_settings(url, {})
+        self.store.set_connection_settings(bugzilla_config=config)
+        self.store.set_uot_project({'id': 42, 'name': 'УОТ'})
+        columns = ['Проект ТИ', 'ТИ открыто']
+        boards = [self.store.board_action(f'Проект {number} / Релиз', column_names=columns)
+                  for number in (1, 2)]
+        for number, board in enumerate(boards, 21):
+            self.store.link_redmine_issue(board, number, 'Старый заголовок', columns[0], columns[0])
+            self.store.set_redmine_basis_project(board, 'Основания')
+
+        with patch('kanban.ui.Store', return_value=self.store):
+            w = MainWindow(str(self.store.folder))
+            self.windows.append(w)
+            w.show()
+            wait_for(lambda: not w.loading and w.board_id == self.bid)
+        w.auto_refresh_timer.stop()
+
+        def choose_interval(dialog):
+            dialog.findChild(QSpinBox).setValue(5)
+            return QDialog.Accepted
+
+        with patch.object(QDialog, 'exec_', new=choose_interval):
+            w.edit_auto_refresh()
+            wait_for(lambda: w.auto_refresh_minutes == 5 and not w.loading)
+        w.poll_auto_refresh()
+        self.assertFalse(w.auto_refresh_running)
+        w.redmine_client = object()
+        w.bugzilla_session = (config['url'], 'tester@example.test', 'sample')
+        changed = {'title': 'Актуальный заголовок', 'status': columns[1], 'tracker_name': '', 'approvals': [],
+                   'issue_references': {}}
+        uot = {'id': 50, 'title': 'Задача УОТ', 'login': 'tester', 'status': 'В работе', 'due_date': ''}
+        with patch.object(w, 'redmine_project_id', return_value=43), \
+             patch('kanban.redmine.read_issue', return_value=changed) as read, \
+             patch('kanban.redmine.read_kris_progress', return_value=({}, [])), \
+             patch('kanban.redmine.read_identification_cards', return_value=[]) as identification, \
+             patch('kanban.redmine.read_uot_issues', return_value=[uot]) as read_uot, \
+             patch('kanban.installation.load_bugzilla_employees', return_value=['tester']), \
+             patch('kanban.bugzilla.search_board_bugs', return_value={'60': {'id': 60, 'summary': 'Баг'}}) as bugs:
+            w.poll_auto_refresh()
+            self.assertTrue(w.auto_refresh_running)
+            self.assertFalse(w.loading_overlay.isVisible())
+            wait_for(lambda: not w.auto_refresh_running and not w.loading)
+            w.poll_auto_refresh()
+            wait_for(lambda: not w.auto_refresh_running)
+            self.assertEqual([call.args[1] for call in read.call_args_list], [21, 22])
+            self.assertEqual(identification.call_count, 2)
+            read_uot.assert_called_once_with(w.redmine_client, 42)
+            self.assertEqual([call.args[1] for call in bugs.call_args_list], ['Проект 1', 'Проект 2'])
+        self.assertEqual(w.board_id, self.bid)
+        for board in boards:
+            self.assertEqual(self.store.redmine_tasks(board)[0]['status'], columns[1])
+            self.assertEqual(set(self.store.bugzilla_board_snapshot(board)['cards']), {'60'})
+        self.assertEqual(self.store.board_snapshot(None, {}, 'uot')[-1]['tasks'][0]['id'], 50)
+
     def test_foreground_refresh_blocks_controls_and_releases_them_on_error(self):
         from threading import Event
 

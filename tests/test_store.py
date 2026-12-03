@@ -399,6 +399,27 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(totals, {columns[1]['id']: 1})
         self.assertEqual(member.board_snapshot(board, {'query': 'Основная задача КРИС'}, 'board')[3], tasks)
 
+    def test_auto_refresh_claims_are_shared_and_follow_the_admin_interval(self):
+        manager = Store(self.s.folder, 'bob')
+        with self.assertRaises(AccessDenied):
+            manager.claim_auto_refresh('redmine', 'employee')
+        self.s.set_role(manager.profile()['id'], 'manager')
+        with self.assertRaises(AccessDenied):
+            manager.set_auto_refresh_minutes(5)
+        with patch('kanban.store.time.time', return_value=20000) as clock:
+            self.assertFalse(manager.claim_auto_refresh('redmine', 'disabled'))
+            self.s.set_auto_refresh_minutes(5)
+            self.assertTrue(manager.claim_auto_refresh('redmine', 'manager'))
+            self.assertFalse(self.s.claim_auto_refresh('redmine', 'admin'))
+            self.assertTrue(self.s.claim_auto_refresh('bugzilla', 'admin'))
+            self.s.finish_auto_refresh('redmine', 'wrong-lease')
+            self.assertFalse(self.s.claim_auto_refresh('redmine', 'admin'))
+            manager.finish_auto_refresh('redmine', 'manager')
+            clock.return_value += 299
+            self.assertFalse(self.s.claim_auto_refresh('redmine', 'admin'))
+            clock.return_value += 1
+            self.assertTrue(Store(self.s.folder, 'alice').claim_auto_refresh('redmine', 'admin'))
+
     def test_ti_bug_targets_use_live_links_and_respect_board_permissions(self):
         board = self.s.board_action('Проект / Релиз', column_names=['ТИ открыто'])
         config = {'url': 'https://bugs.example.test', 'domain': 'example.test'}
