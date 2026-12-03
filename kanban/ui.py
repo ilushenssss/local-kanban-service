@@ -2562,7 +2562,7 @@ class MainWindow(QMainWindow, Async):
                 employees = installation.load_bugzilla_employees(self.redmine_config_base())
             except ValueError as error:
                 return raw, None, error_text(error)
-            card = bugzilla.board_card(raw, number, employees)
+            card = bugzilla.board_card(raw, number, employees, deadline_zone=self.bugzilla_deadline_zone(store))
             store.save_bugzilla_cards(board_id, config, {number: card})
             notice = ('Баг добавлен во вкладку «Баги».' if card is not None else
                       'Баг не добавлен на доску. Закрытые баги и баги других исполнителей исключаются.')
@@ -2573,12 +2573,19 @@ class MainWindow(QMainWindow, Async):
         self.status.setText('Запрос к Bugzilla…' if mode != 'single' else f'Загрузка бага #{number} из Bugzilla…')
         self.work_with_loading(load, done, self.status.text())
 
+    @staticmethod
+    def bugzilla_deadline_zone(store):
+        timezone_id = store.timezone(default='')
+        zone = QTimeZone(timezone_id.encode('utf-8')) if timezone_id else QTimeZone.systemTimeZone()
+        return zone if zone.isValid() else QTimeZone.utc()
+
     def sync_board_bugs(self, store, board_id, project, board, config, login, password):
         shared = store.bugzilla_board_snapshot(board_id)
         employees = installation.load_bugzilla_employees(self.redmine_config_base())
+        deadline_zone = self.bugzilla_deadline_zone(store)
         summary = {}
         cards = bugzilla.search_board_bugs(config['url'], project, board, employees, login=login, password=password,
-                                          summary=summary)
+                                          summary=summary, deadline_zone=deadline_zone)
         linked = store.board_linked_bug_ids(board_id)
         missing = {number for number in linked
                    if not bugzilla.is_closed(summary.get(number, {}))
@@ -2586,7 +2593,8 @@ class MainWindow(QMainWindow, Async):
         deadlines, warning = {}, ''
         if missing:
             try:
-                deadlines = bugzilla.read_linked_deadlines(config['url'], missing, login=login, password=password)
+                deadlines = bugzilla.read_linked_deadlines(config['url'], missing, login=login, password=password,
+                                                           deadline_zone=deadline_zone)
             except bugzilla.BugzillaAuthError:
                 raise
             except (ValueError, OSError):
@@ -2634,16 +2642,20 @@ class MainWindow(QMainWindow, Async):
         _, password, remember = credentials
         editable = self.can_edit_bug()
         base = self.redmine_config_base()
+        deadline_zone = None
 
         def same_session():
             return (self.store is store and self.board_id == board_id and not self.access_restricted
                     and self.bugzilla_config == config and (self.redmine_login or store.login) == source_login)
 
         def read():
-            return bugzilla.read_bug_details(config['url'], number, login=login, password=password)
+            return bugzilla.read_bug_details(config['url'], number, login=login, password=password,
+                                              deadline_zone=deadline_zone)
 
         def load():
+            nonlocal deadline_zone
             _, card = store.require_bugzilla_card(board_id, config, number, include_card=True)
+            deadline_zone = self.bugzilla_deadline_zone(store)
             bug = read()
             cached_deadline = card.get(bugzilla.DEADLINE_FIELD)
             if not editable or bugzilla.is_closed(bug):
@@ -2723,10 +2735,10 @@ class MainWindow(QMainWindow, Async):
                     updated = read()
                 except (OSError, ValueError):
                     if deadline_field in fields:
-                        bugzilla.require_deadline_confirmation(fields[deadline_field], response, {})
+                        bugzilla.require_deadline_confirmation(fields[deadline_field], response, {}, deadline_zone=deadline_zone)
                     return dict(current, **fields), None
                 if deadline_field in fields:
-                    bugzilla.require_deadline_confirmation(fields[deadline_field], response, updated)
+                    bugzilla.require_deadline_confirmation(fields[deadline_field], response, updated, deadline_zone=deadline_zone)
                     updated.setdefault(deadline_field, fields[deadline_field])
                 snapshot_card = updated
                 if deadline_field not in updated:
@@ -2886,6 +2898,10 @@ class MainWindow(QMainWindow, Async):
         dialog = TiBugBatchDialog(label, owner, editable=editable)
         bugs = {}
         skipped = []
+        deadline_zone = None
+
+        def read(number):
+            return bugzilla.read_bug_details(url, number, deadline_zone=deadline_zone, **auth)
 
         def error_message(error):
             if isinstance(error, bugzilla.BugzillaAuthError):
@@ -2895,11 +2911,13 @@ class MainWindow(QMainWindow, Async):
             return error_text(error)
 
         def load():
+            nonlocal deadline_zone
             targets = store.ti_bug_targets(board_id, issue_id, config)
+            deadline_zone = self.bugzilla_deadline_zone(store)
             found, unavailable = {}, []
             for number in sorted(targets, key=int):
                 try:
-                    bug = bugzilla.read_bug_details(url, number, **auth)
+                    bug = read(number)
                 except bugzilla.BugzillaAuthError:
                     raise
                 except (ValueError, OSError) as error:
@@ -2986,7 +3004,7 @@ class MainWindow(QMainWindow, Async):
                     try:
                         if number not in store.ti_bug_targets(board_id, issue_id, config, edit=bool(fields)):
                             raise AccessDenied('Баг больше не связан с этой ТИ.')
-                        current = bugzilla.read_bug_details(url, number, **auth)
+                        current = read(number)
                         if bugzilla.is_closed(current):
                             raise bugzilla.BugzillaError('Баг закрыт в Bugzilla.')
                         changes = fields.copy()
@@ -3006,13 +3024,14 @@ class MainWindow(QMainWindow, Async):
                             confirmed = {}
                             if 'status' in changes or bugzilla.DEADLINE_FIELD in changes:
                                 try:
-                                    confirmed = bugzilla.read_bug_details(url, number, **auth)
+                                    confirmed = read(number)
                                 except bugzilla.BugzillaAuthError:
                                     raise
                                 except (ValueError, OSError):
                                     pass
                             if bugzilla.DEADLINE_FIELD in changes:
-                                bugzilla.require_deadline_confirmation(changes[bugzilla.DEADLINE_FIELD], response, confirmed)
+                                bugzilla.require_deadline_confirmation(changes[bugzilla.DEADLINE_FIELD], response, confirmed,
+                                                                       deadline_zone=deadline_zone)
                             if 'status' in changes:
                                 server_changes = (response.get('changes') or {}).get('status') or {}
                                 if confirmed.get('status', server_changes.get('added')) != target_status:

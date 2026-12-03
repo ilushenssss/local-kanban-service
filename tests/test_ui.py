@@ -1612,6 +1612,7 @@ assert window.isVisible()
 
     def test_bugzilla_export_saves_the_json_response(self):
         from datetime import date, timedelta
+        from PyQt5.QtCore import QTimeZone
         from kanban.bugzilla import BugzillaAuthError, BugzillaEmployees
         from kanban.installation import save_folder
 
@@ -1623,6 +1624,8 @@ assert window.isVisible()
         (base / 'employees_bugs.json').write_text(
             '["anna", {"login": "other@example.test", "assign_only": true}]', encoding='utf-8')
         roster = BugzillaEmployees(('anna',), ('other@example.test',))
+        self.store.set_timezone('Europe/Moscow')
+        deadline_zone = QTimeZone(b'Europe/Moscow')
         board = self.store.board_action('Разработка / Версия 1')
         other = self.store.board_action('Разработка / Версия 2')
         self.grant_all(board)
@@ -1716,8 +1719,10 @@ assert window.isVisible()
             wait_for(lambda: not window.bugzilla_loading)
             prompt.assert_not_called()
         search.assert_called_once_with(url, 'Разработка', 'Версия 1', roster,
-                                       login='redmine-user@example.test', password='пример-пароля', summary={})
-        deadlines.assert_called_once_with(url, {'42', '142'}, login='redmine-user@example.test', password='пример-пароля')
+                                       login='redmine-user@example.test', password='пример-пароля', summary={},
+                                       deadline_zone=deadline_zone)
+        deadlines.assert_called_once_with(url, {'42', '142'}, login='redmine-user@example.test', password='пример-пароля',
+                                          deadline_zone=deadline_zone)
         window.refresh()
         wait_for(lambda: '42' in window.bugzilla_page.linked)
 
@@ -1780,7 +1785,8 @@ assert window.isVisible()
             wait_for(lambda: not reopened.bugzilla_loading)
         prompt.assert_called_once_with('colleague@example.test', None, 'bulk')
         refresh.assert_called_once_with(url, 'Разработка', 'Версия 1', roster,
-                                        login='colleague@example.test', password='пример-пароля', summary={})
+                                        login='colleague@example.test', password='пример-пароля', summary={},
+                                        deadline_zone=deadline_zone)
         self.assertEqual(reopened.bugzilla_page.snapshot, tuple(updated.values()))
         self.assertEqual(reopened.bugzilla_page.mine.topLevelItemCount(), 0)
         from PyQt5.QtGui import QDesktopServices

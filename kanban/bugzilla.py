@@ -1,7 +1,7 @@
 """Read one Bugzilla bug and return its data as JSON."""
 from base64 import b64encode
 from contextlib import closing
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from gzip import GzipFile
 from http.client import HTTPConnection, HTTPException, HTTPSConnection
 import json
@@ -156,7 +156,7 @@ def assignee_initials(bug):
     return ''.join(part[0].upper() for part in re.findall(r'[^\W\d_]+', name)[:2])
 
 
-def card_fields(bug):
+def card_fields(bug, *, deadline_zone=None):
     card = {key: bug.get(key) for key in ('id', 'summary', 'cf_event_1', 'cf_cr_num')}
     detail = bug.get('assigned_to_detail')
     if not isinstance(detail, dict):
@@ -167,7 +167,7 @@ def card_fields(bug):
         card['assigned_to'] = assignee.strip()
     if isinstance(name, str) and name.strip():
         card['assigned_to_name'] = name.strip()
-    deadline = deadline_value(bug.get(DEADLINE_FIELD))
+    deadline = deadline_value(bug.get(DEADLINE_FIELD), deadline_zone)
     if deadline:
         card[DEADLINE_FIELD] = deadline
     for key in ('status', 'creation_time', 'last_change_time'):
@@ -183,12 +183,12 @@ def summary_fields(bug):
             'status': card.get('status')}
 
 
-def board_card(raw, number, employees):
+def board_card(raw, number, employees, *, deadline_zone=None):
     names, excluded = employee_scope(employees)
     for bug in json.loads(raw)['bugs']:
         if (isinstance(bug, dict) and str(bug.get('id')) == number
                 and not is_closed(bug) and matches_employee(bug, names, excluded)):
-            return card_fields(bug)
+            return card_fields(bug, deadline_zone=deadline_zone)
     return None
 
 
@@ -305,7 +305,7 @@ def add_bug_comment(url, bug_id, comment, *, login, password):
 EDITABLE_FIELDS = ('cf_event_1', DEADLINE_FIELD, 'cf_cr_num', 'assigned_to', 'status', 'resolution')
 
 
-def read_bug_details(url, bug_id, *, login, password):
+def read_bug_details(url, bug_id, *, login, password, deadline_zone=None):
     number = bug_number(bug_id)
     parts = parse_url(url)
     params = {'ids': [number]}
@@ -318,11 +318,14 @@ def read_bug_details(url, bug_id, *, login, password):
                                         login, password, number)
                     for row in response_list(extra, 'bugs'):
                         if str(row.get('id')) == number and DEADLINE_FIELD in row:
-                            return {**bug, DEADLINE_FIELD: row[DEADLINE_FIELD]}
+                            bug = {**bug, DEADLINE_FIELD: row[DEADLINE_FIELD]}
+                            break
                 except BugzillaAuthError:
                     raise
                 except BugzillaError:
                     pass
+            if deadline_zone is not None and DEADLINE_FIELD in bug:
+                bug = {**bug, DEADLINE_FIELD: deadline_value(bug[DEADLINE_FIELD], deadline_zone)}
             return bug
     raise BugzillaError(f'Bugzilla не вернула данные бага #{number}.')
 
@@ -536,28 +539,40 @@ def update_bug_fields(url, bug_id, fields, *, login, password, comment=''):
     raise BugzillaError('Bugzilla не подтвердила сохранение бага.')
 
 
-def deadline_value(value):
+def deadline_value(value, zone=None):
     if isinstance(value, client.DateTime):
         value = value.value
-    day = re.split(r'[T ]', str(value or '').strip(), maxsplit=1)[0]
+    stamp = str(value or '').strip()
+    day, *time = re.split(r'[T ]', stamp, maxsplit=1)
     if day in ('', '0000-00-00', '00000000'):
         return ''
     if len(day) == 8 and day.isascii() and day.isdecimal():
         day = f'{day[:4]}-{day[4:6]}-{day[6:]}'
     try:
-        return date.fromisoformat(day).isoformat()
+        day = date.fromisoformat(day).isoformat()
     except ValueError:
+        return day
+    if zone is None or not time:
+        return day
+    from PyQt5.QtCore import QDateTime
+    try:
+        value = datetime.fromisoformat(day + 'T' + time[0].replace('Z', '+00:00'))
+        if value.tzinfo is None:
+            value = value.replace(tzinfo=timezone.utc)
+        converted = QDateTime.fromSecsSinceEpoch(int(value.timestamp()), zone)
+        return converted.date().toString('yyyy-MM-dd') if converted.isValid() else day
+    except (ValueError, OverflowError, OSError):
         return day
 
 
-def valid_deadline(value):
+def valid_deadline(value, zone=None):
     try:
-        return date.fromisoformat(deadline_value(value)).isoformat()
+        return date.fromisoformat(deadline_value(value, zone)).isoformat()
     except ValueError:
         return ''
 
 
-def read_linked_deadlines(url, numbers, *, login, password):
+def read_linked_deadlines(url, numbers, *, login, password, deadline_zone=None):
     parts = parse_url(url)
     numbers = sorted({bug_number(number) for number in numbers}, key=int)
     deadlines = {}
@@ -571,7 +586,7 @@ def read_linked_deadlines(url, numbers, *, login, password):
         for bug in response_list(result, 'bugs'):
             number = bug_number(bug['id'])
             if number in requested and not is_closed(bug):
-                if deadline := valid_deadline(bug.get(DEADLINE_FIELD)):
+                if deadline := valid_deadline(bug.get(DEADLINE_FIELD), deadline_zone):
                     deadlines[number] = deadline
     return deadlines
 
@@ -585,17 +600,17 @@ def latest_linked_deadline(references, snapshot):
                 for number in numbers), default='')
 
 
-def require_deadline_confirmation(expected, response, current):
+def require_deadline_confirmation(expected, response, current, *, deadline_zone=None):
     if DEADLINE_FIELD in current:
-        if deadline_value(current[DEADLINE_FIELD]) == expected:
+        if deadline_value(current[DEADLINE_FIELD], deadline_zone) == expected:
             return
         raise BugzillaError('Bugzilla вернула другой срок после сохранения. Проверьте поле «Срок» на странице бага.')
     change = (response.get('changes') or {}).get(DEADLINE_FIELD) or {}
-    if 'added' not in change or deadline_value(change['added']) != expected:
+    if 'added' not in change or deadline_value(change['added'], deadline_zone) != expected:
         raise BugzillaError('Bugzilla не подтвердила новый срок. Проверьте дату на странице бага перед повтором.')
 
 
-def search_board_bugs(url, project, board, employees, *, login, password, summary=None):
+def search_board_bugs(url, project, board, employees, *, login, password, summary=None, deadline_zone=None):
     names, excluded = employee_scope(employees)
     if not names:
         if excluded:
@@ -633,11 +648,11 @@ def search_board_bugs(url, project, board, employees, *, login, password, summar
                 if summary is not None:
                     summary[number] = summary_fields(bug)
                 if not is_closed(bug) and matches_employee(bug, names):
-                    cards[number] = card_fields(bug)
+                    cards[number] = card_fields(bug, deadline_zone=deadline_zone)
     return dict(sorted(cards.items(), key=lambda item: (len(item[0]), item[0])))
 
 
-def refresh_board_bugs(url, numbers, employees, *, login, password, keep_unavailable=None):
+def refresh_board_bugs(url, numbers, employees, *, login, password, keep_unavailable=None, deadline_zone=None):
     parts = parse_url(url)
     names, excluded = employee_scope(employees)
     if not names and excluded:
@@ -664,7 +679,7 @@ def refresh_board_bugs(url, numbers, employees, *, login, password, keep_unavail
         for bug in response_list(response, 'bugs'):
             number = bug_number(bug['id'])
             if number in requested and not is_closed(bug) and matches_employee(bug, names, excluded):
-                cards[number] = card_fields(bug)
+                cards[number] = card_fields(bug, deadline_zone=deadline_zone)
     return cards
 
 

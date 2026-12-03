@@ -62,17 +62,22 @@ class BugzillaTest(unittest.TestCase):
 
     @patch('kanban.bugzilla.xml_request')
     def test_reads_only_dates_for_linked_bugs_and_skips_closed_or_invalid(self, request):
+        from PyQt5.QtCore import QTimeZone
+
         request.return_value = {'bugs': [
-            {'id': 42, 'status': 'Открыто', 'cf_time_limit': '20261230'},
+            {'id': 42, 'status': 'Открыто', 'cf_time_limit': client.DateTime('20261203T21:00:00')},
             {'id': 43, 'status': 'Закрыто', 'cf_time_limit': '2027-01-15'},
             {'id': 44, 'cf_time_limit': '0000-00-00'},
+            {'id': 45, 'cf_time_limit': '2026-12-03T20:59:59Z'},
             {'id': 99, 'cf_time_limit': '2027-01-16'},
         ]}
         url = 'https://bugs.example.test'
-        self.assertEqual(bugzilla.read_linked_deadlines(url, {'42', '43', '44'}, login='user', password='sample'),
-                         {'42': '2026-12-30'})
+        zone = QTimeZone(b'Europe/Moscow')
+        self.assertEqual(bugzilla.read_linked_deadlines(
+            url, {'42', '43', '44', '45'}, login='user', password='sample', deadline_zone=zone),
+            {'42': '2026-12-04', '45': '2026-12-03'})
         request.assert_called_once_with(bugzilla.parse_url(url), 'Bug.get', {
-            'ids': ['42', '43', '44'], 'permissive': True, 'include_fields': ['id', 'status', 'cf_time_limit'],
+            'ids': ['42', '43', '44', '45'], 'permissive': True, 'include_fields': ['id', 'status', 'cf_time_limit'],
         }, 'user', 'sample')
 
     @patch('kanban.bugzilla.xml_request')
@@ -122,6 +127,8 @@ class BugzillaTest(unittest.TestCase):
         self.assertEqual(params[0]['cf_time_limit'], '2026-12-30')
 
     def test_deadline_requires_confirmation_from_upstream(self):
+        from PyQt5.QtCore import QTimeZone
+
         self.assertEqual(bugzilla.deadline_value(None), bugzilla.deadline_value(''))
         date = '2026-12-30'
         response = {'changes': {'cf_time_limit': {'added': date}}}
@@ -129,6 +136,12 @@ class BugzillaTest(unittest.TestCase):
         bugzilla.require_deadline_confirmation(date, response, {'deadline': '2030-01-01'})
         bugzilla.require_deadline_confirmation(date, {}, {'cf_time_limit': date})
         bugzilla.require_deadline_confirmation(date, {}, {'cf_time_limit': client.DateTime('20261230T14:25:00')})
+        moscow = QTimeZone(b'Europe/Moscow')
+        utc = QTimeZone.utc()
+        midnight = {'cf_time_limit': '2026-12-03T21:00:00Z'}
+        bugzilla.require_deadline_confirmation('2026-12-04', {}, midnight, deadline_zone=moscow)
+        bugzilla.require_deadline_confirmation('2026-12-03', {}, midnight, deadline_zone=utc)
+        bugzilla.require_deadline_confirmation('2026-12-04', {}, {'cf_time_limit': '2026-12-04'}, deadline_zone=moscow)
         bugzilla.require_deadline_confirmation('', {}, {'cf_time_limit': '0000-00-00 00:00:00'})
         with self.assertRaisesRegex(bugzilla.BugzillaError, 'не подтвердила'):
             bugzilla.require_deadline_confirmation(date, {}, {})
@@ -300,12 +313,14 @@ class BugzillaTest(unittest.TestCase):
 
     @patch('kanban.bugzilla.HTTPSConnection')
     def test_bulk_search_resolves_exact_products_and_versions_and_verifies_all_substrings(self, connect):
+        from PyQt5.QtCore import QTimeZone
+
         response = connect.return_value.getresponse.return_value.__enter__.return_value
         response.status = 200
         response.getheader.return_value = ''
         bug = {'id': 42, 'product': 'Система ПРОЕКТ', 'version': '2.0-218 И-01',
                'assigned_to': 'ANNA@example.test', 'summary': 'Подходящий', 'cf_event_1': 'Проверить',
-               'cf_cr_num': 7, 'cf_time_limit': '2026-12-28T00:00:00'}
+               'cf_cr_num': 7, 'cf_time_limit': '2026-12-27T21:00:00Z'}
         replies = [
             {'ids': [1, 2]},
             {'products': [{'name': 'Система ПРОЕКТ', 'versions': [{'name': '2.0-218 И-01'}, {'name': '2.0-219'},
@@ -314,13 +329,15 @@ class BugzillaTest(unittest.TestCase):
             {'bugs': [bug, dict(bug, id=43, product='Другая система'), dict(bug, id=44, version='2.0-219'),
                       dict(bug, id=45, assigned_to=''),
                       dict(bug, id=47, status='закрыто', creation_time='2026-01-31T21:00:00Z')]},
-            {'bugs': [dict(bug, id=46, version='2.0-218 И-02', assigned_to='bob@example.test')]},
+            {'bugs': [dict(bug, id=46, version='2.0-218 И-02', assigned_to='bob@example.test',
+                           cf_time_limit='2026-12-27T20:59:59Z')]},
         ]
         response.read.side_effect = [client.dumps((reply,), methodresponse=True, encoding='utf-8').encode()
                                      for reply in replies]
         summary = {}
         cards = bugzilla.search_board_bugs('https://bugs.example.test/bugzilla', 'Проект', '2.0-218', ['anna', 'BOB'],
-                                          login='user@example.test', password='sample', summary=summary)
+                                          login='user@example.test', password='sample', summary=summary,
+                                          deadline_zone=QTimeZone(b'Europe/Moscow'))
         self.assertEqual(set(cards), {'42', '46'})
         self.assertEqual(set(summary), {'42', '45', '46', '47'})
         self.assertIsNone(summary['45']['assignee'])
@@ -328,6 +345,7 @@ class BugzillaTest(unittest.TestCase):
         self.assertEqual(summary['47']['created_at'], '2026-01-31T21:00:00Z')
         self.assertEqual(cards['42'], {'id': 42, 'summary': 'Подходящий', 'cf_event_1': 'Проверить', 'cf_cr_num': 7,
                                        'assigned_to': 'ANNA@example.test', 'cf_time_limit': '2026-12-28'})
+        self.assertEqual(cards['46']['cf_time_limit'], '2026-12-27')
         calls = []
         for request in connect.return_value.request.call_args_list:
             self.assertEqual(request.args, ('POST', '/bugzilla/xmlrpc.cgi'))

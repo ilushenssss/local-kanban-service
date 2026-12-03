@@ -1100,11 +1100,11 @@ class Store:
                       (json.dumps({'finished': time.time()}), f'auto_refresh_run:{service}'))
             c.commit()
 
-    def timezone(self):
+    def timezone(self, *, default='UTC'):
         with self.connection() as c:
             self.actor(c)
             row = c.execute("SELECT value FROM settings WHERE key='timezone'").fetchone()
-            return row[0] if row else 'UTC'
+            return row[0] if row else default
 
     def set_timezone(self, name):
         from PyQt5.QtCore import QTimeZone
