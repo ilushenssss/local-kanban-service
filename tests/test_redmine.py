@@ -473,12 +473,16 @@ class RedmineTest(unittest.TestCase):
         ]
         self.assertEqual(issue_references(fields), {
             'basis': ['СП-23578', 'СП-71042  СП-65243', 'СП-49618'],
-            'bugs': ['48316', '70245', '61428\t89537'],
+            'bugs': ['48316', '70245', '61428', '89537'],
         })
         self.assertEqual(issue_references([{'name': '№ bz', 'value': ' ,\n '}]), {'bugs': []})
         self.assertEqual(issue_references([
             {'name': '№ BZ', 'value': ['42，43, 44', '45\u202846', '47 48', 49]},
-        ]), {'bugs': ['42', '43', '44', '45', '46', '47 48', '49']})
+        ]), {'bugs': ['42', '43', '44', '45', '46', '47', '48', '49']})
+        self.assertEqual(issue_references([{
+            'name': '№ bz',
+            'value': '51&#44; 52; (https://bug2.example.test:8443/show_bug.cgi?id=053#c9) / BZ #54, 054',
+        }]), {'bugs': ['51', '52', '53', '54']})
         for value, expected in [(1, 'Да'), ('1', 'Да'), (0, 'Нет'), ('0', 'Нет'),
                                 (' Да ', 'Да'), ('НЕТ', 'Нет'), ('', None), (None, None), (2, None)]:
             with self.subTest(value=value):

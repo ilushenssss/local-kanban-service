@@ -1614,6 +1614,7 @@ assert window.isVisible()
         from datetime import date, timedelta
         from PyQt5.QtCore import QTimeZone
         from kanban.bugzilla import BugzillaAuthError, BugzillaEmployees
+        from kanban.cards import BUG_CHIPS_PER_ROW, CHIP_GAP
         from kanban.installation import save_folder
 
         base = Path(self.tmp.name)
@@ -1706,7 +1707,8 @@ assert window.isVisible()
                                                         'assigned_to': 'ANNA@example.test'},))
         column = self.store.columns(board)[0]['name']
         self.store.link_redmine_issue(board, 27001, 'ТИ со ссылкой', column, column,
-                                      tracker_name='ТИ-1', issue_references={'bugs': ['142， BZ #00042']})
+                                      tracker_name='ТИ-1', issue_references={
+                                          'bugs': ['https://bugs.example.test:8443/show_bug.cgi?id=142#c9; BZ #00042']})
         bulk = {'42': window.bugzilla_page.snapshot[0], '4': {
             'id': 4, 'summary': 'Свободный баг', 'cf_event_1': 'Проверить', 'cf_cr_num': 'ТИ-2',
         }}
@@ -1746,13 +1748,22 @@ assert window.isVisible()
         wait_for(lambda: not window.loading and window.last_snapshot[0] == 'board')
         items = [cards.item(i) for cards in window.card_lists for i in range(cards.count())]
         self.assertEqual({item.data(Qt.UserRole)['redmine_id']: item.data(Qt.UserRole)['linked_bugs']
-                          for item in items}, {27001: ['BZ #00042'], 27002: ['4']})
+                          for item in items}, {27001: ['42'], 27002: ['4']})
         linked_ti = next(item for item in items if item.data(Qt.UserRole)['redmine_id'] == 27001)
-        self.assertEqual(linked_ti.data(Qt.UserRole)['issue_references']['bugs'], ['142', 'BZ #00042'])
+        task = linked_ti.data(Qt.UserRole)
+        self.assertEqual(task['issue_references']['bugs'], ['142', '42'])
         self.assertIn(expected_deadline, linked_ti.toolTip())
         self.assertEqual(linked_ti.data(Qt.UserRole)['bug_deadline_tone'], 'green')
         self.assertEqual(linked_ti.data(Qt.UserRole)['mismatched_bugs'], {'142': 'ТИ-9'})
         column_cards = linked_ti.listWidget()
+        option = column_cards.viewOptions()
+        option.rect = column_cards.visualItemRect(linked_ti)
+        span = (option.rect.width() - 28 - CHIP_GAP * (BUG_CHIPS_PER_ROW - 1)) // BUG_CHIPS_PER_ROW
+        delegate = column_cards.itemDelegate()
+        for index, number in enumerate(('142', '42')):
+            x = option.rect.left() + 16 + index * (span + CHIP_GAP)
+            self.assertTrue(any(delegate.linked_fact(task, option, QPoint(x, y)) == ('bug', number)
+                                for y in range(option.rect.top(), option.rect.bottom(), 4)))
         self.assertTrue(column_cards.bug_alert_timer.isActive())
         phase = column_cards.bug_alert_phase
         wait_for(lambda: column_cards.bug_alert_phase != phase)

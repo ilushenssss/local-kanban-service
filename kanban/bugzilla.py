@@ -3,12 +3,13 @@ from base64 import b64encode
 from contextlib import closing
 from datetime import date, datetime, timezone
 from gzip import GzipFile
+from html import unescape
 from http.client import HTTPConnection, HTTPException, HTTPSConnection
 import json
 import re
 from socket import timeout as SocketTimeout
 from typing import NamedTuple, Tuple
-from urllib.parse import quote, urlsplit
+from urllib.parse import parse_qs, quote, urlsplit
 from xml.parsers.expat import ExpatError
 from xmlrpc import client
 import zlib
@@ -75,8 +76,31 @@ def bug_number(value):
     return number
 
 
+BUG_REFERENCE_TOKEN = re.compile(r'https?://[^\s,，、;"<>]+|[0-9]+', re.IGNORECASE)
+
+
+def reference_numbers(value):
+    numbers = []
+    for token in BUG_REFERENCE_TOKEN.findall(unescape(value)):
+        if token.isdecimal():
+            candidates = [token]
+        else:
+            try:
+                url = urlsplit(token.rstrip(')]}.'))
+            except ValueError:
+                continue
+            if url.path.rstrip('/').endswith('/show_bug.cgi'):
+                candidates = parse_qs(url.query).get('id', [])
+            else:
+                match = re.search(r'/rest/bug/([0-9]+)/?$', url.path)
+                candidates = [match[1]] if match else []
+        numbers.extend(number.lstrip('0') for number in candidates
+                       if number.isascii() and number.isdecimal() and number.lstrip('0'))
+    return tuple(dict.fromkeys(numbers))
+
+
 def reference_ids(value):
-    return {number.lstrip('0') for number in re.findall(r'[0-9]+', value)}
+    return set(reference_numbers(value))
 
 
 def is_closed(bug):

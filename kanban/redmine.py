@@ -1,9 +1,10 @@
 """Redmine access through the current TeamSync session."""
 from datetime import date
-
+from html import unescape
 import re
-
 from urllib.parse import urlsplit
+
+from .bugzilla import reference_numbers
 
 
 class RedmineError(ValueError):
@@ -87,12 +88,25 @@ def basis_number(value):
 
 CHECK_SHEET_FIELD = 'Лист проверки оформлен?'
 BUG_REFERENCE_SEPARATOR = re.compile(r'[,，﹐、､،\r\n\x85\u2028\u2029]+')
+SINGLE_BUG_REFERENCE = re.compile(r'(?:(?:bz|bug|баг)\s*)?\s*[#№]?\s*[0-9]+', re.IGNORECASE)
 
 
 def bug_reference_values(value):
     values = value if isinstance(value, list) else [value]
-    return [part.strip() for entry in values if isinstance(entry, str) or type(entry) is int
-            for part in BUG_REFERENCE_SEPARATOR.split(str(entry)) if part.strip()]
+    parts = (part.strip() for entry in values if isinstance(entry, str) or type(entry) is int
+             for part in BUG_REFERENCE_SEPARATOR.split(unescape(str(entry))) if part.strip())
+    references, seen = [], set()
+    for part in parts:
+        numbers = reference_numbers(part)
+        if not numbers:
+            references.append(part)
+        elif len(numbers) == 1 and SINGLE_BUG_REFERENCE.fullmatch(part):
+            if numbers[0] not in seen:
+                references.append(part)
+        else:
+            references.extend(number for number in numbers if number not in seen)
+        seen.update(numbers)
+    return references
 
 
 def issue_references(fields):

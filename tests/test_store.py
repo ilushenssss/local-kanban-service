@@ -341,7 +341,7 @@ class StoreTest(unittest.TestCase):
         for issue_id, bugs in ((49, ['BZ #0041, 42', '43，44', '45 46']), (50, '51, 52')):
             self.s.link_redmine_issue(board, issue_id, 'Документ', 'Проект ТИ', 'Проект ТИ',
                                       issue_references={'bugs': bugs})
-        expected = {49: ['BZ #0041', '42', '43', '44', '45 46'], 50: ['51', '52']}
+        expected = {49: ['BZ #0041', '42', '43', '44', '45', '46'], 50: ['51', '52']}
         cards = self.s.board_snapshot(board, {}, 'board')[3]
         self.assertEqual({card['issue_id']: card['issue_references']['bugs'] for card in cards}, expected)
         self.assertEqual({task['issue_id']: task['issue_references']['bugs'] for task in self.s.redmine_tasks(board)},
