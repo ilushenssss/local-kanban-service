@@ -34,6 +34,11 @@ def bug_deadline_text(task):
     return 'Срок по багам: ' + (date_text(deadline) if deadline else '—')
 
 
+def uot_deadline_lines(task):
+    return [f'УОТ · {date_text(entry["due_date"])} · {entry["title"]}'
+            for entry in task.get('uot_tasks', ()) if entry['due_date']]
+
+
 def bug_mismatch_text(number, value):
     return f'Баг #{number} привязан в Bugzilla к другому ТИ: {value}'
 
@@ -150,7 +155,8 @@ class CardDelegate(QStyledItemDelegate):
                     reference_height += REFERENCE_LABEL_HEIGHT + chip_rows(bugs, BUG_CHIPS_PER_ROW) * CHIP_PITCH
             title_height = 2 * QFontMetrics(redmine_title_font(option.font)).lineSpacing()
             coding_height = len(kris_coding_lines(task.get('kris_progress'))) * CHIP_PITCH
-            return QSize(222, 76 + title_height + reference_height + approval_height + coding_height + CHIP_PITCH)
+            deadline_height = (1 + len(uot_deadline_lines(task))) * CHIP_PITCH
+            return QSize(222, 76 + title_height + reference_height + approval_height + coding_height + deadline_height)
         height = card_height(task, QFontMetrics(title_font(option.font)))
         if index.data(EXPANDED_ROLE):
             width = max(220, self.parent().viewport().width() - 32)
@@ -491,6 +497,9 @@ class CardDelegate(QStyledItemDelegate):
         palette = STICKERS[DEPARTMENT_PALETTE[tone]] if tone in DEPARTMENT_PALETTE else None
         chip(deadline, QRect(x, y, coding_width(deadline, width), CHIP_HEIGHT), palette=palette)
         y += CHIP_PITCH
+        for line in uot_deadline_lines(task):
+            chip(line, QRect(x, y, coding_width(line, width), CHIP_HEIGHT))
+            y += CHIP_PITCH
         text('КРИС ТИ', x, y, width-106)
         text(kris_progress_text(progress), x+width-100, y, 100, align=Qt.AlignRight)
         track = QRectF(x, y+19, width, 5)
@@ -738,6 +747,8 @@ def set_card_data(item, task, count):
         for number, status in task['issue_references'].get('basis_statuses', {}).items():
             summary += '\n{}: {}'.format(number, status or 'Задача не найдена')
         summary += '\n' + bug_deadline_text(task)
+        for line in uot_deadline_lines(task):
+            summary += '\n' + line
         if task.get('show_ti_details', True):
             for number, value in sorted(task.get('mismatched_bugs', {}).items(), key=lambda entry: int(entry[0])):
                 summary += '\n' + bug_mismatch_text(number, value)

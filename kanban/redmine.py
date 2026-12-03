@@ -469,9 +469,10 @@ def read_uot_issues(client, project_id):
     from redminelib.exceptions import AuthError
 
     tasks = {}
+    relations = {}
     people = {}
     try:
-        for issue in client.issue.filter(project_id=project_id, status_id='*'):
+        for issue in client.issue.filter(project_id=project_id, status_id='*', include='relations'):
             data = issue.raw()
             if (data.get('project') or {}).get('id') != project_id:
                 continue
@@ -507,6 +508,9 @@ def read_uot_issues(client, project_id):
                     'progress': data.get('done_ratio'),
                 },
             }
+            if 'relations' in data:
+                relations[data['id']] = data['relations'] or []
+        link_uot_issues(client, tasks, relations)
     except AuthError:
         raise RedmineAuthError('Сеанс Redmine недействителен. Войдите заново.') from None
     except RedmineError:
@@ -902,6 +906,53 @@ def issue_label(tracker_name, issue_id, kris_progress=None):
 
 TI_NUMBER = re.compile(r'\bти\s*[-‑–—]\s*([0-9]+)(?:[-‑–—][0-9]{2}(?![0-9]))?(?:\s*[рp]\.?\s*([0-9]+))?',
                        re.IGNORECASE)
+
+
+def ti_numbers(title):
+    return {(int(match[1]), int(match[2] or 0)) for match in TI_NUMBER.finditer(title or '')}
+
+
+def link_uot_issues(client, tasks, relations):
+    from redminelib.exceptions import ForbiddenError, ResourceNotFoundError
+
+    named = {issue_id: keys for issue_id, task in tasks.items() if (keys := ti_numbers(task['title']))}
+    neighbors = {}
+    pending = list(named)
+    visited = set(named)
+    while pending:
+        issue_id = pending.pop()
+        if issue_id not in relations:
+            try:
+                relations[issue_id] = client.issue.get(issue_id, include='relations').raw().get('relations') or []
+            except (ForbiddenError, ResourceNotFoundError):
+                relations[issue_id] = []
+        for relation in relations[issue_id]:
+            first, second = relation.get('issue_id'), relation.get('issue_to_id')
+            other = second if first == issue_id else first if second == issue_id else None
+            if other not in tasks or other == issue_id:
+                continue
+            neighbors.setdefault(issue_id, set()).add(other)
+            neighbors.setdefault(other, set()).add(issue_id)
+            if other not in visited:
+                visited.add(other)
+                pending.append(other)
+
+    for issue_id, keys in named.items():
+        tasks[issue_id]['ti_keys'] = sorted(keys)
+    remaining = visited - named.keys()
+    while remaining:
+        component = [remaining.pop()]
+        keys = set()
+        for issue_id in component:
+            for other in neighbors[issue_id]:
+                if other in named:
+                    keys.update(named[other])
+                elif other in remaining:
+                    remaining.remove(other)
+                    component.append(other)
+        if len(keys) == 1:
+            for issue_id in component:
+                tasks[issue_id]['ti_keys'] = sorted(keys)
 
 
 def ti_sort_key(task):

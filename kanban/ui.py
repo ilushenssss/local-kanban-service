@@ -4729,6 +4729,39 @@ class MainWindow(QMainWindow, Async):
                 for child in references['children']:
                     children_panel.addWidget(ti_text('#{} {} · {}'.format(child['id'], child['title'], child['status'] or '—')))
 
+            uot_page = QWidget()
+            uot_layout = QVBoxLayout(uot_page)
+            uot_layout.setAlignment(Qt.AlignTop)
+            ti_page(tabs, 'УОТ', uot_page)
+            for entry in current.get('uot_tasks', ()):
+                panel = ti_panel(uot_layout, f'#{entry["id"]} · {entry["title"]}')
+                fields = [
+                    ('Статус', entry['status']),
+                    ('Исполнитель', entry['assignee']),
+                    ('Начало', date_text(entry.get('start_date'))),
+                    ('Срок', date_text(entry['due_date'])),
+                    ('Приоритет', entry.get('priority')),
+                    ('Проект', entry.get('project')),
+                    ('Тип задачи', entry.get('tracker')),
+                    ('Автор', entry.get('author')),
+                ]
+                if entry.get('progress') is not None:
+                    fields.append(('Готовность', f'{entry["progress"]}%'))
+                fields.extend((caption, date_text(entry[key], True, self.timezone))
+                              for caption, key in (('Создано', 'created_at'), ('Изменено', 'updated_at'),
+                                                   ('Закрыто', 'closed_at')) if entry.get(key))
+                for caption, value in fields:
+                    panel.addWidget(ti_text(f'{caption} · {value or "—"}'))
+                description = ti_text(entry.get('description') or 'В Redmine нет описания.')
+                description.setTextInteractionFlags(Qt.TextSelectableByMouse)
+                panel.addWidget(description)
+                if self.redmine_url:
+                    url = f'{self.redmine_url.rstrip("/")}/issues/{entry["id"]}'
+                    button('Открыть в Redmine', lambda _=False, target=url: QDesktopServices.openUrl(QUrl(target)),
+                           panel, 'quiet')
+            if not current.get('uot_tasks'):
+                uot_layout.addWidget(ti_text('Нет доступных связанных задач УОТ.', 'Muted'))
+
             approvals = current['approvals']
             approval_panel = ti_panel(overview.work, 'Согласования по отделам')
             for approval in approvals:
@@ -4773,7 +4806,7 @@ class MainWindow(QMainWindow, Async):
             dialog.deleteLater()
 
         self.work(lambda: self.store.redmine_tasks(task['board_id'], issue_id=task['redmine_id'],
-                                                   include_archived=True, include_bug_deadline=True), done)
+                                                   include_archived=True, include_bug_deadline=True, include_uot=True), done)
 
     def save_ti_status(self, dialog, task, target, column, completed):
         board_id, issue_id = task['board_id'], task['issue_id']

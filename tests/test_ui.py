@@ -3352,7 +3352,7 @@ assert window.isVisible()
         QTest.mouseClick(admin.uot_refresh_button, Qt.LeftButton)
         wait_for(lambda: not admin.loading and 'без статуса' in admin.uot_board.columns)
         self.assertIn('Пропущено без однозначного исполнителя: 2', admin.status.text())
-        client.issue.filter.assert_called_once_with(project_id=42, status_id='*')
+        client.issue.filter.assert_called_once_with(project_id=42, status_id='*', include='relations')
         client.group.get.assert_not_called()
         self.assertEqual([call.args for call in client.user.get.call_args_list], [(1,), (2,), (3,), (4,)])
         self.assertIs(admin.uot_views.currentWidget(), admin.uot_board)
@@ -3506,12 +3506,25 @@ assert window.isVisible()
             {'department': '8 КБ', 'status': 'Нет'},
             {'department': 'Длинное название отдела согласования', 'status': 'Да'},
         ]
-        self.store.link_redmine_issue(board, 42, 'Карточка ТИ', 'Проект ТИ', 'Проект ТИ', approvals=approvals)
+        self.store.link_redmine_issue(board, 42, 'ТИ-0028-26 р.4', 'Проект ТИ', 'Проект ТИ', approvals=approvals)
+        url = 'https://redmine.example.test'
+        project = {'id': 17, 'name': 'УОТ'}
+        self.store.set_redmine_settings(url, {})
+        self.store.set_uot_project(project)
+        self.store.save_user('tester', 'Анна Соколова', self.store.profile()['id'])
+        self.store.save_uot_tasks(project, None, url, [
+            {'id': 101, 'title': 'Разработать проект ТИ-0028р4', 'name': 'Анна Соколова', 'assignee_id': 1,
+             'status': 'В работе', 'due_date': '2026-12-10', 'details': {'description': 'Текст поручения УОТ'}},
+        ])
         with patch('kanban.ui.Store', return_value=self.store):
             window = MainWindow(str(self.store.folder))
             self.windows.append(window)
             window.show()
             wait_for(lambda: not window.loading and board in window.board_items)
+        window.select_tree_board(window.board_items[board], 0)
+        wait_for(lambda: not window.loading and window.board_id == board and window.card_lists[0].count() == 1)
+        self.assertIn('УОТ · 10.12.2026 · Разработать проект ТИ-0028р4', window.card_lists[0].item(0).toolTip())
+        self.assertFalse(window.card_lists[0].grab().isNull())
         opened = []
 
         def inspect(dialog):
@@ -3521,7 +3534,7 @@ assert window.isVisible()
             tabs = dialog.findChild(QTabWidget, 'TiDetailTabs')
             self.assertEqual(tabs.currentIndex(), 0)
             self.assertEqual([tabs.tabText(index).partition(' (')[0] for index in range(tabs.count())],
-                             ['Обзор', 'Подзадачи'])
+                             ['Обзор', 'Подзадачи', 'УОТ'])
             page = tabs.widget(0)
             panels = {label.text(): label.parentWidget() for label in page.findChildren(QLabel, 'SectionTitle')}
             deadline_panel = panels['Ближайшие сроки']
@@ -3536,6 +3549,11 @@ assert window.isVisible()
             self.assertGreater(chips[-1].y(), chips[0].y() + chips[0].height())
             for chip in chips:
                 self.assertLessEqual(chip.fontMetrics().horizontalAdvance(chip.text()), chip.contentsRect().width())
+            tabs.setCurrentIndex(2)
+            texts = [label.text() for label in tabs.currentWidget().findChildren(QLabel)]
+            self.assertIn('#101 · Разработать проект ТИ-0028р4', texts)
+            self.assertIn('Срок · 10.12.2026', texts)
+            self.assertIn('Текст поручения УОТ', texts)
             opened.append(True)
             return QDialog.Accepted
 

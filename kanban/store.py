@@ -13,7 +13,7 @@ import time
 import uuid
 
 from . import bugzilla
-from .redmine import (TI_NUMBER, basis_number, bug_reference_values, issue_label, status_key, ti_bug_deadline_tone, ti_column_name,
+from .redmine import (TI_NUMBER, basis_number, bug_reference_values, issue_label, status_key, ti_bug_deadline_tone, ti_column_name, ti_numbers,
                       ti_sort_key, uot_cancelled, uot_name_key, validate_url)
 
 
@@ -831,7 +831,8 @@ class Store:
                     details = task.get('details') or {}
                     card.update(start_date=details.get('start_date', ''), tracker=details.get('tracker', ''),
                                 assignee=task.get('assignee_label') or task.get('name') or '',
-                                priority=task.get('priority', ''), closed_at=task.get('closed_at', ''))
+                                priority=task.get('priority', ''), closed_at=task.get('closed_at', ''),
+                                ti_keys=task.get('ti_keys', sorted(ti_numbers(task['title']))))
                     by_login.setdefault(login, []).append(card)
                     if details:
                         details_by_login.setdefault(login, {})[str(task['id'])] = details
@@ -876,6 +877,39 @@ class Store:
                "JOIN settings s ON s.key='uot_tasks:' || u.login WHERE u.restricted=0")
         for row in c.execute(sql if sector_head else sql + ' AND u.id=?', () if sector_head else (actor['id'],)):
             yield row, [card for card in json.loads(row['value']) if not uot_cancelled(card['status'])]
+
+    def ti_uot_index(self, c, actor, *, key=None):
+        index = {}
+        for owner, cards in self.uot_task_groups(c, actor, self.uot_sector_head_in(c, actor)):
+            details = None
+            for card in cards:
+                keys = {tuple(pair) for pair in card['ti_keys']} if 'ti_keys' in card else ti_numbers(card['title'])
+                if key is not None:
+                    if key not in keys:
+                        continue
+                    keys = (key,)
+                    if details is None:
+                        row = c.execute('SELECT value FROM settings WHERE key=?',
+                                        ('uot_details:' + owner['login'],)).fetchone()
+                        details = json.loads(row[0]) if row else {}
+                    entry = {**card, **details.get(str(card['id']), {}),
+                             'assignee': card.get('assignee') or owner['display_name']}
+                else:
+                    entry = {field: card[field] for field in ('id', 'title', 'due_date')}
+                for pair in keys:
+                    index.setdefault(pair, []).append(entry)
+        for tasks in index.values():
+            tasks.sort(key=lambda task: (not task['due_date'], task['due_date'], task['id']))
+        return index
+
+    @staticmethod
+    def ti_uot_key(task):
+        missing, number, revision, *_ = ti_sort_key(task)
+        title_keys = ti_numbers(task['title'])
+        if len(title_keys) == 1:
+            title_number, title_revision = next(iter(title_keys))
+            return (title_number, title_revision or (revision if title_number == number else 0))
+        return (number, revision) if not missing else None
 
     def uot_cards_in(self, c, actor, sector_head):
         groups = list(self.uot_task_groups(c, actor, sector_head))
@@ -1898,10 +1932,11 @@ class Store:
 
         return self.write('redmine_archive', [board_id, issue_id, revision, archived], apply, request_id)
 
-    def redmine_tasks(self, board_id, *, issue_id=None, include_archived=False, include_bug_deadline=False):
+    def redmine_tasks(self, board_id, *, issue_id=None, include_archived=False, include_bug_deadline=False,
+                      include_uot=False):
         with self.connection() as c:
             c.execute('BEGIN')
-            self.require(c, 'read', board_id)
+            actor = self.require(c, 'read', board_id)
             self.active_board(c, board_id)
             basis_project = self.redmine_basis_project_in(c, board_id)
             archived = self.archived_ti_in(c, board_id)
@@ -1918,6 +1953,9 @@ class Store:
                 today = dt.date.today()
                 for task in tasks:
                     self.ti_bug_info_in(task, snapshot, column_names, today)
+            if include_uot and issue_id is not None and tasks:
+                if key := self.ti_uot_key(tasks[0]):
+                    tasks[0]['uot_tasks'] = self.ti_uot_index(c, actor, key=key).get(key, [])
             return tasks
 
     @staticmethod
@@ -2304,6 +2342,7 @@ class Store:
                                 unlinked_by_ti.setdefault(key, set()).add(number)
                     opened = {column['id'] for column in columns if status_key(column['name']) == 'ти открыто'}
                     redmine_cards = []
+                    uot_index = self.ti_uot_index(c, actor) if entries and view == 'board' else {}
                     ti_people, ti_departments = set(), set()
                     for entry in entries:
                         if (entry['issue_id'] in archived_ti) != archive_view:
@@ -2331,6 +2370,8 @@ class Store:
                                                if bugs and bugzilla.reference_ids(value) & bugs.keys()]
                         if view == 'board':
                             self.ti_bug_info_in(card, bug_snapshot, column_names, today)
+                            if uot_index:
+                                card['uot_tasks'] = uot_index.get(self.ti_uot_key(card), [])
                         if unlinked_by_ti and col not in opened:
                             missing, number, revision, *_ = ti_sort_key(card)
                             if not missing:

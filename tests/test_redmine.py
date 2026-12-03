@@ -14,6 +14,29 @@ from kanban.redmine import (APPROVAL_COLORS, department_approvals, issue_referen
 
 
 class RedmineTest(unittest.TestCase):
+    @unittest.skipUnless(find_spec('redminelib'), 'python-redmine is optional')
+    def test_uot_follows_relations_to_unnumbered_steps_and_keeps_revisions_separate(self):
+        client = Mock()
+        client.user.get.return_value.raw.return_value = {'firstname': 'Анна', 'lastname': 'Соколова'}
+
+        def relation(first, second):
+            return {'issue_id': first, 'issue_to_id': second}
+
+        subjects = {1: 'Разработать проект ТИ-0028р4', 2: 'Скорректировать по замечаниям',
+                    3: 'Согласовать', 4: 'Согласовать ТИ-0028р5', 5: 'Общая задача для двух редакций'}
+        rows = {issue_id: {'id': issue_id, 'project': {'id': 42}, 'subject': title, 'assigned_to': {'id': 8}}
+                for issue_id, title in subjects.items()}
+        rows[1]['relations'] = [relation(1, 2), relation(1, 5), relation(1, 99)]
+        rows[2]['relations'] = [relation(2, 1), relation(3, 2)]
+        rows[4]['relations'] = [relation(5, 4)]
+        rows[5]['relations'] = []
+        client.issue.filter.return_value = [SimpleNamespace(raw=lambda row=row: row) for row in rows.values()]
+        client.issue.get.return_value.raw.return_value = {'relations': [relation(3, 2)]}
+
+        tasks = {task['id']: task.get('ti_keys', []) for task in redmine.read_uot_issues(client, 42)}
+        self.assertEqual(tasks, {1: [(28, 4)], 2: [(28, 4)], 3: [(28, 4)], 4: [(28, 5)], 5: []})
+        client.issue.get.assert_called_once_with(3, include='relations')
+
     def test_ti_bug_deadline_colors_follow_the_board_column(self):
         today = date(2026, 12, 3)
         draft = 'ТИ согласовано со смежными отделами'

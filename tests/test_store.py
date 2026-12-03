@@ -280,6 +280,39 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(refresh(dict(task, login='BOB')), 1)
         self.assertEqual(bob.board_snapshot(None, {}, 'uot')[-1]['tasks'], [])
 
+    def test_ti_uot_deadlines_and_details_respect_revision_and_uot_access(self):
+        url = 'https://redmine.example.test'
+        project = {'id': 42, 'name': 'УОТ'}
+        self.s.set_redmine_settings(url, {})
+        self.s.set_uot_project(project)
+        self.s.save_user('alice', 'Анна Соколова', self.s.profile()['id'])
+        bob = Store(self.s.folder, 'bob')
+        bob_id = bob.profile()['id']
+        self.s.save_user('bob', 'Иван Петров', bob_id)
+        column = 'Проект ТИ'
+        board = self.s.board_action('Проект / Версия', column_names=[column])
+        self.s.set_board_access(board, [bob_id], self.s.profile()['id'])
+        for revision in (4, 5):
+            self.s.link_redmine_issue(board, revision, f'ТИ-0028-26 р.{revision}', column, column)
+        common = {'status': 'В работе', 'due_date': '2026-12-10', 'details': {'description': 'Полное описание'}}
+        tasks = [dict(common, id=100, title='Разработать проект ТИ-0028р4', name='Анна Соколова', assignee_id=1),
+                 dict(common, id=101, title='Согласовать', ti_keys=[(28, 4)], name='Иван Петров', assignee_id=2)]
+        self.s.save_uot_tasks(project, None, url, tasks)
+
+        def card_links(store):
+            cards = store.board_snapshot(board, {}, 'board')[3]
+            return {card['redmine_id']: [task['id'] for task in card.get('uot_tasks', [])] for card in cards}
+
+        self.assertEqual(card_links(self.s), {4: [100], 5: []})
+        self.assertEqual(card_links(bob), {4: [101], 5: []})
+        self.s.set_uot_sector_head(self.s.profile()['id'], True)
+        self.assertEqual(card_links(self.s), {4: [100, 101], 5: []})
+        detail = bob.redmine_tasks(board, issue_id=4, include_uot=True)[0]['uot_tasks']
+        self.assertEqual([(task['id'], task['description']) for task in detail], [(101, 'Полное описание')])
+        self.s.set_board_access(board, [], self.s.profile()['id'])
+        with self.assertRaises(AccessDenied):
+            bob.redmine_tasks(board, issue_id=4, include_uot=True)
+
     def test_project_update_times_are_shared_and_scoped_by_source_and_board(self):
         project = self.s.board_action('Проект / Версия', column_names=['Проект ТИ'])
         other = self.s.board_action('Проект / Другая')
