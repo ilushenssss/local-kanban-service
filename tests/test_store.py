@@ -399,6 +399,46 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(totals, {columns[1]['id']: 1})
         self.assertEqual(member.board_snapshot(board, {'query': 'Основная задача КРИС'}, 'board')[3], tasks)
 
+    def test_ti_open_notification_targets_responsible_people_and_only_fires_on_entry(self):
+        project, opened = 'Проект ТИ', 'ТИ открыто'
+        board = self.s.board_action('Проект / Релиз', column_names=[project, opened])
+        bob = Store(self.s.folder, 'bob')
+        bob_id = bob.profile()['id']
+        self.s.save_user('bob', 'Боб Петров', bob_id)
+        outsider_id = add_active_user(self.s, 'outsider-ti', 'Посторонний')
+        outsider = Store(self.s.folder, 'outsider-ti')
+        self.s.set_board_access(board, [bob_id], self.s.profile()['id'])
+        refs = {'ti_responsible': [{'login': 'BOB', 'name': 'Петров Боб'},
+                                   {'name': 'Петров Боб'}, {'login': 'outsider-ti', 'name': 'Посторонний'}]}
+        self.s.link_redmine_issue(board, 42, 'Документ', project, project,
+                                  tracker_name='ТИ-42', issue_references=refs)
+        self.assertEqual(bob.notification_snapshot(0)['ti'], [])
+        update = (42, 1, 'Документ', opened, opened, '', [], refs, None)
+        self.assertEqual(self.s.update_redmine_tasks(board, [update], request_id='ti-opened'), [])
+        self.assertEqual(self.s.update_redmine_tasks(board, [update], request_id='ti-opened'), [])
+        self.assertEqual(self.s.update_redmine_tasks(board, [(42, 2, *update[2:])]), [])
+        snapshot = bob.notification_snapshot(0)
+        notice, = snapshot['ti']
+        self.assertEqual((notice['ti_issue_id'], notice['label']), (42, 'ТИ-42'))
+        self.assertEqual(snapshot['badges'][board]['tasks'], 1)
+        self.assertEqual(outsider.notification_snapshot(0)['ti'], [])
+        with self.assertRaises(ValueError):
+            outsider.mark_notification_read('ti', notice['id'])
+        self.s.set_board_access(board, [], self.s.profile()['id'])
+        self.assertEqual(bob.notification_snapshot(0)['ti'], [])
+        with self.assertRaises(AccessDenied):
+            bob.mark_notification_read('ti', notice['id'])
+        self.s.set_board_access(board, [bob_id, outsider_id], self.s.profile()['id'])
+        self.assertEqual(outsider.notification_snapshot(0)['ti'], [])
+        bob.mark_notification_read('ti', notice['id'])
+        self.assertEqual(Store(self.s.folder, 'bob').notification_snapshot(0)['ti'], [])
+        columns = self.s.columns(board)
+        expected = opened, columns[1]['id']
+        self.s.save_ti_status(board, 42, expected, columns[0]['id'], project, (project, None), '', 'ti-left')
+        self.s.save_ti_status(board, 42, (project, columns[0]['id']), columns[1]['id'],
+                              opened, (opened, None), '', 'ti-reopened')
+        self.assertEqual(len(bob.notification_snapshot(0)['ti']), 1)
+
     def test_ti_status_write_checks_board_rights_and_rejects_a_stale_status(self):
         url = 'https://redmine.example.test'
         self.s.set_redmine_settings(url, {'Утверждено': 'ТИ открыто'})

@@ -118,10 +118,10 @@ class RedmineTest(unittest.TestCase):
         responsible = 'Ответственный за выпуск ТИ'
         client.issue.get.return_value.raw.return_value = dict(
             fields, custom_fields=[{'name': responsible, 'value': ['42']}])
-        client.user.get.return_value.raw.return_value = {'firstname': 'Иван', 'lastname': 'Петров'}
+        client.user.get.return_value.raw.return_value = {'firstname': 'Иван', 'lastname': 'Петров', 'login': 'ipetrov'}
         child = dict(fields, parent={'id': 9}, custom_fields=[{'name': responsible, 'value': '43'}])
         cache = {}
-        expected = [{'name': 'Иван Петров', 'initials': 'ИП'}]
+        expected = [{'name': 'Иван Петров', 'initials': 'ИП', 'login': 'ipetrov'}]
         self.assertEqual(read_issue(client, 10, data=child, responsible_cache=cache)['issue_references']['ti_responsible'],
                          expected)
         self.assertEqual(read_issue(client, 11, data=child, responsible_cache=cache)['issue_references']['ti_responsible'],

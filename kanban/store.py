@@ -84,6 +84,11 @@ CREATE TABLE IF NOT EXISTS attachments(id INTEGER PRIMARY KEY, task_id INTEGER R
 CREATE TABLE IF NOT EXISTS task_history(id INTEGER PRIMARY KEY, task_id INTEGER REFERENCES tasks(id), user_id INTEGER REFERENCES users(id), created_at TEXT NOT NULL, operation TEXT NOT NULL, changes TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS request_deduplication(id TEXT PRIMARY KEY, operation TEXT NOT NULL, fingerprint TEXT NOT NULL, result TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS ti_open_notifications(
+    id INTEGER PRIMARY KEY AUTOINCREMENT, board_id INTEGER NOT NULL, issue_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL REFERENCES users(id), label TEXT NOT NULL, created_at TEXT NOT NULL,
+    FOREIGN KEY(board_id,issue_id) REFERENCES redmine_links(board_id,issue_id) ON DELETE CASCADE);
+CREATE INDEX IF NOT EXISTS ti_open_notifications_user ON ti_open_notifications(user_id,id);
 CREATE INDEX IF NOT EXISTS task_board_column ON tasks(board_id,archived,column_id,position);
 CREATE INDEX IF NOT EXISTS task_due ON tasks(due_date);
 CREATE INDEX IF NOT EXISTS history_task ON task_history(task_id,id);
@@ -1147,6 +1152,12 @@ class Store:
             c.execute('BEGIN')
             actor = self.actor(c)
             tasks = self.task_updates_in(c, actor, 0)
+            ti = [dict(row) for row in c.execute(
+                'SELECT n.id,n.board_id,n.issue_id AS ti_issue_id,n.label,n.created_at,b.name AS board_name'
+                ' FROM ti_open_notifications n JOIN boards b ON b.id=n.board_id'
+                ' WHERE n.user_id=:uid AND b.archived=0 AND (' + self.board_visibility() + ')'
+                " AND NOT EXISTS (SELECT 1 FROM settings WHERE key='notice_read:ti:' || :uid || ':' || n.id)"
+                ' ORDER BY n.id', {'uid': actor['id'], 'role': actor['role']})]
             unread = ("m.user_id<>:uid AND m.id>COALESCE((SELECT CAST(value AS INTEGER) "
                       "FROM settings WHERE key=:read_prefix || m.board_id || ']'),0)" + CHAT_NOTICE_UNREAD)
             sql = ('SELECT m.*,u.login,u.display_name AS author,b.name AS board_name,('
@@ -1163,7 +1174,7 @@ class Store:
                 if message['id'] > after:
                     chat.append(message)
             badges = {b['id']: {'chat': 0, 'tasks': 0, 'total': 0} for b in self.visible_boards(c, actor)}
-            for items, source in ((tasks['events'], 'tasks'), (unread_chat, 'chat')):
+            for items, source in ((tasks['events'], 'tasks'), (ti, 'tasks'), (unread_chat, 'chat')):
                 for item in items:
                     count = badges[item['board_id']]
                     count[source] += 1
@@ -1179,7 +1190,7 @@ class Store:
                         SELECT 1 FROM settings WHERE key='notice_read:join:' || :uid || ':' || h.id)
                     ORDER BY h.id''', {'uid': actor['id']})]
             return {'chat': chat, 'tasks': tasks, 'unread_chat': unread_chat,
-                    'joins': joins, 'badges': badges, 'timezone': zone[0] if zone else 'UTC'}
+                    'joins': joins, 'ti': ti, 'badges': badges, 'timezone': zone[0] if zone else 'UTC'}
 
     def board_badges(self):
         return self.notification_snapshot(0)['badges']
@@ -1190,6 +1201,9 @@ class Store:
                 row = c.execute('SELECT t.board_id FROM task_notifications n JOIN task_history h ON h.id=n.history_id JOIN tasks t ON t.id=h.task_id WHERE n.id=? AND n.user_id=? AND h.user_id<>?', (notification_id, uid, uid)).fetchone()
             elif source == 'chat':
                 row = c.execute('SELECT board_id FROM team_messages WHERE id=? AND user_id<>?', (notification_id, uid)).fetchone()
+            elif source == 'ti':
+                row = c.execute('SELECT board_id FROM ti_open_notifications WHERE id=? AND user_id=?',
+                                (notification_id, uid)).fetchone()
             elif source == 'join':
                 self.require(c, 'admin')
                 row = c.execute("SELECT 1 FROM access_history WHERE id=? AND operation IN "
@@ -1870,6 +1884,8 @@ class Store:
             c.execute('''UPDATE redmine_links SET status=?, column_id=?, issue_references=?, revision=revision+1
                          WHERE board_id=? AND issue_id=?''',
                       (status, column_id, json.dumps(references, ensure_ascii=False), board_id, issue_id))
+            if row['column_id'] != column_id and status_key(column) == 'ти открыто':
+                self.notify_ti_opened(c, board_id, issue_id)
             self.record_project_sync(c, board_id, 'ti')
             return row['revision'] + 1
 
@@ -1912,6 +1928,30 @@ class Store:
             raise ValueError('На доске должна быть ровно одна колонка «{}» для этого статуса Redmine'.format(name))
         return matches[0]
 
+    def notify_ti_opened(self, c, board_id, issue_id):
+        row = c.execute('SELECT tracker_name,kris_progress,issue_references FROM redmine_links'
+                        ' WHERE board_id=? AND issue_id=?', (board_id, issue_id)).fetchone()
+        people = json.loads(row['issue_references']).get('ti_responsible') or []
+        if not people:
+            return
+        users = c.execute('SELECT id,login,display_name,role,restricted FROM users').fetchall()
+        recipients = set()
+        for person in people:
+            login = status_key(person.get('login') or '')
+            matches = [user for user in users if login and status_key(user['login']) == login]
+            if not matches:
+                name = sorted(status_key(person.get('name') or '').split())
+                if len(name) >= 2:
+                    matches = [user for user in users if sorted(status_key(user['display_name']).split()) == name]
+            if len(matches) == 1 and not matches[0]['restricted']:
+                recipients.add(matches[0]['id'])
+        label = issue_label(row['tracker_name'], issue_id, json.loads(row['kris_progress']))
+        c.executemany('INSERT INTO ti_open_notifications(board_id,issue_id,user_id,label,created_at)'
+                      ' SELECT :board,:issue,u.id,:label,:created FROM users u JOIN boards b ON b.id=:board'
+                      ' WHERE u.id=:uid AND (' + self.board_visibility('u.id', 'u.role') + ')',
+                      ({'board': board_id, 'issue': issue_id, 'label': label, 'created': now(), 'uid': uid}
+                       for uid in recipients))
+
     @staticmethod
     def insert_redmine_link(c, board_id, issue_id, title, status, column_id, tracker_name, approvals, references, progress, source):
         return c.execute('''INSERT OR IGNORE INTO redmine_links
@@ -1931,6 +1971,8 @@ class Store:
             if not self.insert_redmine_link(c, board_id, issue_id, title, status, column_id, tracker_name, approvals,
                                             issue_references or {}, kris_progress, 'manual'):
                 raise ValueError('Задача Redmine #{} уже добавлена на эту доску'.format(issue_id))
+            if status_key(target_column) == 'ти открыто':
+                self.notify_ti_opened(c, board_id, issue_id)
             self.record_project_sync(c, board_id, 'ti')
             return True
 
@@ -1974,11 +2016,16 @@ class Store:
                 except ValueError as error:
                     errors.append(f'#{issue_id} (статус Redmine «{status}»): {error}')
                     continue
+                opened = status_key(target_column) == 'ти открыто'
                 if revision is None:
                     inserted = self.insert_redmine_link(c, board_id, issue_id, title, status, column_id, tracker_name,
                                                         approvals, references, progress, 'sppi')
                     updated = bool(inserted) or updated
+                    if inserted and opened:
+                        self.notify_ti_opened(c, board_id, issue_id)
                     continue
+                previous = c.execute('SELECT column_id FROM redmine_links WHERE board_id=? AND issue_id=?',
+                                     (board_id, issue_id)).fetchone() if opened else None
                 if not c.execute('''UPDATE redmine_links SET title=?, status=?, column_id=?, revision=revision+1,
                                      tracker_name=COALESCE(NULLIF(?,''), tracker_name), approvals=?, issue_references=?,
                                      kris_progress=?
@@ -1989,6 +2036,8 @@ class Store:
                     errors.append('#{}: карточка уже обновлена другим пользователем'.format(issue_id))
                 else:
                     updated = True
+                    if previous is not None and previous['column_id'] != column_id:
+                        self.notify_ti_opened(c, board_id, issue_id)
             if updated:
                 self.record_project_sync(c, board_id, 'ti')
             return errors

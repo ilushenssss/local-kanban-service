@@ -815,9 +815,13 @@ def ti_responsible(client, issue_id, fields, cache):
         if user_key not in cache:
             user = read_person(client, user_id)
             parts = [(user.get(field) or '').strip() for field in ('firstname', 'lastname')]
-            name = ' '.join(part for part in parts if part)
-            initials = ''.join(part[0].upper() for part in parts if part)
-            cache[user_key] = {'name': name, 'initials': initials} if initials else None
+            login = (user.get('login') or '').strip()
+            name = ' '.join(part for part in parts if part) or login
+            initials = ''.join(part[0].upper() for part in parts if part) or login[:1].upper()
+            person = {'name': name, 'initials': initials}
+            if login:
+                person['login'] = login
+            cache[user_key] = person if name else None
         if cache[user_key]:
             result.append(cache[user_key])
     return result

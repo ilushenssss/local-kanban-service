@@ -668,6 +668,37 @@ assert window.isVisible()
         with patch.object(QDialog, 'exec_', new=inspect):
             w.open_notifications()
 
+    def test_ti_open_notification_in_bell_links_to_the_project_card(self):
+        employee = Store(self.store.folder, 'colleague')
+        self.store.set_role(employee.profile()['id'], 'employee')
+        board = self.store.board_action('Разработка / Релиз', column_names=['ТИ открыто'])
+        self.grant_all(board)
+        self.store.link_redmine_issue(board, 42, 'Документ', 'ТИ открыто', 'ТИ открыто',
+                                      tracker_name='ТИ-42', issue_references={
+                                          'ti_responsible': [{'login': 'colleague', 'name': 'Коллега', 'initials': 'К'}]})
+        with patch('kanban.ui.Store', return_value=employee):
+            w = MainWindow(str(self.store.folder))
+            self.windows.append(w)
+            w.show()
+            wait_for(lambda: not w.loading and board in w.board_items)
+        notifications = w.notifications
+        notifications.poll()
+        wait_for(lambda: w.notification_button.text() == '1')
+
+        def inspect(dialog):
+            dialog.show()
+            wait_for(lambda: notifications.inbox.count() == 1)
+            self.assertIn('Переведи баги по ТИ-42 в кодирование', notifications.inbox.item(0).text())
+            self.assertTrue(notifications.open_ti_button.isVisible())
+            notifications.open_ti_button.click()
+            return dialog.result()
+
+        with patch.object(QDialog, 'exec_', new=inspect), patch.object(w, 'show_redmine_task') as opened:
+            w.open_notifications()
+            opened.assert_called_once_with({'board_id': board, 'redmine_id': 42})
+        self.assertEqual(w.board_id, board)
+        self.assertEqual(len(employee.notification_snapshot(0)['ti']), 1)
+
     def test_task_notification_opens_card_and_keeps_existing_draft(self):
         employee = Store(self.store.folder, 'colleague')
         self.store.set_role(employee.profile()['id'], 'employee')

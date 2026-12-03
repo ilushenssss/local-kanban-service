@@ -1790,7 +1790,7 @@ class MainWindow(QMainWindow, Async):
         current_work = QWidget()
         self.project_sections.addTab(current_work, 'Текущие работы')
         self.identification_page = IdentificationPage(self.refresh_identification, self.refresh_identification_card,
-                                                      self.open_identification_card, self.open_identification_ti)
+                                                      self.open_identification_card, self.open_board_ti)
         self.project_sections.addTab(self.identification_page, 'ИД')
         self.bugzilla_page = BugzillaPage(lambda: self.export_bugzilla_bug(mode='bulk'), self.open_bugzilla_card,
                                          self.open_bugzilla_page, self.comment_bugzilla_bug, self.can_comment_bug)
@@ -3223,7 +3223,7 @@ class MainWindow(QMainWindow, Async):
         self.notification_button.setAccessibleName(label)
         self.notification_button.setToolTip(label)
 
-    def update_unread_notifications(self, tasks, chat, timezone, joins=()):
+    def update_unread_notifications(self, tasks, chat, timezone, joins=(), ti=()):
         counts = {}
         for event in tasks:
             tid = event['task_id']
@@ -3234,7 +3234,7 @@ class MainWindow(QMainWindow, Async):
             for cards in self.card_lists:
                 for row in range(cards.count()):
                     self.update_card_notice(cards.item(row))
-        self.update_notification_button(len(tasks) + len(chat) + len(joins))
+        self.update_notification_button(len(tasks) + len(chat) + len(joins) + len(ti))
         self.set_display_timezone(timezone)
 
     def update_card_notice(self, item):
@@ -4044,7 +4044,7 @@ class MainWindow(QMainWindow, Async):
         for target in card.get('link_targets', ()):
             def follow(_=False, data=target):
                 dialog.accept()
-                self.open_identification_ti(data)
+                self.open_board_ti(data)
             link = button(target['label'], follow, layout, 'chip')
             set_symbol(link, 'doc')
         if not card.get('link_targets'):
@@ -4053,7 +4053,7 @@ class MainWindow(QMainWindow, Async):
         dialog.exec_()
         dialog.deleteLater()
 
-    def open_identification_ti(self, target):
+    def open_board_ti(self, target):
         if self.access_restricted:
             return
         node = self.board_items.get(target['board_id'])
