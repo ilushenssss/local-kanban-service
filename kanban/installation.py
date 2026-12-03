@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import tempfile
+from .bugzilla import BugzillaEmployees
 
 
 def load_folder(base):
@@ -39,15 +40,34 @@ def load_redmine_employees(base):
 
 
 def load_bugzilla_employees(base):
-    return load_employees(base, 'employees_bugs.json')
+    entries = read_employee_entries(base, 'employees_bugs.json')
+    imported, assign_only = [], []
+    for entry in entries:
+        if isinstance(entry, str) and entry.strip():
+            imported.append(entry)
+            continue
+        if isinstance(entry, dict) and set(entry) == {'login', 'assign_only'}:
+            login, excluded = entry['login'], entry['assign_only']
+            if isinstance(login, str) and len(login.split()) == 1 and isinstance(excluded, bool):
+                (assign_only if excluded else imported).append(login)
+                continue
+        raise ValueError('В employees_bugs.json укажите имя, логин или запись с полями login и assign_only.')
+    return BugzillaEmployees(tuple(imported), tuple(assign_only))
 
 
 def load_employees(base, filename):
+    employees = read_employee_entries(base, filename)
+    if any(not isinstance(name, str) or not name.strip() for name in employees):
+        raise ValueError(f'В {filename} ожидается список имён или логинов сотрудников.')
+    return employees
+
+
+def read_employee_entries(base, filename):
     try:
         employees = json.loads((base / filename).read_text(encoding='utf-8-sig'))
     except (OSError, ValueError):
         raise ValueError(f'Проверьте файл {filename} рядом с main.pyw.') from None
-    if not isinstance(employees, list) or any(not isinstance(name, str) or not name.strip() for name in employees):
+    if not isinstance(employees, list):
         raise ValueError(f'В {filename} ожидается список имён или логинов сотрудников.')
     return employees
 

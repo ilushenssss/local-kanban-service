@@ -2125,7 +2125,7 @@ class MainWindow(QMainWindow, Async):
             if has_bugzilla:
                 try:
                     employees = installation.load_bugzilla_employees(config_base)
-                    if not employees:
+                    if not bugzilla.employee_scope(employees)[0]:
                         warning = 'Добавьте сотрудников в employees_bugs.json.'
                 except ValueError as error:
                     warning = str(error)

@@ -7,6 +7,7 @@ from http.client import HTTPConnection, HTTPException, HTTPSConnection
 import json
 import re
 from socket import timeout as SocketTimeout
+from typing import NamedTuple
 from urllib.parse import quote, urlsplit
 from xml.parsers.expat import ExpatError
 from xmlrpc import client
@@ -35,6 +36,11 @@ CONNECT_TIMEOUT = 10
 BULK_RESPONSE_TIMEOUT = 60
 RESPONSE_LIMIT_MIB = 12
 DEADLINE_FIELD = 'cf_time_limit'
+
+
+class BugzillaEmployees(NamedTuple):
+    imported: tuple[str, ...]
+    assign_only: tuple[str, ...]
 
 
 def connection_settings(url, domain):
@@ -92,10 +98,24 @@ def employee_names(employees):
     return tuple(name.strip().casefold() for name in employees if name.strip())
 
 
-def matches_employee(bug, names):
+def employee_scope(employees):
+    if isinstance(employees, BugzillaEmployees):
+        return employee_names(employees.imported), employee_names(employees.assign_only)
+    return employee_names(employees), ()
+
+
+def excluded_assignee(assignee, excluded, domain=''):
+    if not excluded or not assignee:
+        return False
+    domain = domain or assignee.partition('@')[2]
+    identity = employee_identity(assignee, domain)
+    return any(identity == employee_identity(entry, domain) for entry in excluded)
+
+
+def matches_employee(bug, names, excluded=()):
     assignee = bug.get('assigned_to')
     assignee = assignee.casefold() if isinstance(assignee, str) else ''
-    return any(name in assignee for name in names)
+    return any(name in assignee for name in names) and not excluded_assignee(assignee, excluded)
 
 
 def bugzilla_login(login, domain):
@@ -109,13 +129,13 @@ def employee_identity(login, domain):
 
 
 def summary_employee_bugs(bugs, employees, domain):
-    entries = employee_names(employees)
+    entries, excluded = employee_scope(employees)
     logins = {employee_identity(entry, domain) for entry in entries if len(entry.split()) == 1}
     names = {tuple(sorted(entry.split())) for entry in entries if len(entry.split()) > 1}
     for bug in bugs:
         login = employee_identity(bug.get('assignee_id') or '', domain)
         name = tuple(sorted((bug.get('assignee') or '').casefold().split()))
-        if login in logins or name in names:
+        if (login in logins or name in names) and not excluded_assignee(login, excluded, domain):
             yield bug
 
 
@@ -164,10 +184,10 @@ def summary_fields(bug):
 
 
 def board_card(raw, number, employees):
-    names = employee_names(employees)
+    names, excluded = employee_scope(employees)
     for bug in json.loads(raw)['bugs']:
         if (isinstance(bug, dict) and str(bug.get('id')) == number
-                and not is_closed(bug) and matches_employee(bug, names)):
+                and not is_closed(bug) and matches_employee(bug, names, excluded)):
             return card_fields(bug)
     return None
 
@@ -322,8 +342,10 @@ def department_comments(url, project, employees, domain, start, end, calendar_da
     from datetime import timedelta
 
     parts = parse_url(url)
-    configured = employee_names(employees)
+    configured, excluded = employee_scope(employees)
     if not configured:
+        if excluded:
+            return []
         raise BugzillaError('Добавьте логины сотрудников отдела в employees_bugs.json.')
     # Widen the server-side lower bound to cover all team time zones.
     lower = max(date.min + timedelta(days=2), start) - timedelta(days=2)
@@ -344,6 +366,9 @@ def department_comments(url, project, employees, domain, start, end, calendar_da
         if len(exact) != 1:
             raise BugzillaError(f'Не удалось однозначно найти сотрудника «{entry}». Укажите его логин в employees_bugs.json.')
         authors.add(employee_identity(exact.pop(), domain))
+    authors.difference_update(employee_identity(entry, domain) for entry in excluded)
+    if not authors:
+        return []
 
     ids = response_list(query('Product.get_accessible_products', {}), 'ids')
     if not ids:
@@ -415,7 +440,8 @@ def bug_edit_choices(url, bug, employees, *, login, password, related=()):
     except BugzillaError:
         warnings.append('Bugzilla не вернула варианты дальнейшего действия.')
     try:
-        names = employee_names(employees)
+        imported, excluded = employee_scope(employees)
+        names = tuple(dict.fromkeys((*imported, *excluded)))
         if not names:
             raise BugzillaError('Список сотрудников пуст.')
         result = xml_request(parts, 'User.get', {'match': list(names),
@@ -570,8 +596,10 @@ def require_deadline_confirmation(expected, response, current):
 
 
 def search_board_bugs(url, project, board, employees, *, login, password, summary=None):
-    names = employee_names(employees)
+    names, excluded = employee_scope(employees)
     if not names:
+        if excluded:
+            return {}
         raise BugzillaError('В employees_bugs.json нет сотрудников для выгрузки багов.')
     parts = parse_url(url)
     project_key, board_key = project.casefold(), board.casefold()
@@ -600,6 +628,8 @@ def search_board_bugs(url, project, board, employees, *, login, password, summar
                         or board_key not in str(bug.get('version') or '').casefold()):
                     continue
                 number = bug_number(bug['id'])
+                if excluded_assignee(str(bug.get('assigned_to') or ''), excluded):
+                    continue
                 if summary is not None:
                     summary[number] = summary_fields(bug)
                 if not is_closed(bug) and matches_employee(bug, names):
@@ -609,7 +639,9 @@ def search_board_bugs(url, project, board, employees, *, login, password, summar
 
 def refresh_board_bugs(url, numbers, employees, *, login, password, keep_unavailable=None):
     parts = parse_url(url)
-    names = employee_names(employees)
+    names, excluded = employee_scope(employees)
+    if not names and excluded:
+        return {}
     numbers = list(dict.fromkeys(bug_number(number) for number in numbers))
     cards = {}
     for offset in range(0, len(numbers), 100):
@@ -624,12 +656,14 @@ def refresh_board_bugs(url, numbers, employees, *, login, password, keep_unavail
             if code not in (100, 101, 102):
                 raise BugzillaError('Bugzilla не смогла обновить часть сохранённых багов.')
             number = str(fault.get('id'))
-            if code == 102 and keep_unavailable and number in keep_unavailable and not is_closed(keep_unavailable[number]):
-                cards[number] = keep_unavailable[number]
+            if code == 102 and keep_unavailable and number in keep_unavailable:
+                saved = keep_unavailable[number]
+                if not is_closed(saved) and not excluded_assignee(str(saved.get('assigned_to') or ''), excluded):
+                    cards[number] = saved
         requested = set(batch)
         for bug in response_list(response, 'bugs'):
             number = bug_number(bug['id'])
-            if number in requested and not is_closed(bug) and matches_employee(bug, names):
+            if number in requested and not is_closed(bug) and matches_employee(bug, names, excluded):
                 cards[number] = card_fields(bug)
     return cards
 

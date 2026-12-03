@@ -1611,7 +1611,7 @@ assert window.isVisible()
         self.assertEqual(cards['99']['assigned_to'], 'old@example.test')
 
     def test_bugzilla_export_saves_the_json_response(self):
-        from kanban.bugzilla import BugzillaAuthError
+        from kanban.bugzilla import BugzillaAuthError, BugzillaEmployees
         from kanban.installation import save_folder
 
         base = Path(self.tmp.name)
@@ -1619,7 +1619,9 @@ assert window.isVisible()
         locations.start()
         self.addCleanup(locations.stop)
         save_folder(base, self.store.folder)
-        (base / 'employees_bugs.json').write_text('["anna"]', encoding='utf-8')
+        (base / 'employees_bugs.json').write_text(
+            '["anna", {"login": "other@example.test", "assign_only": true}]', encoding='utf-8')
+        roster = BugzillaEmployees(('anna',), ('other@example.test',))
         board = self.store.board_action('Разработка / Версия 1')
         other = self.store.board_action('Разработка / Версия 2')
         self.grant_all(board)
@@ -1710,7 +1712,7 @@ assert window.isVisible()
             window.bugzilla_page.refresh_button.click()
             wait_for(lambda: not window.bugzilla_loading)
             prompt.assert_not_called()
-        search.assert_called_once_with(url, 'Разработка', 'Версия 1', ['anna'],
+        search.assert_called_once_with(url, 'Разработка', 'Версия 1', roster,
                                        login='redmine-user@example.test', password='пример-пароля', summary={})
         deadlines.assert_called_once_with(url, {'42', '142'}, login='redmine-user@example.test', password='пример-пароля')
         window.refresh()
@@ -1772,7 +1774,7 @@ assert window.isVisible()
             reopened.bugzilla_page.refresh_button.click()
             wait_for(lambda: not reopened.bugzilla_loading)
         prompt.assert_called_once_with('colleague@example.test', None, 'bulk')
-        refresh.assert_called_once_with(url, 'Разработка', 'Версия 1', ['anna'],
+        refresh.assert_called_once_with(url, 'Разработка', 'Версия 1', roster,
                                         login='colleague@example.test', password='пример-пароля', summary={})
         self.assertEqual(reopened.bugzilla_page.snapshot, tuple(updated.values()))
         self.assertEqual(reopened.bugzilla_page.mine.topLevelItemCount(), 0)
@@ -3102,6 +3104,7 @@ assert window.isVisible()
     def test_project_bug_report_fetches_from_summary_with_existing_session(self):
         from datetime import date
         from kanban.bug_report import BugAnalysisReport
+        from kanban.bugzilla import BugzillaEmployees
 
         project = self.store.board_action('Разработка / 2.0')
         config = {'url': 'https://bugs.test', 'domain': 'example.test'}
@@ -3113,7 +3116,8 @@ assert window.isVisible()
             wait_for(lambda: not w.loading and project in w.board_items)
         w.installation_base = Path(self.tmp.name)
         (w.installation_base / 'employees.json').write_text('["redmine_user"]', encoding='utf-8')
-        (w.installation_base / 'employees_bugs.json').write_text('["colleague"]', encoding='utf-8')
+        (w.installation_base / 'employees_bugs.json').write_text(
+            '["colleague", {"login": "designer", "assign_only": true}]', encoding='utf-8')
         w.select_tree_board(w.board_items[project], 0)
         wait_for(lambda: not w.loading and w.project_sections_board == project)
         w.project_sections.setCurrentWidget(w.project_summary)
@@ -3137,7 +3141,7 @@ assert window.isVisible()
                           if button.text() == 'Отчёт по анализу багов')
             report.click()
             self.assertEqual(load.call_args.args[:6],
-                             (config['url'], 'Разработка', ['colleague'], config['domain'],
+                             (config['url'], 'Разработка', BugzillaEmployees(('colleague',), ('designer',)), config['domain'],
                               date(2026, 10, 1), date(2026, 10, 31)))
             self.assertEqual(load.call_args.kwargs['login'], 'tester@example.test')
 
@@ -3162,7 +3166,7 @@ assert window.isVisible()
             wait_for(lambda: board in w.board_items and not w.loading)
         w.installation_base = Path(self.tmp.name)
         employees = w.installation_base / 'employees_bugs.json'
-        employees.write_text('["colleague"]', encoding='utf-8')
+        employees.write_text('["colleague", "other", {"login": "other", "assign_only": true}]', encoding='utf-8')
         w.timer.stop()
         w.select_tree_board(w.board_items[board], 0)
         wait_for(lambda: not w.loading and w.project_sections_board == board)

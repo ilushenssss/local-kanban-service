@@ -3,14 +3,47 @@ from gzip import compress
 from io import BytesIO
 import json
 from socket import timeout as SocketTimeout
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import MagicMock, patch
 from xmlrpc import client
 
 from kanban import bugzilla
+from kanban.installation import load_bugzilla_employees
 
 
 class BugzillaTest(unittest.TestCase):
+    @patch('kanban.bugzilla.xml_request')
+    def test_assignment_only_employees_are_excluded_from_import_but_can_be_assigned(self, request):
+        with TemporaryDirectory() as folder:
+            path = Path(folder)
+            (path / 'employees_bugs.json').write_text(
+                '["anna", {"login": "anna.transfer@example.test", "assign_only": true}]', encoding='utf-8')
+            roster = load_bugzilla_employees(path)
+        url = 'https://bugs.example.test'
+        auth = {'login': 'user', 'password': 'sample'}
+        regular = {'id': 42, 'assigned_to': 'anna.team@example.test', 'product': 'Проект', 'version': '2.0'}
+        assigned_only = dict(regular, id=43, assigned_to='Anna.Transfer@example.test')
+        request.side_effect = [
+            {'ids': [1]},
+            {'products': [{'name': 'Проект', 'versions': [{'name': '2.0'}]}]},
+            {'bugs': [regular, assigned_only]},
+            {'fields': [{'name': 'cf_event_1', 'values': []}]},
+            {'users': [{'name': 'anna.team@example.test'}, {'name': 'anna.transfer@example.test'}]},
+            {'bugs': [regular, assigned_only]},
+        ]
+        summary = {}
+        self.assertEqual(set(bugzilla.search_board_bugs(url, 'Проект', '2.0', roster, summary=summary, **auth)), {'42'})
+        self.assertEqual(set(summary), {'42'})
+        self.assertIsNone(bugzilla.board_card(json.dumps({'bugs': [assigned_only]}), '43', roster))
+        _, assignees, _ = bugzilla.bug_edit_choices(url, regular, roster, **auth)
+        self.assertEqual(set(assignees), {'anna.team@example.test', 'anna.transfer@example.test'})
+        self.assertEqual(set(bugzilla.refresh_board_bugs(url, ['42', '43'], roster, **auth)), {'42'})
+        all_excluded = bugzilla.BugzillaEmployees((), ('anna.transfer',))
+        self.assertEqual(bugzilla.search_board_bugs(url, 'Проект', '2.0', all_excluded, **auth), {})
+        self.assertEqual(request.call_count, 6)
+
     @patch('kanban.bugzilla.HTTPSConnection')
     def test_response_limit_is_twelve_mib_for_plain_and_gzip_responses(self, connection):
         response = connection.return_value.getresponse.return_value.__enter__.return_value
@@ -64,10 +97,12 @@ class BugzillaTest(unittest.TestCase):
                 comment(4, 'ann@example.test', '2026-02-28T21:00:00Z'),
                 comment(5, 'ann@other.test', '2026-02-14T12:00:00Z'),
                 comment(6, 'ann@example.test', '2026-02-14T12:00:00Z', 0),
+                comment(7, 'transfer@example.test', '2026-02-14T12:00:00Z', 7),
             ]}}},
         ]
         zone = QTimeZone(b'Europe/Moscow')
-        rows = bugzilla.department_comments('https://bugs.test', 'Система', ['ann', 'Петров Иван'], 'example.test',
+        roster = bugzilla.BugzillaEmployees(('ann', 'Петров Иван', 'transfer'), ('transfer@example.test',))
+        rows = bugzilla.department_comments('https://bugs.test', 'Система', roster, 'example.test',
                                            date(2026, 2, 1), date(2026, 2, 28),
                                            lambda value: creation_day(value, zone), login='user', password='secret')
         self.assertEqual([(row['bug'], row['id']) for row in rows], [('17', 2), ('17', 3)])
