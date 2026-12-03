@@ -23,7 +23,7 @@ from .widgets import RegistrySelection, DateField, ChecklistEditor, PriorityComb
 from .presentation import history_html, date_text, comments_html
 from .cards import Cards, EXPANDED_ROLE, DETAILS_ROLE, set_card_notice, update_cards
 from .chat_typing import TypingLabel, TypingPublisher
-from .loading import LoadingOverlay
+from .loading import LoadingOverlay, LoadingSphere
 from .identification import IdentificationPage
 from .bugzilla_page import BugEditDialog, BugzillaPage, TiBugBatchDialog
 from .bug_report import BugAnalysisReport
@@ -1462,6 +1462,7 @@ class ColumnsDialog(QDialog):
 class MainWindow(QMainWindow, Async):
     sppi_progress = pyqtSignal(int, str)
     sppi_card_saved = pyqtSignal(int)
+    auto_refresh_started = pyqtSignal()
 
     def __init__(self, folder, redmine_url='', redmine_statuses=None, installation_base=None):
         super().__init__()
@@ -1921,6 +1922,18 @@ class MainWindow(QMainWindow, Async):
         self.workspace_status = QLabel('Подключение…')
         self.workspace_status.setObjectName('WorkspaceContext')
         status_layout.addWidget(self.workspace_status)
+        self.auto_refresh_indicator = QWidget(statusbar)
+        indicator_layout = QHBoxLayout(self.auto_refresh_indicator)
+        indicator_layout.setContentsMargins(0, 0, 0, 0)
+        indicator_layout.setSpacing(4)
+        self.auto_refresh_sphere = LoadingSphere()
+        indicator_layout.addWidget(self.auto_refresh_sphere)
+        self.auto_refresh_label = QLabel('Идет фоновое обновление')
+        self.auto_refresh_label.setObjectName('WorkspaceFooterStatus')
+        indicator_layout.addWidget(self.auto_refresh_label)
+        status_layout.addWidget(self.auto_refresh_indicator)
+        self.auto_refresh_indicator.hide()
+        self.auto_refresh_started.connect(self.show_auto_refresh_indicator, Qt.QueuedConnection)
         self.status = QuietStatus()
         self.status.setObjectName('WorkspaceFooterStatus')
         self.status.setTextFormat(Qt.PlainText)
@@ -4750,7 +4763,9 @@ class MainWindow(QMainWindow, Async):
             self.status.setText('Дождитесь завершения текущей операции')
             return
         if self.auto_refresh_redmine:
-            self.status.setText('Дождитесь фонового обновления Redmine.')
+            if completed is not None:
+                completed(None, self.auto_refresh_label.text())
+                return True
             return
         if not self.redmine_url:
             self.status.setText('Администратору нужно указать адрес Redmine в «Настройки → Подключение…».')
@@ -5194,6 +5209,10 @@ class MainWindow(QMainWindow, Async):
             store = self.store
             self.mutate(lambda rid: store.set_auto_refresh_minutes(minutes, rid), 'Интервал автообновления сохранён')
 
+    def show_auto_refresh_indicator(self):
+        if self.auto_refresh_running and not self.access_restricted:
+            self.auto_refresh_indicator.show()
+
     def poll_auto_refresh(self):
         store = self.store
         if (not store or not self.auto_refresh_minutes or self.auto_refresh_running or self.access_restricted
@@ -5220,6 +5239,7 @@ class MainWindow(QMainWindow, Async):
             for service, sync in sources.items():
                 if not store.claim_auto_refresh(service, token):
                     continue
+                self.auto_refresh_started.emit()
                 try:
                     boards = [board for board in store.boards() if store.project_board(board)]
                     warnings.extend(sync(boards))
@@ -5237,6 +5257,7 @@ class MainWindow(QMainWindow, Async):
 
         def done(result, error):
             self.auto_refresh_running = self.auto_refresh_redmine = False
+            self.auto_refresh_indicator.hide()
             if self.store is not store or self.access_restricted:
                 return
             if isinstance(error, AccessRestricted):

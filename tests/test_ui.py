@@ -68,6 +68,7 @@ def choose_option(combo, value, mouse=False):
 
 class UITest(unittest.TestCase):
     def test_auto_refresh_runs_all_projects_and_uot_without_changing_the_open_board(self):
+        from threading import Event
         from PyQt5.QtWidgets import QSpinBox
 
         url = 'https://redmine.example.test'
@@ -103,19 +104,41 @@ class UITest(unittest.TestCase):
         changed = {'title': 'Актуальный заголовок', 'status': columns[1], 'tracker_name': '', 'approvals': [],
                    'issue_references': {}}
         uot = {'id': 50, 'title': 'Задача УОТ', 'login': 'tester', 'status': 'В работе', 'due_date': ''}
+        release = Event()
+
+        def read_issue(*args, **kwargs):
+            if not release.wait(5):
+                raise TimeoutError('Redmine test request was not released')
+            return changed
+
         with patch.object(w, 'redmine_project_id', return_value=43), \
-             patch('kanban.redmine.read_issue', return_value=changed) as read, \
+             patch('kanban.redmine.read_issue', side_effect=read_issue) as read, \
              patch('kanban.redmine.read_kris_progress', return_value=({}, [])), \
              patch('kanban.redmine.read_identification_cards', return_value=[]) as identification, \
              patch('kanban.redmine.read_uot_issues', return_value=[uot]) as read_uot, \
              patch('kanban.installation.load_bugzilla_employees', return_value=['tester']), \
              patch('kanban.bugzilla.search_board_bugs', return_value={'60': {'id': 60, 'summary': 'Баг'}}) as bugs:
             w.poll_auto_refresh()
-            self.assertTrue(w.auto_refresh_running)
-            self.assertFalse(w.loading_overlay.isVisible())
+            try:
+                wait_for(w.auto_refresh_indicator.isVisible)
+                self.assertEqual(w.auto_refresh_label.text(), 'Идет фоновое обновление')
+                self.assertTrue(w.auto_refresh_running)
+                self.assertFalse(w.loading_overlay.isVisible())
+                sphere = w.auto_refresh_sphere
+                self.assertTrue(sphere.timer.isActive())
+                first_frame = sphere.grab().toImage()
+                QTest.qWait(120)
+                self.assertNotEqual(first_frame, sphere.grab().toImage())
+                w.redmine_operation(lambda *_: self.fail('Should wait for background Redmine'), 'Обновлено')
+                self.assertNotIn('Дождитесь фонового', w.status.text())
+            finally:
+                release.set()
             wait_for(lambda: not w.auto_refresh_running and not w.loading)
+            self.assertFalse(w.auto_refresh_indicator.isVisible())
+            self.assertFalse(sphere.timer.isActive())
             w.poll_auto_refresh()
             wait_for(lambda: not w.auto_refresh_running)
+            self.assertFalse(w.auto_refresh_indicator.isVisible())
             self.assertEqual([call.args[1] for call in read.call_args_list], [21, 22])
             self.assertEqual(identification.call_count, 2)
             read_uot.assert_called_once_with(w.redmine_client, 42)
