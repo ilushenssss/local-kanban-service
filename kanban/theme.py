@@ -40,6 +40,8 @@ def load_fonts():
     global _fonts_loaded
     if not _fonts_loaded:
         for path in sorted((Path(__file__).parent / 'assets' / 'fonts').glob('*.ttf')):
+            if path.name.startswith('._'):
+                continue
             if QFontDatabase.addApplicationFont(str(path)) < 0:
                 raise RuntimeError('Не удалось загрузить шрифт ' + path.name)
         _fonts_loaded = True

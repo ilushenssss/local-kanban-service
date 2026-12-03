@@ -7,7 +7,7 @@ from http.client import HTTPConnection, HTTPException, HTTPSConnection
 import json
 import re
 from socket import timeout as SocketTimeout
-from typing import NamedTuple
+from typing import NamedTuple, Tuple
 from urllib.parse import quote, urlsplit
 from xml.parsers.expat import ExpatError
 from xmlrpc import client
@@ -39,8 +39,8 @@ DEADLINE_FIELD = 'cf_time_limit'
 
 
 class BugzillaEmployees(NamedTuple):
-    imported: tuple[str, ...]
-    assign_only: tuple[str, ...]
+    imported: Tuple[str, ...]
+    assign_only: Tuple[str, ...]
 
 
 def connection_settings(url, domain):
