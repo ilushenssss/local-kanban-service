@@ -89,9 +89,35 @@ def release_ti_keys(bug):
     if not any(' '.join(str(value).casefold().split()) in {'выпуск ти', 'выпуск редакции ти'}
                for value in actions):
         return set()
+    return ti_reference_keys(bug.get('cf_cr_num'))
+
+
+def ti_reference_keys(value):
+    values = value if isinstance(value, list) else [value]
+    return {key for raw in values for part in re.split(r'[,;\n]+', str(raw or '')) for key in ti_keys_in(part)}
+
+
+def ti_keys_in(value):
+    value = value.strip()
+    if value.isascii() and value.isdecimal():
+        return {(int(value), None)} if int(value) else set()
     return {(int(match[1]), int(match[2]) if match[2] else None) for match in re.finditer(
-        r'(?:\bти\s*|(?<!\w))[-‑–—]\s*([0-9]+)(?:\s*[рp]\.?\s*([0-9]+))?(?!\w)',
-        str(bug.get('cf_cr_num') or ''), re.IGNORECASE)}
+        r'(?:\bти\s*|(?<!\w))[-‑–—]\s*([0-9]+)(?:[-‑–—][0-9]{2}(?![0-9]))?(?:\s*[рp]\.?\s*([0-9]+))?(?!\w)',
+        value, re.IGNORECASE) if int(match[1])}
+
+
+def mismatched_ti_bugs(references, snapshot, number, revision):
+    snapshot = snapshot or {}
+    cards = snapshot.get('cards', {})
+    linked_ti = snapshot.get('linked_ti_refs', {})
+    mismatches = {}
+    for bug_id in {bug_id for value in references.get('bugs', ()) for bug_id in reference_ids(value)}:
+        value = cards.get(bug_id, {}).get('cf_cr_num')
+        value = linked_ti.get(bug_id) if value is None else value
+        keys = ti_reference_keys(value)
+        if keys and not any(base == number and (not revision or not rev or revision == rev) for base, rev in keys):
+            mismatches[bug_id] = ', '.join(map(str, value)) if isinstance(value, list) else str(value)
+    return mismatches
 
 
 def employee_names(employees):
@@ -572,20 +598,26 @@ def valid_deadline(value, zone=None):
         return ''
 
 
-def read_linked_deadlines(url, numbers, *, login, password, deadline_zone=None):
+def read_linked_deadlines(url, numbers, *, login, password, deadline_zone=None, ti_references=None):
     parts = parse_url(url)
     numbers = sorted({bug_number(number) for number in numbers}, key=int)
     deadlines = {}
     for offset in range(0, len(numbers), 100):
         batch = numbers[offset:offset + 100]
         requested = set(batch)
-        params = {'ids': batch, 'permissive': True, 'include_fields': ['id', 'status', DEADLINE_FIELD]}
+        fields = ['id', 'status', DEADLINE_FIELD]
+        if ti_references is not None:
+            fields.append('cf_cr_num')
+        params = {'ids': batch, 'permissive': True, 'include_fields': fields}
         result = xml_request(parts, 'Bug.get', params, login, password)
         if any(fault.get('faultCode') not in (100, 101, 102) for fault in result.get('faults', [])):
             raise BugzillaError('Bugzilla не смогла прочитать сроки части связанных багов.')
         for bug in response_list(result, 'bugs'):
             number = bug_number(bug['id'])
             if number in requested and not is_closed(bug):
+                reference = bug.get('cf_cr_num')
+                if ti_references is not None and ti_reference_keys(reference):
+                    ti_references[number] = reference
                 if deadline := valid_deadline(bug.get(DEADLINE_FIELD), deadline_zone):
                     deadlines[number] = deadline
     return deadlines

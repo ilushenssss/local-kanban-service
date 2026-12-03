@@ -21,7 +21,8 @@ from .store import Store, Busy, Conflict, AccessDenied, AccessRestricted, Databa
 from . import bugzilla, installation, redmine
 from .widgets import RegistrySelection, DateField, ChecklistEditor, PriorityCombo, PrioritySelector, MessageEdit, FitComboBox, ElidedLabel
 from .presentation import history_html, date_text, comments_html
-from .cards import Cards, EXPANDED_ROLE, DETAILS_ROLE, bug_deadline_text, set_card_notice, update_cards
+from .cards import (Cards, EXPANDED_ROLE, DETAILS_ROLE, BUG_ALERT_INTERVAL_MS, bug_deadline_text, bug_mismatch_text,
+                    set_card_notice, update_cards)
 from .chat_typing import TypingLabel, TypingPublisher
 from .loading import LoadingOverlay, LoadingSphere
 from .identification import IdentificationPage
@@ -2589,20 +2590,21 @@ class MainWindow(QMainWindow, Async):
         linked = store.board_linked_bug_ids(board_id)
         missing = {number for number in linked
                    if not bugzilla.is_closed(summary.get(number, {}))
-                   and not bugzilla.valid_deadline(cards.get(number, {}).get(bugzilla.DEADLINE_FIELD))}
-        deadlines, warning = {}, ''
+                   and (not bugzilla.valid_deadline(cards.get(number, {}).get(bugzilla.DEADLINE_FIELD))
+                        or cards.get(number, {}).get('cf_cr_num') is None)}
+        deadlines, ti_refs, warning = {}, {}, ''
         if missing:
             try:
                 deadlines = bugzilla.read_linked_deadlines(config['url'], missing, login=login, password=password,
-                                                           deadline_zone=deadline_zone)
+                                                           deadline_zone=deadline_zone, ti_references=ti_refs)
             except bugzilla.BugzillaAuthError:
                 raise
             except (ValueError, OSError):
-                deadlines = None
-                warning = 'Не удалось обновить часть сроков по связанным багам.'
+                deadlines = ti_refs = None
+                warning = 'Не удалось обновить часть сроков и привязок по связанным багам.'
         store.save_bugzilla_cards(board_id, config, cards, replace=True,
                                   revision=shared['revision'] if shared else None, board_name=f'{project} / {board}',
-                                  summary=summary, linked_deadlines=deadlines)
+                                  summary=summary, linked_deadlines=deadlines, linked_ti_refs=ti_refs)
         return warning
 
     def can_comment_bug(self):
@@ -4506,13 +4508,36 @@ class MainWindow(QMainWindow, Async):
             bug_deadline_badge.setProperty('tone', current['bug_deadline_tone'])
             bug_panel.addWidget(bug_deadline_badge, alignment=Qt.AlignLeft)
             numbers = dict.fromkeys(number for raw in references.get('bugs', ()) for number in bugzilla.reference_ids(raw))
+            mismatches = current.get('mismatched_bugs', {})
+            alert_buttons = []
             for number in numbers:
                 def open_bug(_=False, entry=number):
                     dialog.accept()
                     self.follow_ti_relation('bug', entry, current)
                 chip = button('#' + number, open_bug, bug_panel, 'chip')
                 bug_panel.setAlignment(chip, Qt.AlignLeft)
-                chip.setToolTip(f'Баг #{number} · Bugzilla')
+                if number in mismatches:
+                    warning = bug_mismatch_text(number, mismatches[number])
+                    chip.setToolTip(warning)
+                    chip.setAccessibleDescription(warning)
+                    chip.setProperty('bugAlert', True)
+                    alert_buttons.append(chip)
+                else:
+                    chip.setToolTip(f'Баг #{number} · Bugzilla')
+            if alert_buttons:
+                timer = QTimer(dialog)
+
+                def blink_bugs():
+                    phase = not alert_buttons[0].property('bugAlert')
+                    for chip in alert_buttons:
+                        chip.setProperty('bugAlert', phase)
+                        chip.style().unpolish(chip)
+                        chip.style().polish(chip)
+                        chip.update()
+
+                timer.timeout.connect(blink_bugs)
+                dialog.finished.connect(timer.stop)
+                timer.start(BUG_ALERT_INTERVAL_MS)
             if not numbers:
                 bug_panel.addWidget(ti_text('Нет связанных багов', 'Muted'))
             elif (self.can_comment_bug() and self.board_id == current['board_id'] and not current['archived']

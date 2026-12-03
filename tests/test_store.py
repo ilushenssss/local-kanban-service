@@ -336,6 +336,24 @@ class StoreTest(unittest.TestCase):
         with self.assertRaises(AccessDenied):
             member.bugzilla_board_snapshot(board)
 
+    def test_ti_flags_only_linked_bugs_that_name_a_different_ti_or_revision(self):
+        board = self.s.board_action('Проект / Релиз', column_names=['Проект ТИ'])
+        config = {'url': 'https://bugs.example.test', 'domain': 'example.test'}
+        self.s.set_connection_settings(bugzilla_config=config)
+        self.s.link_redmine_issue(board, 49, 'Документ', 'Проект ТИ', 'Проект ТИ',
+                                  tracker_name='ТИ-1156-26 р.6',
+                                  issue_references={'bugs': ['BZ #0041', '42, 43', '44', '45', '46', '47']})
+        bugs = {number: {'id': int(number), 'cf_cr_num': value}
+                for number, value in {'41': 'ТИ-1156р6', '42': '-1156', '43': 'ТИ-1156р7', '44': '',
+                                      '45': '-1156р6; ТИ-1220', '47': 'уточняется', '99': 'ТИ-1234'}.items()}
+        self.s.save_bugzilla_cards(board, config, bugs, linked_ti_refs={'46': 'ТИ-1157'})
+        expected = {'43': 'ТИ-1156р7', '46': 'ТИ-1157'}
+        detail = self.s.redmine_tasks(board, issue_id=49, include_bug_deadline=True)[0]
+        self.assertEqual(detail['mismatched_bugs'], expected)
+        self.assertEqual(self.s.board_snapshot(board, {}, 'board')[3][0]['mismatched_bugs'], expected)
+        self.s.save_bugzilla_cards(board, config, {'43': dict(bugs['43'], cf_cr_num='ТИ-1156-26 р.6')})
+        self.assertEqual(self.s.board_snapshot(board, {}, 'board')[3][0]['mismatched_bugs'], {'46': 'ТИ-1157'})
+
     def test_ti_bug_deadline_is_the_latest_valid_linked_deadline(self):
         board = self.s.board_action('Проект / Релиз', column_names=['Проект ТИ'])
         config = {'url': 'https://bugs.example.test', 'domain': 'example.test'}

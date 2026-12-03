@@ -65,19 +65,22 @@ class BugzillaTest(unittest.TestCase):
         from PyQt5.QtCore import QTimeZone
 
         request.return_value = {'bugs': [
-            {'id': 42, 'status': 'Открыто', 'cf_time_limit': client.DateTime('20261203T21:00:00')},
-            {'id': 43, 'status': 'Закрыто', 'cf_time_limit': '2027-01-15'},
+            {'id': 42, 'status': 'Открыто', 'cf_time_limit': client.DateTime('20261203T21:00:00'), 'cf_cr_num': 'ТИ-42'},
+            {'id': 43, 'status': 'Закрыто', 'cf_time_limit': '2027-01-15', 'cf_cr_num': 'ТИ-43'},
             {'id': 44, 'cf_time_limit': '0000-00-00'},
             {'id': 45, 'cf_time_limit': '2026-12-03T20:59:59Z'},
             {'id': 99, 'cf_time_limit': '2027-01-16'},
         ]}
         url = 'https://bugs.example.test'
         zone = QTimeZone(b'Europe/Moscow')
+        references = {}
         self.assertEqual(bugzilla.read_linked_deadlines(
-            url, {'42', '43', '44', '45'}, login='user', password='sample', deadline_zone=zone),
+            url, {'42', '43', '44', '45'}, login='user', password='sample', deadline_zone=zone, ti_references=references),
             {'42': '2026-12-04', '45': '2026-12-03'})
+        self.assertEqual(references, {'42': 'ТИ-42'})
         request.assert_called_once_with(bugzilla.parse_url(url), 'Bug.get', {
-            'ids': ['42', '43', '44', '45'], 'permissive': True, 'include_fields': ['id', 'status', 'cf_time_limit'],
+            'ids': ['42', '43', '44', '45'], 'permissive': True,
+            'include_fields': ['id', 'status', 'cf_time_limit', 'cf_cr_num'],
         }, 'user', 'sample')
 
     @patch('kanban.bugzilla.xml_request')

@@ -199,6 +199,7 @@ QPushButton[variant="segment"] { min-width: 44px; min-height: 18px; color: %(mut
 QPushButton[variant="segment"]:checked { color: %(selected_text)s; background: %(background)s; border-color: %(accent)s; }
 QPushButton[variant="chip"], QLabel#FactChip { background: %(selection)s; color: %(selected_text)s; border-radius: 4px; padding: 4px 7px; font-size: 12px; }
 QPushButton[variant="chip"]:hover, QPushButton[variant="chip"]:focus { border-color: %(accent)s; }
+QPushButton[variant="chip"][bugAlert="true"] { color: %(red_text)s; background: %(red_surface)s; }
 QPushButton[variant="settings"] { text-align: left; padding: 8px 10px; }
 QMenu { background: %(background)s; border: 1px solid %(border)s; padding: 4px; }
 QMenu::item { padding: 6px 18px; }

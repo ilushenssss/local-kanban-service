@@ -1706,14 +1706,19 @@ assert window.isVisible()
                                                         'assigned_to': 'ANNA@example.test'},))
         column = self.store.columns(board)[0]['name']
         self.store.link_redmine_issue(board, 27001, 'ТИ со ссылкой', column, column,
-                                      issue_references={'bugs': ['142', 'BZ #00042']})
+                                      tracker_name='ТИ-1', issue_references={'bugs': ['142', 'BZ #00042']})
         bulk = {'42': window.bugzilla_page.snapshot[0], '4': {
             'id': 4, 'summary': 'Свободный баг', 'cf_event_1': 'Проверить', 'cf_cr_num': 'ТИ-2',
         }}
         future = date.today() + timedelta(days=2)
         expected_deadline = f'Срок по багам: {future:%d.%m.%Y}'
+
+        def linked_facts(*args, ti_references, **kwargs):
+            ti_references['142'] = 'ТИ-9'
+            return {'142': future.isoformat()}
+
         with patch('kanban.bugzilla.search_board_bugs', return_value=bulk) as search, \
-             patch('kanban.bugzilla.read_linked_deadlines', return_value={'142': future.isoformat()}) as deadlines, \
+             patch('kanban.bugzilla.read_linked_deadlines', side_effect=linked_facts) as deadlines, \
              patch.object(QDialog, 'exec_') as prompt:
             window.bugzilla_page.refresh_button.click()
             wait_for(lambda: not window.bugzilla_loading)
@@ -1722,7 +1727,7 @@ assert window.isVisible()
                                        login='redmine-user@example.test', password='пример-пароля', summary={},
                                        deadline_zone=deadline_zone)
         deadlines.assert_called_once_with(url, {'42', '142'}, login='redmine-user@example.test', password='пример-пароля',
-                                          deadline_zone=deadline_zone)
+                                          deadline_zone=deadline_zone, ti_references={'142': 'ТИ-9'})
         window.refresh()
         wait_for(lambda: '42' in window.bugzilla_page.linked)
 
@@ -1745,11 +1750,21 @@ assert window.isVisible()
         linked_ti = next(item for item in items if item.data(Qt.UserRole)['redmine_id'] == 27001)
         self.assertIn(expected_deadline, linked_ti.toolTip())
         self.assertEqual(linked_ti.data(Qt.UserRole)['bug_deadline_tone'], 'green')
+        self.assertEqual(linked_ti.data(Qt.UserRole)['mismatched_bugs'], {'142': 'ТИ-9'})
+        column_cards = linked_ti.listWidget()
+        self.assertTrue(column_cards.bug_alert_timer.isActive())
+        phase = column_cards.bug_alert_phase
+        wait_for(lambda: column_cards.bug_alert_phase != phase)
         opened = []
 
         def inspect_ti(dialog):
+            dialog.show()
             badge = next(label for label in dialog.findChildren(QLabel, 'FactChip') if label.text() == expected_deadline)
             self.assertEqual(badge.property('tone'), 'green')
+            link = next(button for button in dialog.findChildren(QPushButton) if button.text() == '#142')
+            self.assertIn('ТИ-9', link.toolTip())
+            self.assertTrue(link.property('bugAlert'))
+            wait_for(lambda: not link.property('bugAlert'))
             opened.append(True)
             return QDialog.Accepted
 

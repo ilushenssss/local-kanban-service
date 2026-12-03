@@ -1,6 +1,6 @@
 """Compact task cards with semantic badges and optional inline details."""
 import datetime as dt
-from PyQt5.QtCore import Qt, QRect, QRectF, QSize, QPointF, pyqtSignal
+from PyQt5.QtCore import Qt, QRect, QRectF, QSize, QPointF, QTimer, pyqtSignal
 from PyQt5.QtGui import QColor, QFont, QFontMetrics, QPainterPath, QPen, QTextDocument, QDrag
 from PyQt5.QtWidgets import QStyledItemDelegate, QStyle, QApplication, QListWidget, QListWidgetItem
 from .avatars import avatar_image
@@ -26,11 +26,16 @@ CHIP_TEXT_INSET = 3
 REFERENCE_LABEL_HEIGHT = 22
 COMPACT_TI_HEIGHT = 38
 TASK_NUMBER_HEIGHT = 18
+BUG_ALERT_INTERVAL_MS = 650
 
 
 def bug_deadline_text(task):
     deadline = task.get('bug_deadline')
     return 'Срок по багам: ' + (date_text(deadline) if deadline else '—')
+
+
+def bug_mismatch_text(number, value):
+    return f'Баг #{number} привязан в Bugzilla к другому ТИ: {value}'
 
 
 def chip_rows(values, per_row):
@@ -464,10 +469,14 @@ class CardDelegate(QStyledItemDelegate):
             span = (width - CHIP_GAP * (BUG_CHIPS_PER_ROW - 1)) // BUG_CHIPS_PER_ROW
             palettes = dict.fromkeys(task.get('linked_bugs', ()), STICKERS[2])
             palettes.update(dict.fromkeys(unlinked_bugs, STICKERS[0]))
+            mismatches = task.get('mismatched_bugs', {})
             for index, value in enumerate(bugs):
                 row, column = divmod(index, BUG_CHIPS_PER_ROW)
+                palette = palettes.get(value)
+                if mismatches and reference_ids(value) & mismatches.keys():
+                    palette = STICKERS[0] if self.parent().bug_alert_phase else None
                 chip(value, QRect(x+column*(span+CHIP_GAP), y+row*CHIP_PITCH, span, CHIP_HEIGHT),
-                     palette=palettes.get(value))
+                     palette=palette)
             y += chip_rows(bugs, BUG_CHIPS_PER_ROW) * CHIP_PITCH
             if task['approvals']:
                 span = (width - 4*(DEPARTMENT_CHIPS_PER_ROW-1)) // DEPARTMENT_CHIPS_PER_ROW
@@ -516,6 +525,10 @@ class Cards(QListWidget):
         self.column_id = column_id
         self.expanded_ids = expanded_ids if expanded_ids is not None else set()
         self.expanded_ti_ids = expanded_ti_ids
+        self.bug_alert_phase = True
+        self.bug_alert_timer = QTimer(self)
+        self.bug_alert_timer.setInterval(BUG_ALERT_INTERVAL_MS)
+        self.bug_alert_timer.timeout.connect(self.blink_bug_alerts)
         self.setObjectName('Cards')
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.setItemDelegate(CardDelegate(self))
@@ -542,6 +555,29 @@ class Cards(QListWidget):
             self.doItemsLayout()
             self.update_card_height()
 
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.update_bug_alerts()
+
+    def hideEvent(self, event):
+        self.bug_alert_timer.stop()
+        self.bug_alert_phase = True
+        super().hideEvent(event)
+
+    def update_bug_alerts(self):
+        for row in range(self.count()) if self.isVisible() else ():
+            task = self.item(row).data(Qt.UserRole)
+            if task.get('mismatched_bugs') and task.get('show_ti_details', True) and not self.redmine_is_compact(task):
+                if not self.bug_alert_timer.isActive():
+                    self.bug_alert_timer.start()
+                return
+        self.bug_alert_timer.stop()
+        self.bug_alert_phase = True
+
+    def blink_bug_alerts(self):
+        self.bug_alert_phase = not self.bug_alert_phase
+        self.viewport().update()
+
     def redmine_can_collapse(self, task):
         return self.expanded_ti_ids is not None and bool(task.get('redmine_id'))
 
@@ -563,6 +599,7 @@ class Cards(QListWidget):
             self.doItemsLayout()
             self.update_card_height()
             self.scrollToItem(item)
+            self.update_bug_alerts()
             self.viewport().update()
             return
         expanded = not item.data(EXPANDED_ROLE)
@@ -701,6 +738,9 @@ def set_card_data(item, task, count):
         for number, status in task['issue_references'].get('basis_statuses', {}).items():
             summary += '\n{}: {}'.format(number, status or 'Задача не найдена')
         summary += '\n' + bug_deadline_text(task)
+        if task.get('show_ti_details', True):
+            for number, value in sorted(task.get('mismatched_bugs', {}).items(), key=lambda entry: int(entry[0])):
+                summary += '\n' + bug_mismatch_text(number, value)
         summary += '\nКРИС ТИ: {}'.format(kris_progress_text(progress))
         coding = kris_coding_count(progress)
         if coding:
@@ -796,4 +836,5 @@ def update_cards(lists, tasks_by_column, counts, expanded_ids):
         if key in dirty:
             cards.doItemsLayout()
             cards.update_card_height()
+            cards.update_bug_alerts()
             cards.verticalScrollBar().setValue(positions[key])
