@@ -904,12 +904,21 @@ def issue_label(tracker_name, issue_id, kris_progress=None):
     return (kris_progress or {}).get('subject') or tracker_name or 'ТИ-{}'.format(issue_id)
 
 
-TI_NUMBER = re.compile(r'\bти\s*[-‑–—]\s*([0-9]+)(?:[-‑–—][0-9]{2}(?![0-9]))?(?:\s*[рp]\.?\s*([0-9]+))?',
-                       re.IGNORECASE)
+TI_NUMBER_SUFFIX = r'[-‑–—]\s*([0-9]+)(?:[-‑–—][0-9]{2}(?![0-9]))?(?:\s*[рp]\.?\s*([0-9]+))?'
+TI_NUMBER = re.compile(r'\bти\s*' + TI_NUMBER_SUFFIX, re.IGNORECASE)
+UOT_TI_NUMBER = re.compile(r'\bти\s*(?:\(([^()\r\n]+)\)\s*)?' + TI_NUMBER_SUFFIX, re.IGNORECASE)
 
 
 def ti_numbers(title):
-    return {(int(match[1]), int(match[2] or 0)) for match in TI_NUMBER.finditer(title or '')}
+    keys = set()
+    for designation, number, revision in UOT_TI_NUMBER.findall(title or ''):
+        key = int(number), int(revision or 0)
+        if designation:
+            designation = re.sub(r'\s+', '', designation.casefold()).translate(str.maketrans('‑–—', '---'))
+            if designation:
+                key += (designation,)
+        keys.add(key)
+    return keys
 
 
 def link_uot_issues(client, tasks, relations):

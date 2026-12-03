@@ -23,18 +23,24 @@ class RedmineTest(unittest.TestCase):
             return {'issue_id': first, 'issue_to_id': second}
 
         subjects = {1: 'Разработать проект ТИ-0028р4', 2: 'Скорректировать по замечаниям',
-                    3: 'Согласовать', 4: 'Согласовать ТИ-0028р5', 5: 'Общая задача для двух редакций'}
+                    3: 'Согласовать', 4: 'Согласовать ТИ-0028р5', 5: 'Общая задача для двух редакций',
+                    6: 'Т-5 система. Согласовать с … ТИ(Т-5)-0056р9 по …', 7: 'Скорректировать',
+                    8: 'Разработать ТИ(Т-6)-0056р9'}
         rows = {issue_id: {'id': issue_id, 'project': {'id': 42}, 'subject': title, 'assigned_to': {'id': 8}}
                 for issue_id, title in subjects.items()}
         rows[1]['relations'] = [relation(1, 2), relation(1, 5), relation(1, 99)]
         rows[2]['relations'] = [relation(2, 1), relation(3, 2)]
         rows[4]['relations'] = [relation(5, 4)]
         rows[5]['relations'] = []
+        rows[6]['relations'] = [relation(6, 7)]
+        rows[7]['relations'] = [relation(7, 6)]
+        rows[8]['relations'] = []
         client.issue.filter.return_value = [SimpleNamespace(raw=lambda row=row: row) for row in rows.values()]
         client.issue.get.return_value.raw.return_value = {'relations': [relation(3, 2)]}
 
         tasks = {task['id']: task.get('ti_keys', []) for task in redmine.read_uot_issues(client, 42)}
-        self.assertEqual(tasks, {1: [(28, 4)], 2: [(28, 4)], 3: [(28, 4)], 4: [(28, 5)], 5: []})
+        self.assertEqual(tasks, {1: [(28, 4)], 2: [(28, 4)], 3: [(28, 4)], 4: [(28, 5)], 5: [],
+                                 6: [(56, 9, 'т-5')], 7: [(56, 9, 'т-5')], 8: [(56, 9, 'т-6')]})
         client.issue.get.assert_called_once_with(3, include='relations')
 
     def test_ti_bug_deadline_colors_follow_the_board_column(self):

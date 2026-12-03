@@ -353,6 +353,35 @@ class StoreTest(unittest.TestCase):
         admin.link_redmine_issue(board, 10, 'ТИ', column, column)
         self.assertEqual(admin.ti_discussion(board, 10)[0][0]['body'], 'Уточнить срок')
 
+    def test_ti_uot_matches_system_designation_on_existing_and_refreshed_snapshots(self):
+        project = {'id': 42, 'name': 'УОТ'}
+        url = 'https://redmine.example.test'
+        self.s.set_redmine_settings(url, {})
+        self.s.set_uot_project(project)
+        self.s.save_user('alice', 'Анна Соколова', self.s.profile()['id'])
+        column = 'Проект ТИ'
+        board = self.s.board_action('Проект / Версия', column_names=[column])
+        for issue_id, title in enumerate(('ТИ(Т-5)-0056 р.9', 'ТИ(Т-6)-0056 р.9',
+                                          'ТИ(Т-5)-0056 р.8', 'ТИ-0056 р.9'), 1):
+            self.s.link_redmine_issue(board, issue_id, title, column, column)
+        task = {'id': 100, 'title': 'Т-5 система. Согласовать с … ТИ(Т-5)-0056р9 по …',
+                'name': 'Анна Соколова', 'assignee_id': 1, 'status': 'В работе', 'due_date': '2026-12-10',
+                'details': {'description': 'Полное описание'}}
+        self.s.save_uot_tasks(project, None, url, [dict(task, ti_keys=[])])
+
+        def verify_links():
+            cards = self.s.board_snapshot(board, {}, 'board')[3]
+            self.assertEqual({card['redmine_id']: [entry['id'] for entry in card.get('uot_tasks', [])]
+                              for card in cards}, {1: [100], 2: [], 3: [], 4: []})
+            detail = self.s.redmine_tasks(board, issue_id=1, include_uot=True)[0]['uot_tasks']
+            self.assertEqual([entry['description'] for entry in detail], ['Полное описание'])
+
+        verify_links()
+        _, updated = self.s.uot_refresh_config()
+        task['title'] = 'ТИ (т – 5) — 56-26 Р. 9'
+        self.s.save_uot_tasks(project, updated, url, [task])
+        verify_links()
+
     def test_project_update_times_are_shared_and_scoped_by_source_and_board(self):
         project = self.s.board_action('Проект / Версия', column_names=['Проект ТИ'])
         other = self.s.board_action('Проект / Другая')

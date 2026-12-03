@@ -889,7 +889,7 @@ class Store:
         for owner, cards in self.uot_task_groups(c, actor, self.uot_sector_head_in(c, actor)):
             details = None
             for card in cards:
-                keys = {tuple(pair) for pair in card['ti_keys']} if 'ti_keys' in card else ti_numbers(card['title'])
+                keys = ti_numbers(card['title']) or {tuple(entry) for entry in card.get('ti_keys', ())}
                 if key is not None:
                     if key not in keys:
                         continue
@@ -910,12 +910,14 @@ class Store:
 
     @staticmethod
     def ti_uot_key(task):
-        missing, number, revision, *_ = ti_sort_key(task)
-        title_keys = ti_numbers(task['title'])
-        if len(title_keys) == 1:
-            title_number, title_revision = next(iter(title_keys))
-            return (title_number, title_revision or (revision if title_number == number else 0))
-        return (number, revision) if not missing else None
+        labels = (task['title'], (task['kris_progress'] or {}).get('subject'), task['tracker_name'])
+        candidates = [next(iter(keys)) for label in labels if len(keys := ti_numbers(label)) == 1]
+        if candidates:
+            number, revision, *designation = candidates[0]
+            if not revision:
+                revision = next((rev for base, rev, *system in candidates
+                                 if base == number and system == designation and rev), 0)
+            return (number, revision, *designation)
 
     def uot_cards_in(self, c, actor, sector_head):
         groups = list(self.uot_task_groups(c, actor, sector_head))
