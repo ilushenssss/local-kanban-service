@@ -32,7 +32,7 @@ from .html_export import export_work_boards, shared_html_path
 from .statistics import StatisticsPage
 from .project_summary import ProjectSummaryPage, creation_day, summarize_project
 from .uot import KINDS, UotBoard, UotTaskDialog, UotTimeline, uot_kind, uot_overdue
-from .ti_details import TiOverview, ti_page, ti_panel, ti_text
+from .ti_details import TiDiscussion, TiOverview, ti_page, ti_panel, ti_text
 from .my_tasks import MyTasksPage
 from .board_views import BoardView, ProjectList, display_switch
 from .messenger import Messenger
@@ -4374,14 +4374,15 @@ class MainWindow(QMainWindow, Async):
             self.open_bugzilla_page(value)
 
     def show_redmine_task(self, task):
-        if self.access_restricted:
+        store = self.store
+        if not store or self.access_restricted:
             return
 
         def done(tasks, error):
+            if self.store is not store or self.access_restricted:
+                return
             if error:
                 self.status.setText(error_text(error))
-                return
-            if self.access_restricted:
                 return
             current = next((entry for entry in tasks if entry['issue_id'] == task['redmine_id']), None)
             if current is None:
@@ -4762,6 +4763,9 @@ class MainWindow(QMainWindow, Async):
             if not current.get('uot_tasks'):
                 uot_layout.addWidget(ti_text('Нет доступных связанных задач УОТ.', 'Muted'))
 
+            discussion = TiDiscussion(self, current['board_id'], current['issue_id'])
+            tabs.addTab(discussion, 'Обсуждение')
+
             approvals = current['approvals']
             approval_panel = ti_panel(overview.work, 'Согласования по отделам')
             for approval in approvals:
@@ -4801,12 +4805,15 @@ class MainWindow(QMainWindow, Async):
             button('Закрыть', dialog.accept, footer)
             layout.addLayout(footer)
             dialog.resize(width, height)
-            dialog.exec_()
-            dialog_open = False
-            dialog.deleteLater()
+            try:
+                dialog.exec_()
+            finally:
+                discussion.stop()
+                dialog_open = False
+                dialog.deleteLater()
 
-        self.work(lambda: self.store.redmine_tasks(task['board_id'], issue_id=task['redmine_id'],
-                                                   include_archived=True, include_bug_deadline=True, include_uot=True), done)
+        self.work(lambda: store.redmine_tasks(task['board_id'], issue_id=task['redmine_id'],
+                                              include_archived=True, include_bug_deadline=True, include_uot=True), done)
 
     def save_ti_status(self, dialog, task, target, column, completed):
         board_id, issue_id = task['board_id'], task['issue_id']

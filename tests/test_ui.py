@@ -3534,7 +3534,7 @@ assert window.isVisible()
             tabs = dialog.findChild(QTabWidget, 'TiDetailTabs')
             self.assertEqual(tabs.currentIndex(), 0)
             self.assertEqual([tabs.tabText(index).partition(' (')[0] for index in range(tabs.count())],
-                             ['Обзор', 'Подзадачи', 'УОТ'])
+                             ['Обзор', 'Подзадачи', 'УОТ', 'Обсуждение'])
             page = tabs.widget(0)
             panels = {label.text(): label.parentWidget() for label in page.findChildren(QLabel, 'SectionTitle')}
             deadline_panel = panels['Ближайшие сроки']
@@ -3566,6 +3566,49 @@ assert window.isVisible()
         finally:
             apply_theme(APP, False)
         self.assertEqual(len(opened), 2)
+
+    def test_ti_discussion_sends_and_refreshes_in_details(self):
+        from kanban.ti_details import TiDiscussion
+
+        column = 'Проект ТИ'
+        board = self.store.board_action('Разработка / Версия', column_names=[column])
+        self.store.link_redmine_issue(board, 42, 'ТИ-0028', column, column)
+        colleague = Store(self.store.folder, 'colleague')
+        colleague_id = colleague.profile()['id']
+        self.store.save_user('colleague', 'Коллега', colleague_id)
+        self.store.set_board_access(board, [colleague_id], self.store.profile()['id'])
+        colleague.add_ti_comment(board, 42, 'Первые замечания')
+        with patch('kanban.ui.Store', return_value=self.store):
+            window = MainWindow(str(self.store.folder))
+            self.windows.append(window)
+            window.show()
+            wait_for(lambda: not window.loading)
+
+        checked = []
+
+        def inspect(dialog):
+            dialog.show()
+            tabs = dialog.findChild(QTabWidget, 'TiDetailTabs')
+            discussion = dialog.findChild(TiDiscussion)
+            tabs.setCurrentWidget(discussion)
+            wait_for(lambda: not discussion.loading and discussion.ready)
+            self.assertIn('Коллега', discussion.timeline.toPlainText())
+            self.assertIn('Первые замечания', discussion.timeline.toPlainText())
+            discussion.editor.setPlainText('Отвечаю <текстом>')
+            QTest.keyClick(discussion.editor, Qt.Key_Return)
+            wait_for(lambda: 'Отвечаю <текстом>' in discussion.timeline.toPlainText())
+            colleague.add_ti_comment(board, 42, 'Новый комментарий')
+            discussion.timer.setInterval(30)
+            wait_for(lambda: 'Новый комментарий' in discussion.timeline.toPlainText())
+            self.assertFalse(discussion.editor.toPlainText())
+            checked.append(True)
+            return QDialog.Accepted
+
+        with patch.object(QDialog, 'exec_', new=inspect):
+            window.show_redmine_task({'board_id': board, 'redmine_id': 42})
+            wait_for(lambda: not window.jobs and bool(checked))
+        self.assertEqual([entry['body'] for entry in colleague.ti_discussion(board, 42)[0]],
+                         ['Первые замечания', 'Отвечаю <текстом>', 'Новый комментарий'])
 
     def test_kris_approval_table_wraps_long_text_and_fits_inside_ti_details(self):
         from PyQt5.QtWidgets import QCheckBox, QTableWidget

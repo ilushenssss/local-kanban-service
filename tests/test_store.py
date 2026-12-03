@@ -313,6 +313,46 @@ class StoreTest(unittest.TestCase):
         with self.assertRaises(AccessDenied):
             bob.redmine_tasks(board, issue_id=4, include_uot=True)
 
+    def test_ti_discussion_on_existing_database_and_board_access(self):
+        column = 'Проект ТИ'
+        board = self.s.board_action('Проект / Версия', column_names=[column])
+        other = self.s.board_action('Проект / Другая версия', column_names=[column])
+        for board_id, issue_id in ((board, 10), (board, 11), (other, 10)):
+            self.s.link_redmine_issue(board_id, issue_id, 'ТИ', column, column)
+        bob = Store(self.s.folder, 'bob')
+        self.s.set_board_access(board, [bob.profile()['id']], self.s.profile()['id'])
+        self.s.save_task(self.base)
+        folder = self.root / 'old-copy'
+        folder.mkdir()
+        with contextlib.closing(sqlite3.connect(folder / 'kanban.db')) as saved, self.s.connection() as live:
+            live.backup(saved)
+            saved.execute('DROP TABLE ti_comments')
+            self.assertEqual(saved.execute('PRAGMA user_version').fetchone()[0], SCHEMA_VERSION)
+
+        admin, employee = Store(folder, 'alice'), Store(folder, 'bob')
+        with admin.connection() as connection:
+            self.assertEqual(connection.execute('SELECT title FROM tasks').fetchone()[0], self.base['title'])
+            self.assertEqual(connection.execute('PRAGMA user_version').fetchone()[0], SCHEMA_VERSION)
+        message = employee.add_ti_comment(board, 10, '  Уточнить срок  ', 'retry-ti-message')
+        self.assertEqual(employee.add_ti_comment(board, 10, 'Уточнить срок', 'retry-ti-message'), message)
+        comments, _ = admin.ti_discussion(board, 10)
+        self.assertEqual([(entry['id'], entry['login'], entry['body']) for entry in comments],
+                         [(message, 'bob', 'Уточнить срок')])
+        self.assertEqual(admin.ti_discussion(board, 10, after=message), ([], {}))
+        self.assertEqual(admin.ti_discussion(board, 11), ([], {}))
+        self.assertEqual(admin.ti_discussion(other, 10), ([], {}))
+        admin.set_board_access(board, [], admin.profile()['id'])
+        with self.assertRaises(AccessDenied):
+            employee.ti_discussion(board, 10)
+        with self.assertRaises(AccessDenied):
+            employee.add_ti_comment(board, 10, 'Уточнить срок', 'retry-ti-message')
+        revision = admin.redmine_tasks(board, issue_id=10)[0]['revision']
+        admin.unlink_redmine_issue(board, 10, revision)
+        with self.assertRaises(AccessDenied):
+            admin.ti_discussion(board, 10)
+        admin.link_redmine_issue(board, 10, 'ТИ', column, column)
+        self.assertEqual(admin.ti_discussion(board, 10)[0][0]['body'], 'Уточнить срок')
+
     def test_project_update_times_are_shared_and_scoped_by_source_and_board(self):
         project = self.s.board_action('Проект / Версия', column_names=['Проект ТИ'])
         other = self.s.board_action('Проект / Другая')

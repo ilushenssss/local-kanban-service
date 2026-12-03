@@ -90,6 +90,10 @@ CREATE TABLE IF NOT EXISTS ti_open_notifications(
     user_id INTEGER NOT NULL REFERENCES users(id), label TEXT NOT NULL, created_at TEXT NOT NULL,
     FOREIGN KEY(board_id,issue_id) REFERENCES redmine_links(board_id,issue_id) ON DELETE CASCADE);
 CREATE INDEX IF NOT EXISTS ti_open_notifications_user ON ti_open_notifications(user_id,id);
+CREATE TABLE IF NOT EXISTS ti_comments(
+    id INTEGER PRIMARY KEY, board_id INTEGER NOT NULL REFERENCES boards(id), issue_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL REFERENCES users(id), body TEXT NOT NULL, created_at TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS ti_comments_thread ON ti_comments(board_id,issue_id,id);
 CREATE INDEX IF NOT EXISTS task_board_column ON tasks(board_id,archived,column_id,position);
 CREATE INDEX IF NOT EXISTS task_due ON tasks(due_date);
 CREATE INDEX IF NOT EXISTS history_task ON task_history(task_id,id);
@@ -554,6 +558,8 @@ class Store:
             self.chat_board(c, payload[0])
             if operation == 'team_sticker':
                 self.require_stickers(c, self.actor(c)['id'])
+        elif operation == 'ti_comment':
+            self.require_ti_discussion(c, *payload[:2])
         elif operation in ('redmine_link', 'redmine_unlink', 'redmine_archive', 'redmine_refresh', 'redmine_identification', 'redmine_ti_status',
                            'redmine_kris_progress', 'bugzilla_cards', 'redmine_summary'):
             permission = {'redmine_link': 'sync_integrations', 'redmine_unlink': 'archive_task',
@@ -1957,6 +1963,37 @@ class Store:
                 if key := self.ti_uot_key(tasks[0]):
                     tasks[0]['uot_tasks'] = self.ti_uot_index(c, actor, key=key).get(key, [])
             return tasks
+
+    def require_ti_discussion(self, c, board_id, issue_id):
+        self.require(c, 'read', board_id)
+        if not c.execute('''SELECT 1 FROM redmine_links r JOIN boards b ON b.id=r.board_id
+                            WHERE r.board_id=? AND r.issue_id=? AND b.archived=0''',
+                         (board_id, issue_id)).fetchone():
+            raise AccessDenied('Карточка ТИ недоступна на этой доске.')
+
+    def ti_discussion(self, board_id, issue_id, after=0):
+        with self.connection() as c:
+            c.execute('BEGIN')
+            self.require_ti_discussion(c, board_id, issue_id)
+            args = (board_id, issue_id, after)
+            messages = [dict(row) for row in c.execute('''SELECT m.*,u.login,u.display_name AS author
+                FROM ti_comments m JOIN users u ON u.id=m.user_id
+                WHERE m.board_id=? AND m.issue_id=? AND m.id>? ORDER BY m.id''', args)]
+            avatars = dict(c.execute(AVATAR_IMAGES +
+                                     '(SELECT user_id FROM ti_comments WHERE board_id=? AND issue_id=? AND id>?)',
+                                     args)) if messages else {}
+            return messages, avatars
+
+    def add_ti_comment(self, board_id, issue_id, text, request_id=None):
+        text = text.strip()
+        if not text:
+            raise ValueError('Введите сообщение.')
+
+        def apply(c, uid):
+            return c.execute('INSERT INTO ti_comments(board_id,issue_id,user_id,body,created_at) VALUES(?,?,?,?,?)',
+                             (board_id, issue_id, uid, text, now())).lastrowid
+
+        return self.write('ti_comment', [board_id, issue_id, text], apply, request_id)
 
     @staticmethod
     def ti_bug_info_in(task, snapshot, column_names, today):
