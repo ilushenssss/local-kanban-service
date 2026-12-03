@@ -1450,6 +1450,68 @@ assert window.isVisible()
         self.assertEqual(colleague.redmine_url, 'http://new-redmine.example.test')
         self.assertEqual(colleague.redmine_statuses, {'открыт': 'ТИ открыто'})
 
+    def test_ti_bulk_bug_edit_reports_partial_success_and_updates_cached_cards(self):
+        from unittest.mock import call
+        from kanban.bugzilla import BugzillaFieldPermissionError
+        from kanban.bugzilla_page import TiBugBatchDialog
+
+        config = {'url': 'https://bugs.example.test', 'domain': 'example.test'}
+        self.store.set_connection_settings(bugzilla_config=config)
+        board = self.store.board_action('Проект / Релиз', column_names=['ТИ открыто'])
+        self.store.link_redmine_issue(board, 49, 'Документ', 'ТИ открыто', 'ТИ открыто',
+                                      tracker_name='ТИ-49', issue_references={'bugs': ['42, 43, 44', '#0042']})
+        bugs = {number: {'id': int(number), 'summary': f'Баг {number}', 'cf_event_1': 'Проверить',
+                         'assigned_to': 'old@example.test', 'status': 'Закрыто' if number == '44' else 'Открыто'}
+                for number in ('42', '43', '44', '99')}
+        self.store.save_bugzilla_cards(board, config, {'42': bugs['42'], '99': bugs['99']})
+        with patch('kanban.ui.Store', return_value=self.store):
+            window = MainWindow(str(self.store.folder))
+            self.windows.append(window)
+            window.show()
+            wait_for(lambda: not window.loading and board in window.board_items)
+        window.select_tree_board(window.board_items[board], 0)
+        wait_for(lambda: not window.loading and window.project_sections_board == board)
+
+        def batch(dialog):
+            wait_for(lambda: dialog.ready)
+            self.assertEqual(dialog.bugs.count(), 3)
+            self.assertIn('Закрыт', dialog.bugs.item(2).text())
+            dialog.action.setCurrentIndex(1)
+            dialog.assignee.setCurrentIndex(1)
+            dialog.comment.setPlainText('Передано в кодирование')
+            dialog.submit.click()
+            wait_for(lambda: not dialog.pending)
+            self.assertIn('Обработано: 1 из 2', dialog.status.text())
+            self.assertIn('#42 · Отправлено', dialog.bugs.item(0).text())
+            self.assertIn('Код Bugzilla 115', dialog.bugs.item(1).text())
+            self.assertFalse(dialog.submit.isEnabled())
+            return QDialog.Accepted
+
+        def open_ti(dialog):
+            control = next(button for button in dialog.findChildren(QPushButton)
+                           if button.text() == 'Изменить все баги ТИ…')
+            control.click()
+            return QDialog.Accepted
+
+        with patch.object(QDialog, 'exec_', new=open_ti), patch.object(TiBugBatchDialog, 'exec_', new=batch), \
+             patch.object(window, 'prompt_bugzilla_export', return_value=(None, 'sample', False)), \
+             patch('kanban.bugzilla.read_bug_details', side_effect=lambda url, number, **auth: bugs[number]) as read, \
+             patch('kanban.bugzilla.bug_edit_choices', return_value=(['Кодирование'], {'anna@example.test': 'Анна'}, [])), \
+             patch('kanban.bugzilla.update_bug_fields', side_effect=[{}, BugzillaFieldPermissionError('Код Bugzilla 115.')]) as send, \
+             patch('kanban.bugzilla.add_bug_comment') as add_comment:
+            window.show_redmine_task({'board_id': board, 'redmine_id': 49})
+            wait_for(lambda: send.call_count == 2 and not window.jobs)
+        fields = {'cf_event_1': 'Кодирование', 'assigned_to': 'anna@example.test'}
+        self.assertEqual(send.call_args_list, [
+            call(config['url'], number, fields, comment='Передано в кодирование', login='tester@example.test', password='sample')
+            for number in ('42', '43')])
+        add_comment.assert_not_called()
+        self.assertEqual([request.args[1] for request in read.call_args_list], ['42', '43', '44', '42', '43'])
+        cards = self.store.bugzilla_board_snapshot(board)['cards']
+        self.assertEqual(cards['42']['cf_event_1'], 'Кодирование')
+        self.assertEqual(cards['42']['assigned_to'], 'anna@example.test')
+        self.assertEqual(cards['99']['assigned_to'], 'old@example.test')
+
     def test_bugzilla_export_saves_the_json_response(self):
         from kanban.bugzilla import BugzillaAuthError
         from kanban.installation import save_folder

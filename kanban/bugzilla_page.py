@@ -354,6 +354,70 @@ class BugCommentTimeline(QTextBrowser):
             bar.setValue(bar.maximum())
 
 
+class TiBugBatchDialog(QDialog):
+    def __init__(self, label, parent):
+        super().__init__(parent)
+        self.setWindowTitle(f'Изменить баги · {label}')
+        self.resize(620, 510)
+        self.pending = False
+        layout = QVBoxLayout(self)
+        hint = QLabel('Выбранные изменения будут отправлены во все доступные открытые баги из карточки ТИ.')
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+        self.bugs = QListWidget()
+        self.bugs.setAccessibleName('Связанные баги')
+        self.bugs.setWordWrap(True)
+        layout.addWidget(self.bugs, 1)
+        form = QFormLayout()
+        self.action = FitComboBox()
+        self.assignee = FitComboBox()
+        for label, field in (('Дальнейшее действие', self.action), ('Исполнитель', self.assignee)):
+            field.addItem('Оставить как есть', None)
+            field.currentIndexChanged.connect(self.update_submit)
+            form.addRow(label, field)
+        self.comment = QPlainTextEdit()
+        self.comment.setAccessibleName('Общий комментарий')
+        self.comment.setMaximumHeight(100)
+        self.comment.textChanged.connect(self.update_submit)
+        form.addRow('Комментарий', self.comment)
+        layout.addLayout(form)
+        self.status = QLabel()
+        self.status.setTextFormat(Qt.PlainText)
+        self.status.setWordWrap(True)
+        layout.addWidget(self.status)
+        footer = QHBoxLayout()
+        footer.addStretch(1)
+        self.close_button = QPushButton('Закрыть')
+        self.close_button.clicked.connect(self.reject)
+        self.submit = QPushButton('Отправить во все баги')
+        self.submit.setObjectName('primary')
+        self.submit.setAutoDefault(False)
+        footer.addWidget(self.close_button)
+        footer.addWidget(self.submit)
+        layout.addLayout(footer)
+        self.set_ready(False)
+
+    def changes(self):
+        return {key: value for key, value in (('cf_event_1', self.action.currentData()),
+                                              ('assigned_to', self.assignee.currentData())) if value is not None}
+
+    def set_ready(self, ready, *, pending=False):
+        self.ready = ready
+        self.pending = pending
+        self.comment.setReadOnly(not ready)
+        for field in (self.action, self.assignee):
+            field.setEnabled(ready and field.count() > 1)
+        self.close_button.setEnabled(not pending)
+        self.update_submit()
+
+    def update_submit(self):
+        self.submit.setEnabled(self.ready and bool(self.changes() or self.comment.toPlainText().strip()))
+
+    def reject(self):
+        if not self.pending:
+            super().reject()
+
+
 class BugEditDialog(QDialog):
     def __init__(self, number, open_in_browser, save, send_comment, parent, read_comments=None, open_ti=None,
                  *, comment_login=''):

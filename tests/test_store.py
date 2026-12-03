@@ -399,6 +399,23 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(totals, {columns[1]['id']: 1})
         self.assertEqual(member.board_snapshot(board, {'query': 'Основная задача КРИС'}, 'board')[3], tasks)
 
+    def test_ti_bug_targets_use_live_links_and_respect_board_permissions(self):
+        board = self.s.board_action('Проект / Релиз', column_names=['ТИ открыто'])
+        config = {'url': 'https://bugs.example.test', 'domain': 'example.test'}
+        self.s.set_connection_settings(bugzilla_config=config)
+        self.s.link_redmine_issue(board, 49, 'Документ', 'ТИ открыто', 'ТИ открыто',
+                                  issue_references={'bugs': ['#42', 'BZ #00042', '43']})
+        bob = Store(self.s.folder, 'bob')
+        with self.assertRaises(AccessDenied):
+            bob.ti_bug_targets(board, 49, config)
+        self.s.set_board_access(board, [bob.profile()['id']], self.s.profile()['id'])
+        self.assertEqual(bob.ti_bug_targets(board, 49, config), {'42', '43'})
+        with self.assertRaises(AccessDenied):
+            bob.ti_bug_targets(board, 49, config, edit=True)
+        self.assertEqual(self.s.ti_bug_targets(board, 49, config, edit=True), {'42', '43'})
+        with self.assertRaises(AccessDenied):
+            self.s.ti_bug_targets(board, 50, config, edit=True)
+
     def test_ti_open_notification_targets_responsible_people_and_only_fires_on_entry(self):
         project, opened = 'Проект ТИ', 'ТИ открыто'
         board = self.s.board_action('Проект / Релиз', column_names=[project, opened])

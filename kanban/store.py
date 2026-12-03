@@ -628,6 +628,19 @@ class Store:
     def require_bugzilla_comment(self, board_id, config, number):
         self.require_bugzilla_card(board_id, config, number)
 
+    def ti_bug_targets(self, board_id, issue_id, config, *, edit=False):
+        with self.connection() as c:
+            c.execute('BEGIN')
+            self.require(c, 'create_task' if edit else 'read', board_id)
+            board = c.execute('SELECT name,personal,archived FROM boards WHERE id=?', (board_id,)).fetchone()
+            if not board or not self.project_board(board) or self.bugzilla_settings_in(c) != config:
+                raise AccessDenied('Проверьте проектную доску и настройки Bugzilla.')
+            row = c.execute('SELECT issue_references FROM redmine_links WHERE board_id=? AND issue_id=?',
+                            (board_id, issue_id)).fetchone()
+            if not row or issue_id in self.archived_ti_in(c, board_id):
+                raise AccessDenied('Карточка ТИ недоступна или архивирована.')
+            return self.linked_bug_ids([row]) - {''}
+
     def require_bugzilla_card(self, board_id, config, number, *, edit=False, include_card=False):
         with self.connection() as c:
             c.execute('BEGIN')

@@ -395,7 +395,7 @@ def department_comments(url, project, employees, domain, start, end, calendar_da
     return sorted(rows, key=lambda row: (int(row['bug']), row['id']))
 
 
-def bug_edit_choices(url, bug, employees, *, login, password):
+def bug_edit_choices(url, bug, employees, *, login, password, related=()):
     parts = parse_url(url)
     warnings, actions, assignees = [], None, None
     try:
@@ -404,10 +404,12 @@ def bug_edit_choices(url, bug, employees, *, login, password):
         field = next((item for item in fields if item.get('name') == 'cf_event_1'), None)
         if field is None or not isinstance(field.get('values'), list):
             raise BugzillaError('Список значений не найден.')
-        controller = bug.get(field.get('value_field') or field.get('visibility_field'))
-        controllers = controller if isinstance(controller, list) else [controller]
+        controller_field = field.get('value_field') or field.get('visibility_field')
+        controllers = [value if isinstance(value, list) else [value]
+                       for value in (item.get(controller_field) for item in (bug, *related))]
         actions = [item['name'] for item in field['values'] if item.get('name') and item.get('is_active', True)
-                   and (not item.get('visibility_values') or any(value in item['visibility_values'] for value in controllers))]
+                   and (not item.get('visibility_values') or all(
+                       any(value in item['visibility_values'] for value in values) for values in controllers))]
     except BugzillaAuthError:
         raise
     except BugzillaError:
@@ -433,7 +435,7 @@ def bug_edit_choices(url, bug, employees, *, login, password):
     return actions, assignees, warnings
 
 
-def update_bug_fields(url, bug_id, fields, *, login, password):
+def update_bug_fields(url, bug_id, fields, *, login, password, comment=''):
     number = bug_number(bug_id)
     if not fields or fields.keys() - set(EDITABLE_FIELDS):
         raise BugzillaError('Выберите поля для изменения.')
@@ -443,9 +445,11 @@ def update_bug_fields(url, bug_id, fields, *, login, password):
             fields = {**fields, DEADLINE_FIELD: '' if value in (None, '') else date.fromisoformat(value).isoformat()}
         except (TypeError, ValueError):
             raise BugzillaError('Укажите срок в формате ГГГГ-ММ-ДД.') from None
+    params = dict(fields, ids=[int(number)])
+    if comment.strip():
+        params['comment'] = {'body': comment.strip()}
     try:
-        result = xml_request(parse_url(url), 'Bug.update', dict(fields, ids=[int(number)]),
-                             login, password, number)
+        result = xml_request(parse_url(url), 'Bug.update', params, login, password, number)
     except BugzillaFault as error:
         if error.code == 115:
             if fields.keys() == {DEADLINE_FIELD}:

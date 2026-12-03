@@ -156,6 +156,24 @@ class BugzillaTest(unittest.TestCase):
             bugzilla.update_bug_fields(url, 42, {'status': 'Closed'}, **auth)
         self.assertEqual(request.call_count, 3)
 
+    @patch('kanban.bugzilla.xml_request')
+    def test_batch_options_are_common_and_comment_is_sent_with_fields(self, request):
+        url = 'https://bugs.example.test'
+        auth = {'login': 'user', 'password': 'sample'}
+        request.side_effect = [
+            {'fields': [{'name': 'cf_event_1', 'value_field': 'product', 'values': [
+                {'name': 'Кодирование'}, {'name': 'Действие проекта', 'visibility_values': ['А']},
+            ]}]},
+            {'users': [{'name': 'anna@example.test'}]},
+            {'bugs': [{'id': 42}]},
+        ]
+        choices = bugzilla.bug_edit_choices(url, {'product': 'А'}, ['anna'], related=[{'product': 'Б'}], **auth)
+        self.assertEqual(choices, (['Кодирование'], {'anna@example.test': 'anna@example.test'}, []))
+        fields = {'cf_event_1': 'Кодирование', 'assigned_to': 'anna@example.test'}
+        bugzilla.update_bug_fields(url, 42, fields, comment='  Начинаем работу  ', **auth)
+        request.assert_called_with(bugzilla.parse_url(url), 'Bug.update',
+                                   dict(fields, ids=[42], comment={'body': 'Начинаем работу'}), 'user', 'sample', '42')
+
     @patch('kanban.bugzilla.xml_request', return_value={'id': 9})
     def test_comment_targets_only_the_requested_bug(self, request):
         url = 'https://bugs.example.test/bugzilla/'

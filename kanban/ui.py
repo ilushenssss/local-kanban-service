@@ -25,7 +25,7 @@ from .cards import Cards, EXPANDED_ROLE, DETAILS_ROLE, set_card_notice, update_c
 from .chat_typing import TypingLabel, TypingPublisher
 from .loading import LoadingOverlay
 from .identification import IdentificationPage
-from .bugzilla_page import BugEditDialog, BugzillaPage
+from .bugzilla_page import BugEditDialog, BugzillaPage, TiBugBatchDialog
 from .bug_report import BugAnalysisReport
 from .html_export import export_work_boards, shared_html_path
 from .statistics import StatisticsPage
@@ -2823,6 +2823,168 @@ class MainWindow(QMainWindow, Async):
         if self.can_comment_bug():
             self.open_bugzilla_card(number, focus_comment=True)
 
+    def edit_ti_bugs(self, task, owner):
+        board_id, issue_id = task['board_id'], task['issue_id']
+        if not self.can_comment_bug() or self.board_id != board_id or task['archived']:
+            return
+        store, config = self.store, self.bugzilla_config.copy()
+        if not all(config.get(key) for key in ('url', 'domain')):
+            return
+        url = config['url']
+        login = self.bugzilla_login_for(config)
+        scope = url, login
+        epoch = self.password_epochs['bugzilla']
+        credentials = self.prompt_bugzilla_export(login, self.bugzilla_password(scope), 'comment')
+        if credentials is None or self.store is not store or self.access_restricted:
+            return
+        _, password, remember = credentials
+        auth = {'login': login, 'password': password}
+        editable = self.can_edit_bug()
+        base = self.redmine_config_base()
+        label = redmine.issue_label(task['tracker_name'], issue_id, task['kris_progress'])
+        dialog = TiBugBatchDialog(label, owner)
+        bugs = {}
+        skipped = []
+
+        def error_message(error):
+            if isinstance(error, bugzilla.BugzillaAuthError):
+                self.reject_bugzilla_password(scope, password)
+            if isinstance(error, AccessRestricted):
+                self.set_access_restricted(True)
+            return error_text(error)
+
+        def load():
+            targets = store.ti_bug_targets(board_id, issue_id, config)
+            found, unavailable = {}, []
+            for number in sorted(targets, key=int):
+                try:
+                    bug = bugzilla.read_bug_details(url, number, **auth)
+                except bugzilla.BugzillaAuthError:
+                    raise
+                except (ValueError, OSError) as error:
+                    unavailable.append(f'#{number} · {error_text(error)}')
+                    continue
+                if bugzilla.is_closed(bug):
+                    unavailable.append(f'#{number} · Закрыт')
+                else:
+                    found[number] = bug
+            choices = None, None, []
+            if found and editable:
+                try:
+                    employees = installation.load_bugzilla_employees(base)
+                except ValueError:
+                    employees = []
+                first, *related = found.values()
+                choices = bugzilla.bug_edit_choices(url, first, employees, related=related, **auth)
+            return found, unavailable, choices
+
+        def loaded(result, error):
+            if error:
+                dialog.set_ready(False)
+                dialog.status.setText(error_message(error))
+                return
+            found, unavailable, (actions, assignees, warnings) = result
+            bugs.update(found)
+            skipped.extend(unavailable)
+            for number, bug in bugs.items():
+                dialog.bugs.addItem(f"#{number} · {bug.get('summary') or 'Без заголовка'}")
+            dialog.bugs.addItems(skipped)
+            for action in actions or ():
+                dialog.action.addItem(action, action)
+            for account, name in sorted((assignees or {}).items(), key=lambda item: item[1].casefold()):
+                dialog.assignee.addItem(name, account)
+            if editable and bugs and actions == []:
+                warnings.append('Для этих багов нет общего дальнейшего действия.')
+            warning = ''
+            if self.store is store and self.bugzilla_config == config and not self.access_restricted:
+                self.bugzilla_session = (*scope, password)
+                if remember:
+                    warning = self.remember_password('bugzilla', epoch, *scope, password)
+            if not bugs:
+                warnings.append('Нет доступных открытых багов.')
+            dialog.status.setText('\n'.join(warnings) + warning)
+            dialog.set_ready(bool(bugs))
+
+        def submit():
+            fields = dialog.changes()
+            comment = dialog.comment.toPlainText().strip()
+            if (dialog.pending or not (fields or comment) or self.store is not store or self.board_id != board_id
+                    or not self.can_comment_bug() or self.bugzilla_config != config):
+                return
+            dialog.set_ready(False, pending=True)
+            dialog.status.setText('Отправка в Bugzilla…')
+
+            def send():
+                snapshot = store.bugzilla_board_snapshot(board_id)
+                cache = snapshot['cards'] if snapshot else {}
+                updated, results, stop = {}, [], None
+                success = 0
+                for number in bugs:
+                    if stop is not None:
+                        results.append(f'#{number} · Не отправлено')
+                        continue
+                    try:
+                        if number not in store.ti_bug_targets(board_id, issue_id, config, edit=bool(fields)):
+                            raise AccessDenied('Баг больше не связан с этой ТИ.')
+                        current = bugzilla.read_bug_details(url, number, **auth)
+                        if bugzilla.is_closed(current):
+                            raise bugzilla.BugzillaError('Баг закрыт в Bugzilla.')
+                        changes = fields.copy()
+                        if 'cf_event_1' in changes and isinstance(current.get('cf_event_1'), list):
+                            changes['cf_event_1'] = [changes['cf_event_1']]
+                        changes = {key: value for key, value in changes.items() if current.get(key) != value}
+                        if any(current.get(key) != bugs[number].get(key) for key in changes):
+                            raise bugzilla.BugzillaError('Поля изменились после открытия окна. Проверьте баг.')
+                        if changes:
+                            bugzilla.update_bug_fields(url, number, changes, comment=comment, **auth)
+                            if number in cache:
+                                updated[number] = {**cache[number], **current, **changes}
+                        elif comment:
+                            bugzilla.add_bug_comment(url, number, comment, **auth)
+                        success += 1
+                        results.append(f'#{number} · {"Отправлено" if changes or comment else "Значения уже установлены"}')
+                    except (bugzilla.BugzillaAuthError, AccessRestricted) as error:
+                        stop = error
+                        results.append(f'#{number} · {error_text(error)}')
+                    except (ValueError, OSError, Busy, sqlite3.Error) as error:
+                        results.append(f'#{number} · {error_text(error)}')
+                refreshed = None
+                cache_warning = ''
+                if updated:
+                    try:
+                        store.save_bugzilla_cards(board_id, config, updated, revision=snapshot['revision'])
+                        refreshed = store.bugzilla_board_snapshot(board_id)
+                    except (ValueError, OSError, Busy, sqlite3.Error):
+                        cache_warning = ' Обновите вкладку «Баги», чтобы увидеть изменения.'
+                return success, results, refreshed, stop, cache_warning
+
+            def sent(result, error):
+                dialog.set_ready(False)
+                if error:
+                    dialog.status.setText(error_message(error))
+                    return
+                success, results, snapshot, stop, warning = result
+                if stop:
+                    error_message(stop)
+                if snapshot is not None and self.store is store and self.bugzilla_config == config:
+                    self.apply_bugzilla_snapshot(board_id, snapshot)
+                dialog.bugs.clear()
+                dialog.bugs.addItems(results + skipped)
+                message = f'Обработано: {success} из {len(bugs)}.'
+                if success != len(bugs):
+                    message += ' Перед повторной отправкой проверьте результаты на страницах багов.'
+                dialog.status.setText(message + warning)
+                self.status.setText(message + warning)
+
+            self.work(send, sent)
+
+        dialog.submit.clicked.connect(submit)
+        dialog.set_ready(False, pending=True)
+        dialog.status.setText('Загрузка связанных багов из Bugzilla…')
+        self.work(load, loaded)
+        dialog.exec_()
+        dialog.deleteLater()
+
     def prompt_bugzilla_export(self, login, password, mode):
         if mode != 'single' and password is not None:
             return None, password, False
@@ -4241,6 +4403,9 @@ class MainWindow(QMainWindow, Async):
                 chip.setToolTip(f'Баг #{number} · Bugzilla')
             if not numbers:
                 bug_panel.addWidget(ti_text('Нет связанных багов', 'Muted'))
+            elif (self.can_comment_bug() and self.board_id == current['board_id'] and not current['archived']
+                  and all(self.bugzilla_config.get(key) for key in ('url', 'domain'))):
+                button('Изменить все баги ТИ…', lambda: self.edit_ti_bugs(current, dialog), bug_panel, 'chip')
 
             dialog_open = True
             parent_id = (progress or {}).get('parent_id')
