@@ -28,6 +28,21 @@ class BugzillaTest(unittest.TestCase):
                     bugzilla.request(parts, method, '/api', {})
 
     @patch('kanban.bugzilla.xml_request')
+    def test_reads_only_dates_for_linked_bugs_and_skips_closed_or_invalid(self, request):
+        request.return_value = {'bugs': [
+            {'id': 42, 'status': 'Открыто', 'cf_time_limit': '20261230'},
+            {'id': 43, 'status': 'Закрыто', 'cf_time_limit': '2027-01-15'},
+            {'id': 44, 'cf_time_limit': '0000-00-00'},
+            {'id': 99, 'cf_time_limit': '2027-01-16'},
+        ]}
+        url = 'https://bugs.example.test'
+        self.assertEqual(bugzilla.read_linked_deadlines(url, {'42', '43', '44'}, login='user', password='sample'),
+                         {'42': '2026-12-30'})
+        request.assert_called_once_with(bugzilla.parse_url(url), 'Bug.get', {
+            'ids': ['42', '43', '44'], 'permissive': True, 'include_fields': ['id', 'status', 'cf_time_limit'],
+        }, 'user', 'sample')
+
+    @patch('kanban.bugzilla.xml_request')
     def test_department_report_uses_comment_author_and_inclusive_team_dates(self, request):
         from PyQt5.QtCore import QTimeZone
         from kanban.project_summary import creation_day

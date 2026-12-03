@@ -657,10 +657,12 @@ class Store:
             return snapshot['revision']
 
     def save_bugzilla_cards(self, board_id, config, cards, *, replace=False, revision=None, board_name=None,
-                           summary=None):
+                           summary=None, linked_deadlines=None):
         observed = {number: bugzilla.summary_fields(card) for number, card in cards.items() if card is not None}
         observed.update(summary or {})
         observed = json.loads(json.dumps(observed, ensure_ascii=False, default=bugzilla.xml_value_to_json))
+        deadlines_changed = {number for number, card in cards.items()
+                             if card is None or bugzilla.DEADLINE_FIELD in card}
         cards = {number: bugzilla.card_fields(card) if card is not None and not bugzilla.is_closed(card) else None
                  for number, card in cards.items()}
         cards = json.loads(json.dumps(cards, ensure_ascii=False, default=bugzilla.xml_value_to_json))
@@ -687,12 +689,24 @@ class Store:
                 history[number] = dict(record, created_at=date)
             snapshot = {'config': config, 'revision': uuid.uuid4().hex, 'cards': updated,
                         'summary': history, 'board_name': name}
+            deadlines = dict(linked_deadlines if linked_deadlines is not None else
+                             current.get('linked_deadlines', {}) if current else {})
+            for number, card in cards.items():
+                if (card is None or bugzilla.valid_deadline(card.get(bugzilla.DEADLINE_FIELD))
+                        or (not replace and number in deadlines_changed)):
+                    deadlines.pop(number, None)
+            for number in tuple(deadlines):
+                if bugzilla.is_closed(observed.get(number, {})):
+                    deadlines.pop(number)
+            if deadlines:
+                snapshot['linked_deadlines'] = deadlines
             c.execute('INSERT OR REPLACE INTO settings VALUES(?,?)',
                       (f'bugzilla_cards:{board_id}', json.dumps(snapshot, ensure_ascii=False)))
             self.record_project_sync(c, board_id, 'bugs')
             return True
 
-        return self.write('bugzilla_cards', [board_id, config, cards, replace, revision, board_name, observed], apply)
+        return self.write('bugzilla_cards', [board_id, config, cards, replace, revision, board_name, observed,
+                                              linked_deadlines], apply)
 
     def set_connection_settings(self, *, redmine=None, bugzilla_config=None):
         if redmine is not None:
@@ -1885,7 +1899,7 @@ class Store:
 
         return self.write('redmine_archive', [board_id, issue_id, revision, archived], apply, request_id)
 
-    def redmine_tasks(self, board_id, *, issue_id=None, include_archived=False):
+    def redmine_tasks(self, board_id, *, issue_id=None, include_archived=False, include_bug_deadline=False):
         with self.connection() as c:
             c.execute('BEGIN')
             self.require(c, 'read', board_id)
@@ -1896,9 +1910,14 @@ class Store:
             if issue_id is not None:
                 query += ' AND issue_id=?'
                 args.append(issue_id)
-            return [dict(self.redmine_entry(row, basis_project), archived=row['issue_id'] in archived)
-                    for row in c.execute(query + ' ORDER BY issue_id', args)
-                    if include_archived or row['issue_id'] not in archived]
+            tasks = [dict(self.redmine_entry(row, basis_project), archived=row['issue_id'] in archived)
+                     for row in c.execute(query + ' ORDER BY issue_id', args)
+                     if include_archived or row['issue_id'] not in archived]
+            if tasks and include_bug_deadline:
+                snapshot = self.bugzilla_cards_in(c, board_id, self.bugzilla_settings_in(c))
+                for task in tasks:
+                    task['bug_deadline'] = bugzilla.latest_linked_deadline(task['issue_references'], snapshot)
+            return tasks
 
     def kris_status_context(self, board_id, ti_id, kris_id, parent_id):
         with self.connection() as c:
@@ -2193,6 +2212,14 @@ class Store:
                 for value in json.loads(entry['issue_references']).get('bugs', [])
                 for number in bugzilla.reference_ids(value)}
 
+    def board_linked_bug_ids(self, board_id):
+        with self.connection() as c:
+            c.execute('BEGIN')
+            self.require(c, 'read', board_id)
+            self.active_board(c, board_id)
+            return self.linked_bug_ids(c.execute('SELECT issue_references FROM redmine_links WHERE board_id=?',
+                                                 (board_id,))) - {''}
+
     def board_snapshot(self, board_id, filters, view):
         with self.connection() as c:
             c.execute('BEGIN')
@@ -2287,6 +2314,8 @@ class Store:
                                 continue
                         card['linked_bugs'] = [value for value in card['issue_references'].get('bugs', [])
                                                if bugs and bugzilla.reference_ids(value) & bugs.keys()]
+                        if view == 'board':
+                            card['bug_deadline'] = bugzilla.latest_linked_deadline(card['issue_references'], bug_snapshot)
                         if unlinked_by_ti and col not in opened:
                             missing, number, revision, *_ = ti_sort_key(card)
                             if not missing:

@@ -336,6 +336,29 @@ class StoreTest(unittest.TestCase):
         with self.assertRaises(AccessDenied):
             member.bugzilla_board_snapshot(board)
 
+    def test_ti_bug_deadline_is_the_latest_valid_linked_deadline(self):
+        board = self.s.board_action('Проект / Релиз', column_names=['Проект ТИ'])
+        config = {'url': 'https://bugs.example.test', 'domain': 'example.test'}
+        self.s.set_connection_settings(bugzilla_config=config)
+        self.s.link_redmine_issue(board, 49, 'Документ', 'Проект ТИ', 'Проект ТИ',
+                                  issue_references={'bugs': ['BZ #0042', '43, 44', '45', '46', '47']})
+        self.s.save_bugzilla_cards(board, config, {
+            '42': {'id': 42, 'cf_time_limit': '2026-12-20'},
+            '43': {'id': 43, 'cf_time_limit': '20261219'},
+            '44': {'id': 44, 'cf_time_limit': '9999-99-99'},
+            '45': {'id': 45, 'status': 'Закрыто', 'cf_time_limit': '2027-01-01'},
+            '46': {'id': 46},
+            '99': {'id': 99, 'cf_time_limit': '2027-02-01'},
+        }, replace=True, linked_deadlines={'46': '2026-12-21', '47': '2026-12-23'})
+        detail = self.s.redmine_tasks(board, issue_id=49, include_bug_deadline=True)[0]
+        self.assertEqual(detail['bug_deadline'], '2026-12-23')
+        self.assertEqual(self.s.board_snapshot(board, {}, 'board')[3][0]['bug_deadline'], '2026-12-23')
+        snapshot = self.s.bugzilla_board_snapshot(board)
+        self.assertNotIn('47', snapshot['cards'])
+        self.s.save_bugzilla_cards(board, config, {'47': None, '46': {'id': 46, 'cf_time_limit': ''}},
+                                   revision=snapshot['revision'])
+        self.assertEqual(self.s.board_snapshot(board, {}, 'board')[3][0]['bug_deadline'], '2026-12-20')
+
     def test_unlinked_release_bugs_match_ti_revision_outside_open_column(self):
         board = self.s.board_action('Проект / Релиз', column_names=['Проект ТИ', 'ТИ открыто'])
         draft, opened = (column['name'] for column in self.s.columns(board))

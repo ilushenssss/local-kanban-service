@@ -21,7 +21,7 @@ from .store import Store, Busy, Conflict, AccessDenied, AccessRestricted, Databa
 from . import bugzilla, installation, redmine
 from .widgets import RegistrySelection, DateField, ChecklistEditor, PriorityCombo, PrioritySelector, MessageEdit, FitComboBox, ElidedLabel
 from .presentation import history_html, date_text, comments_html
-from .cards import Cards, EXPANDED_ROLE, DETAILS_ROLE, set_card_notice, update_cards
+from .cards import Cards, EXPANDED_ROLE, DETAILS_ROLE, bug_deadline_text, set_card_notice, update_cards
 from .chat_typing import TypingLabel, TypingPublisher
 from .loading import LoadingOverlay, LoadingSphere
 from .identification import IdentificationPage
@@ -2533,7 +2533,8 @@ class MainWindow(QMainWindow, Async):
             if mode != 'single':
                 if board_id in self.board_items and result is not None:
                     self.apply_bugzilla_snapshot(board_id, result)
-                    self.status.setText(f'Выгружено багов из Bugzilla: {len(result["cards"])}' + warning)
+                    self.status.setText(f'Выгружено багов из Bugzilla: {len(result["cards"])}' + warning
+                                        + result.get('deadline_warning', ''))
                     if self.summary_visible():
                         self.load_project_summary()
                 return
@@ -2549,8 +2550,11 @@ class MainWindow(QMainWindow, Async):
             if store.bugzilla_settings() != config:
                 raise bugzilla.BugzillaError('Настройки Bugzilla изменились. Обновите TeamSync и повторите выгрузку.')
             if mode != 'single':
-                self.sync_board_bugs(store, board_id, project, board, config, login, password)
-                return store.bugzilla_board_snapshot(board_id)
+                warning = self.sync_board_bugs(store, board_id, project, board, config, login, password)
+                snapshot = store.bugzilla_board_snapshot(board_id)
+                if snapshot is not None and warning:
+                    snapshot['deadline_warning'] = ' ' + warning
+                return snapshot
             raw = bugzilla.read_bug(scope[0], number, login=login, password=password)
             if board_id is None:
                 return raw, None, ''
@@ -2575,9 +2579,23 @@ class MainWindow(QMainWindow, Async):
         summary = {}
         cards = bugzilla.search_board_bugs(config['url'], project, board, employees, login=login, password=password,
                                           summary=summary)
+        linked = store.board_linked_bug_ids(board_id)
+        missing = {number for number in linked
+                   if not bugzilla.is_closed(summary.get(number, {}))
+                   and not bugzilla.valid_deadline(cards.get(number, {}).get(bugzilla.DEADLINE_FIELD))}
+        deadlines, warning = {}, ''
+        if missing:
+            try:
+                deadlines = bugzilla.read_linked_deadlines(config['url'], missing, login=login, password=password)
+            except bugzilla.BugzillaAuthError:
+                raise
+            except (ValueError, OSError):
+                deadlines = None
+                warning = 'Не удалось обновить часть сроков по связанным багам.'
         store.save_bugzilla_cards(board_id, config, cards, replace=True,
                                   revision=shared['revision'] if shared else None, board_name=f'{project} / {board}',
-                                  summary=summary)
+                                  summary=summary, linked_deadlines=deadlines)
+        return warning
 
     def can_comment_bug(self):
         return (self.store is not None and not self.access_restricted and self.board_id is not None
@@ -4417,6 +4435,7 @@ class MainWindow(QMainWindow, Async):
                 basis_panel.addWidget(ti_text('Нет оснований', 'Muted'))
 
             bug_panel = ti_panel(overview.records, 'Связанные баги')
+            bug_panel.addWidget(ti_text(bug_deadline_text(current), 'Muted'))
             numbers = dict.fromkeys(number for raw in references.get('bugs', ()) for number in bugzilla.reference_ids(raw))
             for number in numbers:
                 def open_bug(_=False, entry=number):
@@ -4662,7 +4681,7 @@ class MainWindow(QMainWindow, Async):
             dialog.deleteLater()
 
         self.work(lambda: self.store.redmine_tasks(task['board_id'], issue_id=task['redmine_id'],
-                                                   include_archived=True), done)
+                                                   include_archived=True, include_bug_deadline=True), done)
 
     def save_ti_status(self, dialog, task, target, column, completed):
         board_id, issue_id = task['board_id'], task['issue_id']
@@ -5341,7 +5360,9 @@ class MainWindow(QMainWindow, Async):
                 raise ValueError('Настройки Bugzilla изменились.')
             project, _, name = board['name'].partition(' / ')
             try:
-                self.sync_board_bugs(store, board['id'], project, name, config, login, password)
+                warning = self.sync_board_bugs(store, board['id'], project, name, config, login, password)
+                if warning:
+                    warnings.append(f"{board['name']} · Баги: {warning}")
             except (bugzilla.BugzillaAuthError, AccessRestricted):
                 raise
             except (ValueError, Busy, sqlite3.Error, OSError) as error:

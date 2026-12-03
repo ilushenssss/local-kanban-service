@@ -1689,12 +1689,14 @@ assert window.isVisible()
             'id': 4, 'summary': 'Свободный баг', 'cf_event_1': 'Проверить', 'cf_cr_num': 'ТИ-2',
         }}
         with patch('kanban.bugzilla.search_board_bugs', return_value=bulk) as search, \
+             patch('kanban.bugzilla.read_linked_deadlines', return_value={'42': '2026-12-10', '142': '2026-12-24'}) as deadlines, \
              patch.object(QDialog, 'exec_') as prompt:
             window.bugzilla_page.refresh_button.click()
             wait_for(lambda: not window.bugzilla_loading)
             prompt.assert_not_called()
         search.assert_called_once_with(url, 'Разработка', 'Версия 1', ['anna'],
                                        login='redmine-user@example.test', password='пример-пароля', summary={})
+        deadlines.assert_called_once_with(url, {'42', '142'}, login='redmine-user@example.test', password='пример-пароля')
         window.refresh()
         wait_for(lambda: '42' in window.bugzilla_page.linked)
 
@@ -1714,6 +1716,18 @@ assert window.isVisible()
         items = [cards.item(i) for cards in window.card_lists for i in range(cards.count())]
         self.assertEqual({item.data(Qt.UserRole)['redmine_id']: item.data(Qt.UserRole)['linked_bugs']
                           for item in items}, {27001: ['BZ #00042'], 27002: ['4']})
+        linked_ti = next(item for item in items if item.data(Qt.UserRole)['redmine_id'] == 27001)
+        self.assertIn('Срок по багам: 24.12.2026', linked_ti.toolTip())
+        opened = []
+
+        def inspect_ti(dialog):
+            self.assertIn('Срок по багам: 24.12.2026', [label.text() for label in dialog.findChildren(QLabel)])
+            opened.append(True)
+            return QDialog.Accepted
+
+        with patch.object(QDialog, 'exec_', new=inspect_ti):
+            window.show_redmine_task(linked_ti.data(Qt.UserRole))
+            wait_for(lambda: bool(opened))
         window.select_tree_board(window.board_items[other], 0)
         wait_for(lambda: not window.loading and window.project_sections_board == other)
         window.project_sections.setCurrentWidget(window.bugzilla_page)
@@ -1737,7 +1751,8 @@ assert window.isVisible()
 
         updated = {'42': dict(bulk['42'], summary='Обновлённый заголовок')}
         with patch.object(reopened, 'prompt_bugzilla_export', return_value=(None, 'пример-пароля', False)) as prompt, \
-             patch('kanban.bugzilla.search_board_bugs', return_value=updated) as refresh:
+             patch('kanban.bugzilla.search_board_bugs', return_value=updated) as refresh, \
+             patch('kanban.bugzilla.read_linked_deadlines', return_value={}):
             reopened.bugzilla_page.refresh_button.click()
             wait_for(lambda: not reopened.bugzilla_loading)
         prompt.assert_called_once_with('colleague@example.test', None, 'bulk')

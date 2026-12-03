@@ -490,6 +490,41 @@ def deadline_value(value):
         return day
 
 
+def valid_deadline(value):
+    try:
+        return date.fromisoformat(deadline_value(value)).isoformat()
+    except ValueError:
+        return ''
+
+
+def read_linked_deadlines(url, numbers, *, login, password):
+    parts = parse_url(url)
+    numbers = sorted({bug_number(number) for number in numbers}, key=int)
+    deadlines = {}
+    for offset in range(0, len(numbers), 100):
+        batch = numbers[offset:offset + 100]
+        requested = set(batch)
+        params = {'ids': batch, 'permissive': True, 'include_fields': ['id', 'status', DEADLINE_FIELD]}
+        result = xml_request(parts, 'Bug.get', params, login, password)
+        if any(fault.get('faultCode') not in (100, 101, 102) for fault in result.get('faults', [])):
+            raise BugzillaError('Bugzilla не смогла прочитать сроки части связанных багов.')
+        for bug in response_list(result, 'bugs'):
+            number = bug_number(bug['id'])
+            if number in requested and not is_closed(bug):
+                if deadline := valid_deadline(bug.get(DEADLINE_FIELD)):
+                    deadlines[number] = deadline
+    return deadlines
+
+
+def latest_linked_deadline(references, snapshot):
+    snapshot = snapshot or {}
+    cards = snapshot.get('cards', {})
+    extra = snapshot.get('linked_deadlines', {})
+    numbers = {number for value in references.get('bugs', ()) for number in reference_ids(value)}
+    return max((valid_deadline(cards.get(number, {}).get(DEADLINE_FIELD)) or valid_deadline(extra.get(number))
+                for number in numbers), default='')
+
+
 def require_deadline_confirmation(expected, response, current):
     if DEADLINE_FIELD in current:
         if deadline_value(current[DEADLINE_FIELD]) == expected:

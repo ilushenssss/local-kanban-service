@@ -8,6 +8,7 @@ from .redmine import (APPROVAL_COLORS, CHECK_SHEET_FIELD, basis_number, issue_la
                       kris_coding_lines, kris_progress_text, status_key)
 from .theme import TOKENS, STICKERS, avatar_color, card_refresh_rect, paint_card_refresh, symbol_icon
 from .bugzilla import reference_ids
+from .presentation import date_text
 from .widgets import configure_card_scrolling
 
 EXPANDED_ROLE = Qt.UserRole + 1
@@ -25,6 +26,11 @@ CHIP_TEXT_INSET = 3
 REFERENCE_LABEL_HEIGHT = 22
 COMPACT_TI_HEIGHT = 38
 TASK_NUMBER_HEIGHT = 18
+
+
+def bug_deadline_text(task):
+    deadline = task.get('bug_deadline')
+    return 'Срок по багам: ' + (date_text(deadline) if deadline else '—')
 
 
 def chip_rows(values, per_row):
@@ -139,7 +145,7 @@ class CardDelegate(QStyledItemDelegate):
                     reference_height += REFERENCE_LABEL_HEIGHT + chip_rows(bugs, BUG_CHIPS_PER_ROW) * CHIP_PITCH
             title_height = 2 * QFontMetrics(redmine_title_font(option.font)).lineSpacing()
             coding_height = len(kris_coding_lines(task.get('kris_progress'))) * CHIP_PITCH
-            return QSize(222, 76 + title_height + reference_height + approval_height + coding_height)
+            return QSize(222, 76 + title_height + reference_height + approval_height + coding_height + CHIP_PITCH)
         height = card_height(task, QFontMetrics(title_font(option.font)))
         if index.data(EXPANDED_ROLE):
             width = max(220, self.parent().viewport().width() - 32)
@@ -471,6 +477,8 @@ class CardDelegate(QStyledItemDelegate):
                     chip(approval['department'], QRect(x+column*(span+4), y+row*CHIP_PITCH, span, CHIP_HEIGHT),
                          palette=palette)
                 y += chip_rows(task['approvals'], DEPARTMENT_CHIPS_PER_ROW)*CHIP_PITCH
+        text(bug_deadline_text(task), x, y, width)
+        y += CHIP_PITCH
         text('КРИС ТИ', x, y, width-106)
         text(kris_progress_text(progress), x+width-100, y, 100, align=Qt.AlignRight)
         track = QRectF(x, y+19, width, 5)
@@ -689,6 +697,7 @@ def set_card_data(item, task, count):
             summary += '\n{}: {}'.format(label, ', '.join(values)) if values else '\n' + label + ' —'
         for number, status in task['issue_references'].get('basis_statuses', {}).items():
             summary += '\n{}: {}'.format(number, status or 'Задача не найдена')
+        summary += '\n' + bug_deadline_text(task)
         summary += '\nКРИС ТИ: {}'.format(kris_progress_text(progress))
         coding = kris_coding_count(progress)
         if coding:
