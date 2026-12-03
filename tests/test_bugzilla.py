@@ -168,8 +168,25 @@ class BugzillaTest(unittest.TestCase):
         request.assert_called_with(bugzilla.parse_url(url), 'Bug.update', dict(fields, ids=[42]),
                                    'user', 'sample', '42')
         with self.assertRaises(bugzilla.BugzillaError):
-            bugzilla.update_bug_fields(url, 42, {'status': 'Closed'}, **auth)
+            bugzilla.update_bug_fields(url, 42, {'priority': 'P1'}, **auth)
         self.assertEqual(request.call_count, 3)
+
+    @patch('kanban.bugzilla.xml_request')
+    def test_batch_statuses_share_transitions_and_resolution_requirements(self, request):
+        closed = {'name': 'Закрыто', 'is_open': False}
+        request.return_value = {'fields': [
+            {'name': 'bug_status', 'values': [
+                {'name': 'Открыто', 'is_open': True, 'can_change_to': [
+                    {'name': 'Закрыто', 'comment_required': True}, {'name': 'Назначено'}]},
+                {'name': 'Проверено', 'is_open': True, 'can_change_to': [{'name': 'Закрыто'}]},
+                {'name': 'Назначено', 'is_open': True}, closed,
+            ]},
+            {'name': 'resolution', 'values': [{'name': 'FIXED'}, {'name': 'DUPLICATE'}]},
+        ]}
+        options = bugzilla.common_bug_statuses('https://bugs.example.test',
+                                               [{'status': 'Открыто'}, {'status': 'Проверено'}],
+                                               login='user', password='sample')
+        self.assertEqual(options, {'Закрыто': {'resolutions': ['FIXED'], 'comment_required': True}})
 
     @patch('kanban.bugzilla.xml_request')
     def test_batch_options_are_common_and_comment_is_sent_with_fields(self, request):
@@ -184,7 +201,8 @@ class BugzillaTest(unittest.TestCase):
         ]
         choices = bugzilla.bug_edit_choices(url, {'product': 'А'}, ['anna'], related=[{'product': 'Б'}], **auth)
         self.assertEqual(choices, (['Кодирование'], {'anna@example.test': 'anna@example.test'}, []))
-        fields = {'cf_event_1': 'Кодирование', 'assigned_to': 'anna@example.test'}
+        fields = {'cf_event_1': 'Кодирование', 'assigned_to': 'anna@example.test', 'status': 'Закрыто',
+                  'resolution': 'FIXED', 'cf_time_limit': '2026-12-29'}
         bugzilla.update_bug_fields(url, 42, fields, comment='  Начинаем работу  ', **auth)
         request.assert_called_with(bugzilla.parse_url(url), 'Bug.update',
                                    dict(fields, ids=[42], comment={'body': 'Начинаем работу'}), 'user', 'sample', '42')

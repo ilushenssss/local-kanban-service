@@ -2883,7 +2883,7 @@ class MainWindow(QMainWindow, Async):
         editable = self.can_edit_bug()
         base = self.redmine_config_base()
         label = redmine.issue_label(task['tracker_name'], issue_id, task['kris_progress'])
-        dialog = TiBugBatchDialog(label, owner)
+        dialog = TiBugBatchDialog(label, owner, editable=editable)
         bugs = {}
         skipped = []
 
@@ -2910,6 +2910,7 @@ class MainWindow(QMainWindow, Async):
                 else:
                     found[number] = bug
             choices = None, None, []
+            workflow = {}
             if found and editable:
                 try:
                     employees = installation.load_bugzilla_employees(base)
@@ -2917,14 +2918,22 @@ class MainWindow(QMainWindow, Async):
                     employees = []
                 first, *related = found.values()
                 choices = bugzilla.bug_edit_choices(url, first, employees, related=related, **auth)
-            return found, unavailable, choices
+                try:
+                    workflow = bugzilla.common_bug_statuses(url, found.values(), **auth)
+                    if not workflow:
+                        choices[2].append('Для этих багов нет общего перехода по состоянию.')
+                except bugzilla.BugzillaAuthError:
+                    raise
+                except (ValueError, OSError):
+                    choices[2].append('Не удалось загрузить состояния Bugzilla.')
+            return found, unavailable, choices, workflow
 
         def loaded(result, error):
             if error:
                 dialog.set_ready(False)
                 dialog.status.setText(error_message(error))
                 return
-            found, unavailable, (actions, assignees, warnings) = result
+            found, unavailable, (actions, assignees, warnings), workflow = result
             bugs.update(found)
             skipped.extend(unavailable)
             for number, bug in bugs.items():
@@ -2934,6 +2943,7 @@ class MainWindow(QMainWindow, Async):
                 dialog.action.addItem(action, action)
             for account, name in sorted((assignees or {}).items(), key=lambda item: item[1].casefold()):
                 dialog.assignee.addItem(name, account)
+            dialog.set_workflow(workflow)
             if editable and bugs and actions == []:
                 warnings.append('Для этих багов нет общего дальнейшего действия.')
             warning = ''
@@ -2952,12 +2962,21 @@ class MainWindow(QMainWindow, Async):
             if (dialog.pending or not (fields or comment) or self.store is not store or self.board_id != board_id
                     or not self.can_comment_bug() or self.bugzilla_config != config):
                 return
+            target_status = fields.get('status')
+            transition = dialog.workflow.get(target_status, {})
+
+            def value(bug, key):
+                current = bug.get(key)
+                return bugzilla.deadline_value(current) if key == bugzilla.DEADLINE_FIELD else current
+
             dialog.set_ready(False, pending=True)
             dialog.status.setText('Отправка в Bugzilla…')
 
             def send():
                 snapshot = store.bugzilla_board_snapshot(board_id)
                 cache = snapshot['cards'] if snapshot else {}
+                previous_deadlines = snapshot.get('linked_deadlines', {}) if snapshot else {}
+                linked_deadlines = dict(previous_deadlines)
                 updated, results, stop = {}, [], None
                 success = 0
                 for number in bugs:
@@ -2973,13 +2992,41 @@ class MainWindow(QMainWindow, Async):
                         changes = fields.copy()
                         if 'cf_event_1' in changes and isinstance(current.get('cf_event_1'), list):
                             changes['cf_event_1'] = [changes['cf_event_1']]
-                        changes = {key: value for key, value in changes.items() if current.get(key) != value}
-                        if any(current.get(key) != bugs[number].get(key) for key in changes):
+                        if target_status == current.get('status'):
+                            changes.pop('status', None)
+                            changes.pop('resolution', None)
+                        elif target_status and not transition.get('resolutions') and current.get('resolution'):
+                            changes['resolution'] = ''
+                        changes = {key: desired for key, desired in changes.items()
+                                   if key == 'resolution' or value(current, key) != desired}
+                        if any(value(current, key) != value(bugs[number], key) for key in changes):
                             raise bugzilla.BugzillaError('Поля изменились после открытия окна. Проверьте баг.')
                         if changes:
-                            bugzilla.update_bug_fields(url, number, changes, comment=comment, **auth)
+                            response = bugzilla.update_bug_fields(url, number, changes, comment=comment, **auth)
+                            confirmed = {}
+                            if 'status' in changes or bugzilla.DEADLINE_FIELD in changes:
+                                try:
+                                    confirmed = bugzilla.read_bug_details(url, number, **auth)
+                                except bugzilla.BugzillaAuthError:
+                                    raise
+                                except (ValueError, OSError):
+                                    pass
+                            if bugzilla.DEADLINE_FIELD in changes:
+                                bugzilla.require_deadline_confirmation(changes[bugzilla.DEADLINE_FIELD], response, confirmed)
+                            if 'status' in changes:
+                                server_changes = (response.get('changes') or {}).get('status') or {}
+                                if confirmed.get('status', server_changes.get('added')) != target_status:
+                                    raise bugzilla.BugzillaError('Bugzilla не подтвердила состояние. Проверьте баг перед повтором.')
+                            saved = {**current, **changes, **confirmed}
                             if number in cache:
-                                updated[number] = {**cache[number], **current, **changes}
+                                updated[number] = {**cache[number], **saved}
+                            elif bugzilla.is_closed(saved):
+                                linked_deadlines.pop(number, None)
+                            elif bugzilla.DEADLINE_FIELD in changes:
+                                if date := bugzilla.valid_deadline(changes[bugzilla.DEADLINE_FIELD]):
+                                    linked_deadlines[number] = date
+                                else:
+                                    linked_deadlines.pop(number, None)
                         elif comment:
                             bugzilla.add_bug_comment(url, number, comment, **auth)
                         success += 1
@@ -2991,9 +3038,10 @@ class MainWindow(QMainWindow, Async):
                         results.append(f'#{number} · {error_text(error)}')
                 refreshed = None
                 cache_warning = ''
-                if updated:
+                if snapshot and (updated or linked_deadlines != previous_deadlines):
                     try:
-                        store.save_bugzilla_cards(board_id, config, updated, revision=snapshot['revision'])
+                        store.save_bugzilla_cards(board_id, config, updated, revision=snapshot['revision'],
+                                                  linked_deadlines=linked_deadlines)
                         refreshed = store.bugzilla_board_snapshot(board_id)
                     except (ValueError, OSError, Busy, sqlite3.Error):
                         cache_warning = ' Обновите вкладку «Баги», чтобы увидеть изменения.'
@@ -4632,13 +4680,8 @@ class MainWindow(QMainWindow, Async):
                 for child in references['children']:
                     children_panel.addWidget(ti_text('#{} {} · {}'.format(child['id'], child['title'], child['status'] or '—')))
 
-            approval_page = QWidget()
-            approval_layout = QVBoxLayout(approval_page)
-            approval_layout.setContentsMargins(10, 12, 10, 12)
-            approval_layout.setAlignment(Qt.AlignTop)
             approvals = current['approvals']
-            ti_page(tabs, f'Согласования ({len(approvals)})' if approvals else 'Согласования', approval_page)
-            approval_panel = ti_panel(approval_layout, 'Согласования по отделам')
+            approval_panel = ti_panel(overview.work, 'Согласования по отделам')
             for approval in approvals:
                 name, status = approval['department'], approval['status']
                 row = QHBoxLayout()

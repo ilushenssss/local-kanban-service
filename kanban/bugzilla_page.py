@@ -4,7 +4,7 @@ from html import escape
 
 from PyQt5.QtCore import QDate, QPointF, QRect, QSize, Qt, pyqtSignal
 from PyQt5.QtGui import QColor, QFontMetrics, QKeySequence, QTextLayout, QTextOption
-from PyQt5.QtWidgets import (QBoxLayout, QComboBox, QDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit,
+from PyQt5.QtWidgets import (QBoxLayout, QCheckBox, QComboBox, QDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit,
                              QListWidget, QListWidgetItem, QMenu, QPlainTextEdit, QPushButton,
                              QScrollArea, QShortcut, QTextBrowser, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 from .bugzilla import DEADLINE_FIELD, assignee_initials, deadline_value, is_assigned_to, is_closed, xml_value_to_json
@@ -355,11 +355,13 @@ class BugCommentTimeline(QTextBrowser):
 
 
 class TiBugBatchDialog(QDialog):
-    def __init__(self, label, parent):
+    def __init__(self, label, parent, *, editable):
         super().__init__(parent)
         self.setWindowTitle(f'Изменить баги · {label}')
         self.resize(620, 510)
         self.pending = False
+        self.editable = editable
+        self.workflow = {}
         layout = QVBoxLayout(self)
         hint = QLabel('Выбранные изменения будут отправлены во все доступные открытые баги из карточки ТИ.')
         hint.setWordWrap(True)
@@ -371,10 +373,19 @@ class TiBugBatchDialog(QDialog):
         form = QFormLayout()
         self.action = FitComboBox()
         self.assignee = FitComboBox()
-        for label, field in (('Дальнейшее действие', self.action), ('Исполнитель', self.assignee)):
+        self.status_choice = FitComboBox()
+        for label, field in (('Дальнейшее действие', self.action), ('Исполнитель', self.assignee),
+                             ('Состояние', self.status_choice)):
             field.addItem('Оставить как есть', None)
             field.currentIndexChanged.connect(self.update_submit)
             form.addRow(label, field)
+        self.resolution_label = QLabel('Решение')
+        self.resolution = FitComboBox()
+        form.addRow(self.resolution_label, self.resolution)
+        self.change_deadline = QCheckBox('Изменить срок')
+        self.deadline = DateField(empty_text='Без срока')
+        self.deadline.setToolTip('Если отмечено «Изменить срок», пустая дата очистит срок в Bugzilla.')
+        form.addRow(self.change_deadline, self.deadline)
         self.comment = QPlainTextEdit()
         self.comment.setAccessibleName('Общий комментарий')
         self.comment.setMaximumHeight(100)
@@ -396,22 +407,56 @@ class TiBugBatchDialog(QDialog):
         footer.addWidget(self.submit)
         layout.addLayout(footer)
         self.set_ready(False)
+        self.status_choice.currentIndexChanged.connect(self.update_resolution)
+        self.resolution.currentIndexChanged.connect(self.update_submit)
+        self.change_deadline.toggled.connect(self.update_submit)
+        self.update_resolution()
+
+    def set_workflow(self, workflow):
+        self.workflow = workflow
+        for name in workflow:
+            self.status_choice.addItem(name, name)
+
+    def update_resolution(self):
+        options = self.workflow.get(self.status_choice.currentData(), {})
+        resolutions = options.get('resolutions', ())
+        self.resolution.clear()
+        if resolutions:
+            self.resolution.addItem('Выберите решение', None)
+            for value in resolutions:
+                self.resolution.addItem(value, value)
+        self.resolution_label.setVisible(bool(resolutions))
+        self.resolution.setVisible(bool(resolutions))
+        self.resolution.setEnabled(self.ready and bool(resolutions))
+        self.comment.setPlaceholderText('Обязательный комментарий для перехода' if options.get('comment_required') else '')
+        self.update_submit()
 
     def changes(self):
-        return {key: value for key, value in (('cf_event_1', self.action.currentData()),
-                                              ('assigned_to', self.assignee.currentData())) if value is not None}
+        fields = {key: field.currentData()
+                  for key, field in (('cf_event_1', self.action), ('assigned_to', self.assignee),
+                                     ('status', self.status_choice), ('resolution', self.resolution))
+                  if field.currentData() is not None}
+        if self.change_deadline.isChecked():
+            fields[DEADLINE_FIELD] = self.deadline.text()
+        return fields
 
     def set_ready(self, ready, *, pending=False):
         self.ready = ready
         self.pending = pending
         self.comment.setReadOnly(not ready)
-        for field in (self.action, self.assignee):
+        for field in (self.action, self.assignee, self.status_choice, self.resolution):
             field.setEnabled(ready and field.count() > 1)
+        self.change_deadline.setEnabled(ready and self.editable)
         self.close_button.setEnabled(not pending)
         self.update_submit()
 
     def update_submit(self):
-        self.submit.setEnabled(self.ready and bool(self.changes() or self.comment.toPlainText().strip()))
+        comment = self.comment.toPlainText().strip()
+        options = self.workflow.get(self.status_choice.currentData(), {})
+        self.deadline.setEnabled(self.ready and self.editable and self.change_deadline.isChecked())
+        self.submit.setEnabled(self.ready and bool(self.changes() or comment)
+                               and (not options.get('resolutions') or self.resolution.currentData() is not None)
+                               and (not options.get('comment_required') or bool(comment)))
 
     def reject(self):
         if not self.pending:

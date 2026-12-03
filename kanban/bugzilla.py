@@ -282,7 +282,7 @@ def add_bug_comment(url, bug_id, comment, *, login, password):
     return result['id']
 
 
-EDITABLE_FIELDS = ('cf_event_1', DEADLINE_FIELD, 'cf_cr_num', 'assigned_to')
+EDITABLE_FIELDS = ('cf_event_1', DEADLINE_FIELD, 'cf_cr_num', 'assigned_to', 'status', 'resolution')
 
 
 def read_bug_details(url, bug_id, *, login, password):
@@ -435,9 +435,43 @@ def bug_edit_choices(url, bug, employees, *, login, password, related=()):
     return actions, assignees, warnings
 
 
+def common_bug_statuses(url, bugs, *, login, password):
+    parts = parse_url(url)
+    result = xml_request(parts, 'Bug.fields', {'names': ['bug_status', 'resolution']}, login, password)
+    catalog = {field['name']: response_list(field, 'values') for field in response_list(result, 'fields')
+               if field.get('name') in ('bug_status', 'resolution')}
+    statuses = {value['name']: value for value in catalog.get('bug_status', ()) if value.get('name')}
+    if not statuses:
+        raise BugzillaError('Bugzilla не вернула список состояний.')
+    resolutions = [value['name'] for value in catalog.get('resolution', ())
+                   if value.get('name') and value.get('is_active', True)
+                   and value['name'].upper() not in ('DUPLICATE', 'MOVED')]
+    current = {bug.get('status') for bug in bugs}
+    choices = {}
+    for name, value in statuses.items():
+        if not value.get('is_active', True) or current == {name}:
+            continue
+        is_open = value.get('is_open', not is_closed({'status': name}))
+        if not is_open and not resolutions:
+            continue
+        requires_comment = False
+        for existing in current - {name}:
+            transitions = statuses.get(existing, {}).get('can_change_to')
+            if transitions is None:
+                continue
+            transition = next((entry for entry in transitions if entry.get('name') == name), None)
+            if transition is None:
+                break
+            requires_comment |= bool(transition.get('comment_required'))
+        else:
+            choices[name] = {'resolutions': resolutions if not is_open else (),
+                             'comment_required': requires_comment}
+    return choices
+
+
 def update_bug_fields(url, bug_id, fields, *, login, password, comment=''):
     number = bug_number(bug_id)
-    if not fields or fields.keys() - set(EDITABLE_FIELDS):
+    if not fields or fields.keys() - set(EDITABLE_FIELDS) or ('resolution' in fields and 'status' not in fields):
         raise BugzillaError('Выберите поля для изменения.')
     if DEADLINE_FIELD in fields:
         try:

@@ -1543,7 +1543,8 @@ assert window.isVisible()
         self.store.link_redmine_issue(board, 49, 'Документ', 'ТИ открыто', 'ТИ открыто',
                                       tracker_name='ТИ-49', issue_references={'bugs': ['42, 43, 44', '#0042']})
         bugs = {number: {'id': int(number), 'summary': f'Баг {number}', 'cf_event_1': 'Проверить',
-                         'assigned_to': 'old@example.test', 'status': 'Закрыто' if number == '44' else 'Открыто'}
+                         'assigned_to': 'old@example.test', 'status': 'Закрыто' if number == '44' else 'Открыто',
+                         'cf_time_limit': '2026-12-20'}
                 for number in ('42', '43', '44', '99')}
         self.store.save_bugzilla_cards(board, config, {'42': bugs['42'], '99': bugs['99']})
         with patch('kanban.ui.Store', return_value=self.store):
@@ -1560,6 +1561,13 @@ assert window.isVisible()
             self.assertIn('Закрыт', dialog.bugs.item(2).text())
             dialog.action.setCurrentIndex(1)
             dialog.assignee.setCurrentIndex(1)
+            dialog.status_choice.setCurrentIndex(1)
+            self.assertFalse(dialog.submit.isEnabled())
+            dialog.resolution.setCurrentIndex(1)
+            self.assertFalse(dialog.submit.isEnabled())
+            dialog.change_deadline.setChecked(True)
+            self.assertTrue(dialog.deadline.isEnabled())
+            dialog.deadline.set_value('2026-12-29')
             dialog.comment.setPlainText('Передано в кодирование')
             dialog.submit.click()
             wait_for(lambda: not dialog.pending)
@@ -1575,23 +1583,31 @@ assert window.isVisible()
             control.click()
             return QDialog.Accepted
 
+        def update(url, number, fields, **auth):
+            if number == '43':
+                raise BugzillaFieldPermissionError('Код Bugzilla 115.')
+            bugs[number].update(fields)
+            return {}
+
         with patch.object(QDialog, 'exec_', new=open_ti), patch.object(TiBugBatchDialog, 'exec_', new=batch), \
              patch.object(window, 'prompt_bugzilla_export', return_value=(None, 'sample', False)), \
              patch('kanban.bugzilla.read_bug_details', side_effect=lambda url, number, **auth: bugs[number]) as read, \
              patch('kanban.bugzilla.bug_edit_choices', return_value=(['Кодирование'], {'anna@example.test': 'Анна'}, [])), \
-             patch('kanban.bugzilla.update_bug_fields', side_effect=[{}, BugzillaFieldPermissionError('Код Bugzilla 115.')]) as send, \
+             patch('kanban.bugzilla.common_bug_statuses', return_value={
+                 'Закрыто': {'resolutions': ['FIXED'], 'comment_required': True}}), \
+             patch('kanban.bugzilla.update_bug_fields', side_effect=update) as send, \
              patch('kanban.bugzilla.add_bug_comment') as add_comment:
             window.show_redmine_task({'board_id': board, 'redmine_id': 49})
             wait_for(lambda: send.call_count == 2 and not window.jobs)
-        fields = {'cf_event_1': 'Кодирование', 'assigned_to': 'anna@example.test'}
+        fields = {'cf_event_1': 'Кодирование', 'assigned_to': 'anna@example.test', 'status': 'Закрыто',
+                  'resolution': 'FIXED', 'cf_time_limit': '2026-12-29'}
         self.assertEqual(send.call_args_list, [
             call(config['url'], number, fields, comment='Передано в кодирование', login='tester@example.test', password='sample')
             for number in ('42', '43')])
         add_comment.assert_not_called()
-        self.assertEqual([request.args[1] for request in read.call_args_list], ['42', '43', '44', '42', '43'])
+        self.assertEqual([request.args[1] for request in read.call_args_list], ['42', '43', '44', '42', '42', '43'])
         cards = self.store.bugzilla_board_snapshot(board)['cards']
-        self.assertEqual(cards['42']['cf_event_1'], 'Кодирование')
-        self.assertEqual(cards['42']['assigned_to'], 'anna@example.test')
+        self.assertNotIn('42', cards)
         self.assertEqual(cards['99']['assigned_to'], 'old@example.test')
 
     def test_bugzilla_export_saves_the_json_response(self):
@@ -3458,10 +3474,15 @@ assert window.isVisible()
             APP.processEvents()
             tabs = dialog.findChild(QTabWidget, 'TiDetailTabs')
             self.assertEqual(tabs.currentIndex(), 0)
-            tabs.setCurrentIndex(2)
-            APP.processEvents()
-            page = tabs.widget(2)
-            chips = page.findChildren(QLabel, 'FactChip')
+            self.assertEqual([tabs.tabText(index).partition(' (')[0] for index in range(tabs.count())],
+                             ['Обзор', 'Подзадачи'])
+            page = tabs.widget(0)
+            panels = {label.text(): label.parentWidget() for label in page.findChildren(QLabel, 'SectionTitle')}
+            deadline_panel = panels['Ближайшие сроки']
+            approval_panel = panels['Согласования по отделам']
+            self.assertIs(approval_panel.parentWidget(), deadline_panel.parentWidget())
+            self.assertGreater(approval_panel.y(), deadline_panel.geometry().bottom())
+            chips = approval_panel.findChildren(QLabel, 'FactChip')
             self.assertEqual([chip.text() for chip in chips], [item['status'] for item in approvals])
             self.assertEqual([chip.property('tone') for chip in chips], ['green', 'red', 'yellow', 'red', 'green'])
             self.assertIn(approvals[-1]['department'], chips[-1].accessibleName())
