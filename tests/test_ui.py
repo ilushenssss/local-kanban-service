@@ -76,6 +76,7 @@ class UITest(unittest.TestCase):
         self.store.set_redmine_settings(url, {})
         self.store.set_connection_settings(bugzilla_config=config)
         self.store.set_uot_project({'id': 42, 'name': 'УОТ'})
+        self.store.save_user('tester', 'Анна Соколова', self.store.profile()['id'])
         columns = ['Проект ТИ', 'ТИ открыто']
         boards = [self.store.board_action(f'Проект {number} / Релиз', column_names=columns)
                   for number in (1, 2)]
@@ -103,7 +104,8 @@ class UITest(unittest.TestCase):
         w.bugzilla_session = (config['url'], 'tester@example.test', 'sample')
         changed = {'title': 'Актуальный заголовок', 'status': columns[1], 'tracker_name': '', 'approvals': [],
                    'issue_references': {}}
-        uot = {'id': 50, 'title': 'Задача УОТ', 'login': 'tester', 'status': 'В работе', 'due_date': ''}
+        uot = {'id': 50, 'title': 'Задача УОТ', 'name': 'Соколова Анна', 'assignee_id': 1,
+               'status': 'В работе', 'due_date': ''}
         release = Event()
 
         def read_issue(*args, **kwargs):
@@ -3296,6 +3298,7 @@ assert window.isVisible()
         employee = Store(self.store.folder, 'colleague')
         self.store.set_role(employee.profile()['id'], 'employee')
         self.store.save_user('colleague', 'Петров Иван', employee.profile()['id'])
+        self.store.save_user('tester', 'Анна Соколова', self.store.profile()['id'])
 
         def open_uot(store):
             with patch('kanban.ui.Store', return_value=store):
@@ -3322,7 +3325,8 @@ assert window.isVisible()
                 raise ResourceNotFoundError()
             if uid == 4:
                 raise ForbiddenError()
-            data = {'login': 'tester'} if uid == 1 else {'firstname': 'Иван', 'lastname': 'Петров'}
+            data = ({'login': 'different', 'firstname': 'Анна', 'lastname': 'Соколова'} if uid == 1
+                    else {'login': 'tester', 'firstname': 'Иван', 'lastname': 'Петров'})
             return SimpleNamespace(raw=lambda: data)
 
         client.user.get.side_effect = user
@@ -3469,12 +3473,12 @@ assert window.isVisible()
         self.assertEqual({issue_id for issue_id, _ in reader.uot_list.entries}, {100, 101, 102})
         self.assertFalse(reader.uot_refresh_button.isVisible())
         names = [label for label in chart.findChildren(QLabel) if label.objectName() == 'UotAssigneeHeading']
-        self.assertEqual([label.text() for label in names], ['tester', 'Иван Петров'])
+        self.assertEqual([label.text() for label in names], ['Анна Соколова', 'Иван Петров'])
         self.assertEqual([bar[-1].accessibleName().split()[0] for bar in chart.grid.bars], ['#101', '#102', '#100'])
         APP.processEvents()
         self.assertEqual([label.mapToGlobal(QPoint()).y() for label in names],
                          [chart.grid.mapToGlobal(QPoint(0, y)).y() for y in chart.grid.group_tops])
-        reader.uot_search.setText('tester')
+        reader.uot_search.setText('Соколова')
         self.assertEqual(len(chart.grid.bars), 1)
         chart.grid.bars[0][-1].click()
         wait_for(lambda: isinstance(reader.uot_dialog, UotTaskDialog))

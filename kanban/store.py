@@ -14,7 +14,7 @@ import uuid
 
 from . import bugzilla
 from .redmine import (TI_NUMBER, basis_number, bug_reference_values, issue_label, status_key, ti_bug_deadline_tone, ti_column_name,
-                      ti_sort_key, uot_cancelled, validate_url)
+                      ti_sort_key, uot_cancelled, uot_name_key, validate_url)
 
 
 SCHEMA_VERSION = 16
@@ -799,42 +799,30 @@ class Store:
     def save_uot_tasks(self, project, previous_update, url, tasks, request_id=None):
         tasks = [task for task in tasks if not uot_cancelled(task['status'])]
 
-        def name_key(name):
-            words = status_key(name).split()
-            return tuple(sorted(words)) if len(words) >= 2 else ()
-
         def apply(c, uid):
             current = self.redmine_settings_in(c) or {}
             if self.uot_config_in(c) != (project, previous_update) or current.get('url') != url:
                 raise ValueError('Проект или данные УОТ уже изменились. Запустите обновление повторно.')
-            employees, names, restricted, excluded = {}, {}, set(), set()
+            names, restricted, excluded = {}, set(), set()
             excluded_ids = self.uot_excluded_user_ids(c)
             for user_id, login, display_name, blocked in c.execute('SELECT id,login,display_name,restricted FROM users'):
-                employees.setdefault(login.casefold(), []).append(login)
-                names.setdefault(name_key(display_name), []).append(login)
+                if key := uot_name_key(display_name):
+                    names.setdefault(key, []).append(login)
                 if blocked:
                     restricted.add(login)
                 if user_id in excluded_ids:
                     excluded.add(login)
-            source_names, source_logins = {}, {}
+            source_names = {}
             for task in tasks:
                 assignee_id = task.get('assignee_id')
-                if task['login']:
-                    source_logins.setdefault(task['login'].casefold(), set()).add(assignee_id)
                 for name in (task.get('name', ''), task.get('assignee_label', '')):
-                    if key := name_key(name):
+                    if key := uot_name_key(name):
                         source_names.setdefault(key, set()).add(assignee_id)
             by_login, details_by_login = {}, {}
             skipped = 0
             for task in tasks:
-                if task['login']:
-                    key = task['login'].casefold()
-                    matches = employees.get(key, ()) if len(source_logins[key]) == 1 else ()
-                else:
-                    key = name_key(task.get('name', ''))
-                    matches = names.get(key, ()) if key and len(source_names[key]) == 1 else ()
-                    if len(matches) == 1 and matches[0].casefold() in source_logins:
-                        matches = ()
+                key = uot_name_key(task.get('name', ''))
+                matches = names.get(key, ()) if key and len(source_names[key]) == 1 else ()
                 if len(matches) == 1 and matches[0] in excluded:
                     continue
                 if len(matches) == 1 and matches[0] not in restricted:

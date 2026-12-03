@@ -149,9 +149,11 @@ class StoreTest(unittest.TestCase):
         bob_id = bob.profile()['id']
         self.s.save_user('bob', 'Боб Петров', bob_id)
         self.s.set_role(bob_id, 'manager')
+        self.s.save_user('alice', 'Анна Соколова', self.s.profile()['id'])
         self.s.set_uot_sector_head(self.s.profile()['id'], True)
         common = {'title': 'Задача УОТ', 'status': 'Новая', 'due_date': '', 'details': {'description': 'Детали'}}
-        tasks = [dict(common, id=1, login='alice'), dict(common, id=2, login='', name='Петров Боб', assignee_id=3)]
+        tasks = [dict(common, id=1, name='Анна Соколова', assignee_id=2),
+                 dict(common, id=2, name='Петров Боб', assignee_id=3)]
 
         def refresh():
             source, updated = bob.uot_refresh_config()
@@ -187,7 +189,10 @@ class StoreTest(unittest.TestCase):
         self.s.set_uot_project(project)
         bob = Store(self.s.folder, 'bob')
         bob_id = bob.profile()['id']
-        task = {'id': 101, 'login': 'BOB', 'title': 'Назначено Бобу', 'status': 'Новая', 'due_date': '',
+        self.s.save_user('bob', 'Боб Петров', bob_id)
+        self.s.save_user('alice', 'Анна Соколова', self.s.profile()['id'])
+        task = {'id': 101, 'name': 'Боб Петров', 'assignee_id': 3,
+                'title': 'Назначено Бобу', 'status': 'Новая', 'due_date': '',
                 'priority': 'Высокий', 'details': {'description': 'Детали Боба', 'progress': 0,
                                                   'start_date': '2026-12-01'}}
         for role in ('employee', 'manager'):
@@ -219,7 +224,7 @@ class StoreTest(unittest.TestCase):
         detail, redmine_url = bob.uot_task_context(101)
         self.assertEqual((detail['description'], detail['progress'], detail['priority'], redmine_url),
                          ('Детали Боба', 0, 'Высокий', url))
-        self.assertEqual(detail['assignee'], 'bob')
+        self.assertEqual(detail['assignee'], 'Боб Петров')
         with self.assertRaises(AccessDenied):
             self.s.uot_task_context(101)
         self.assertEqual(self.s.board_snapshot(None, {}, 'uot')[-1]['tasks'], [])
@@ -239,7 +244,7 @@ class StoreTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.s.save_uot_tasks(project, None, url, [])
         self.assertEqual(bob.board_snapshot(None, {}, 'uot')[-1], personal)
-        self.s.save_uot_tasks(project, personal['updated'], url, [dict(task, login='alice')])
+        self.s.save_uot_tasks(project, personal['updated'], url, [dict(task, login='bob', name='Анна Соколова')])
         self.assertEqual(bob.board_snapshot(None, {}, 'uot')[-1]['tasks'], [])
         with self.assertRaises(AccessDenied):
             bob.uot_task_context(101)
@@ -248,14 +253,14 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(self.s.board_snapshot(None, {}, 'uot')[-1],
                          {'project': project, 'updated': None, 'sector_head': False, 'tasks': []})
 
-    def test_uot_assigns_only_unambiguous_names_when_redmine_omits_login(self):
+    def test_uot_matches_russian_names_and_ignores_logins(self):
         url = 'https://redmine.example.test'
         project = {'id': 42, 'name': 'УОТ'}
         self.s.set_redmine_settings(url, {})
         self.s.set_uot_project(project)
         bob = Store(self.s.folder, 'bob')
-        self.s.save_user('bob', 'Иван Петров', bob.profile()['id'])
-        task = {'id': 101, 'login': '', 'name': 'Петров Иван', 'assignee_id': 12, 'title': 'Задача',
+        self.s.save_user('bob', 'Семён Петров', bob.profile()['id'])
+        task = {'id': 101, 'login': 'someone-else', 'name': 'ПЕТРОВ  Семен', 'assignee_id': 12, 'title': 'Задача',
                 'status': 'Новая', 'due_date': ''}
 
         def refresh(*tasks):
@@ -266,11 +271,14 @@ class StoreTest(unittest.TestCase):
         self.assertEqual([row['id'] for row in bob.board_snapshot(None, {}, 'uot')[-1]['tasks']], [101])
         self.assertEqual(refresh(task, dict(task, id=102, assignee_id=13)), 2)
         self.assertEqual(bob.board_snapshot(None, {}, 'uot')[-1]['tasks'], [])
-        add_active_user(self.s, 'other', 'Петров Иван')
+        for name in ('', 'Семён', 'Semen Petrov', 'Иван Петров'):
+            self.assertEqual(refresh(dict(task, name=name, login='BOB')), 1)
+            self.assertEqual(bob.board_snapshot(None, {}, 'uot')[-1]['tasks'], [])
+        add_active_user(self.s, 'other', 'Петров Семен')
         self.assertEqual(refresh(task), 1)
         self.assertEqual(bob.board_snapshot(None, {}, 'uot')[-1]['tasks'], [])
-        self.assertEqual(refresh(dict(task, login='BOB'), dict(task, id=102, assignee_id=13)), 1)
-        self.assertEqual([row['id'] for row in bob.board_snapshot(None, {}, 'uot')[-1]['tasks']], [101])
+        self.assertEqual(refresh(dict(task, login='BOB')), 1)
+        self.assertEqual(bob.board_snapshot(None, {}, 'uot')[-1]['tasks'], [])
 
     def test_project_update_times_are_shared_and_scoped_by_source_and_board(self):
         project = self.s.board_action('Проект / Версия', column_names=['Проект ТИ'])

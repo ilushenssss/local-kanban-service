@@ -458,6 +458,13 @@ def read_identification_cards(client, project_id):
     return cards
 
 
+def uot_name_key(value):
+    words = re.sub(r'[‑–—]', '-', status_key(value or '').replace('ё', 'е')).split()
+    if len(words) >= 2 and all(re.fullmatch(r'[а-я]+(?:-[а-я]+)*', word) for word in words):
+        return tuple(sorted(words))
+    return ()
+
+
 def read_uot_issues(client, project_id):
     from redminelib.exceptions import AuthError
 
@@ -480,9 +487,11 @@ def read_uot_issues(client, project_id):
             person = people[assignee_id]
             first, last = person.get('firstname') or '', person.get('lastname') or ''
             name = f'{first} {last}'.strip() if first and last else person.get('name') or ''
+            assignee_label = assignee.get('name') or ''
+            if person and not uot_name_key(name) and uot_name_key(assignee_label):
+                name = assignee_label
             tasks[data['id']] = {
-                'id': data['id'], 'login': (person.get('login') or '').strip(),
-                'assignee_id': assignee_id, 'name': name, 'assignee_label': assignee.get('name') or '',
+                'id': data['id'], 'assignee_id': assignee_id, 'name': name, 'assignee_label': assignee_label,
                 'title': data.get('subject') or '', 'status': status,
                 'due_date': data.get('due_date') or '',
                 'priority': (data.get('priority') or {}).get('name') or '',
