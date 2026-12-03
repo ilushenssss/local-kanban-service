@@ -783,6 +783,47 @@ assert window.isVisible()
         self.assertEqual(w.board_id, board)
         self.assertEqual(len(employee.notification_snapshot(0)['ti']), 1)
 
+    def test_ti_mention_notification_opens_discussion_and_can_be_marked_read(self):
+        from kanban.ti_details import TiDiscussion
+
+        colleague = Store(self.store.folder, 'colleague')
+        board = self.store.board_action('Разработка / Релиз', column_names=['Проект ТИ'])
+        self.grant_all(board)
+        self.store.link_redmine_issue(board, 42, 'Документ', 'Проект ТИ', 'Проект ТИ')
+        self.store.add_ti_comment(board, 42, '@colleague проверьте срок')
+        with patch('kanban.ui.Store', return_value=colleague):
+            window = MainWindow(str(self.store.folder))
+            self.windows.append(window)
+            window.show()
+            wait_for(lambda: not window.loading and board in window.board_items)
+        notices = window.notifications
+        checked = []
+
+        def inspect(dialog):
+            dialog.show()
+            if dialog.findChild(TiDiscussion) is not None:
+                page = dialog.findChild(TiDiscussion)
+                self.assertIs(dialog.findChild(QTabWidget, 'TiDetailTabs').currentWidget(), page)
+                wait_for(lambda: 'проверьте срок' in page.timeline.toPlainText())
+                checked.append(True)
+            else:
+                wait_for(lambda: notices.inbox.count() == 1)
+                self.assertIn('упомянул(а) вас', notices.inbox.item(0).text())
+                self.assertEqual(notices.open_ti_button.text(), 'Открыть обсуждение')
+                if checked:
+                    notices.read_button.click()
+                    wait_for(lambda: notices.inbox.count() == 0 and not window.notification_button.text())
+                else:
+                    notices.open_ti_button.click()
+            return dialog.result()
+
+        with patch.object(QDialog, 'exec_', new=inspect):
+            window.open_notifications()
+            wait_for(lambda: bool(checked) and not window.jobs)
+            self.assertEqual(len(colleague.notification_snapshot(0)['ti']), 1)
+            window.open_notifications()
+        self.assertEqual(colleague.notification_snapshot(0)['ti'], [])
+
     def test_task_notification_opens_card_and_keeps_existing_draft(self):
         employee = Store(self.store.folder, 'colleague')
         self.store.set_role(employee.profile()['id'], 'employee')
@@ -3594,7 +3635,13 @@ assert window.isVisible()
             wait_for(lambda: not discussion.loading and discussion.ready)
             self.assertIn('Коллега', discussion.timeline.toPlainText())
             self.assertIn('Первые замечания', discussion.timeline.toPlainText())
-            discussion.editor.setPlainText('Отвечаю <текстом>')
+            self.assertEqual(discussion.editor.mention_options['@colleague · Коллега'], 'colleague')
+            discussion.editor.setFocus()
+            discussion.editor.insertPlainText('@col')
+            wait_for(lambda: discussion.editor.mention_popup.popup().isVisible())
+            QTest.keyClick(discussion.editor, Qt.Key_Return)
+            self.assertEqual(discussion.editor.toPlainText(), '@colleague ')
+            discussion.editor.insertPlainText('Отвечаю <текстом>')
             QTest.keyClick(discussion.editor, Qt.Key_Return)
             wait_for(lambda: 'Отвечаю <текстом>' in discussion.timeline.toPlainText())
             colleague.add_ti_comment(board, 42, 'Новый комментарий')
@@ -3608,7 +3655,7 @@ assert window.isVisible()
             window.show_redmine_task({'board_id': board, 'redmine_id': 42})
             wait_for(lambda: not window.jobs and bool(checked))
         self.assertEqual([entry['body'] for entry in colleague.ti_discussion(board, 42)[0]],
-                         ['Первые замечания', 'Отвечаю <текстом>', 'Новый комментарий'])
+                         ['Первые замечания', '@colleague Отвечаю <текстом>', 'Новый комментарий'])
 
     def test_kris_approval_table_wraps_long_text_and_fits_inside_ti_details(self):
         from PyQt5.QtWidgets import QCheckBox, QTableWidget

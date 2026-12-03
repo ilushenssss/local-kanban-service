@@ -4337,7 +4337,10 @@ class MainWindow(QMainWindow, Async):
         self.update_navigation()
         self.project_sections.setCurrentIndex(0)
         self.search.clear()
-        self.show_redmine_task({'board_id': target['board_id'], 'redmine_id': target['issue_id']})
+        task = {'board_id': target['board_id'], 'redmine_id': target['issue_id']}
+        if target.get('discussion'):
+            task['discussion'] = True
+        self.show_redmine_task(task)
 
     def related_identification(self, number, board_id):
         store = self.store
@@ -4763,8 +4766,10 @@ class MainWindow(QMainWindow, Async):
             if not current.get('uot_tasks'):
                 uot_layout.addWidget(ti_text('Нет доступных связанных задач УОТ.', 'Muted'))
 
-            discussion = TiDiscussion(self, current['board_id'], current['issue_id'])
-            tabs.addTab(discussion, 'Обсуждение')
+            discussion_page = TiDiscussion(self, current['board_id'], current['issue_id'])
+            tabs.addTab(discussion_page, 'Обсуждение')
+            if task.get('discussion'):
+                tabs.setCurrentWidget(discussion_page)
 
             approvals = current['approvals']
             approval_panel = ti_panel(overview.work, 'Согласования по отделам')
@@ -4808,7 +4813,7 @@ class MainWindow(QMainWindow, Async):
             try:
                 dialog.exec_()
             finally:
-                discussion.stop()
+                discussion_page.stop()
                 dialog_open = False
                 dialog.deleteLater()
 

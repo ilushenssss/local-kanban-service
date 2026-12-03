@@ -14,7 +14,9 @@ def joined_employee(event):
     return name if name == login else f'{name} ({login})'
 
 
-def ti_open_message(event):
+def ti_notification_message(event):
+    if event.get('source') == 'ti_mention':
+        return f"{event['author']} упомянул(а) вас в обсуждении ТИ #{event['ti_issue_id']} «{event['label']}»"
     return f"Переведи баги по {event['label']} в кодирование"
 
 
@@ -250,8 +252,11 @@ class Notifications(QObject):
             source, (task_id, target_id) = selected[0]
             if source == 'join':
                 self.window.show_join_notification(target_id)
-            elif source == 'ti':
-                self.window.open_board_ti({'issue_id': task_id, 'board_id': target_id})
+            elif source in ('ti', 'ti_mention'):
+                target = {'issue_id': task_id, 'board_id': target_id}
+                if source == 'ti_mention':
+                    target['discussion'] = True
+                self.window.open_board_ti(target)
             elif task_id is not None:
                 self.window.show_task_notification(task_id)
             else:
@@ -261,7 +266,9 @@ class Notifications(QObject):
         if self.inbox is not None:
             item = self.inbox.currentItem()
             self.read_button.setEnabled(not self.read_pending and item is not None)
-            self.open_ti_button.setVisible(item is not None and item.data(Qt.UserRole + 1)[0] == 'ti')
+            source = item.data(Qt.UserRole + 1)[0] if item is not None else None
+            self.open_ti_button.setVisible(source in ('ti', 'ti_mention'))
+            self.open_ti_button.setText('Открыть обсуждение' if source == 'ti_mention' else 'Открыть карточку ТИ')
 
     def mark_selected_read(self):
         inbox = self.inbox
@@ -311,8 +318,8 @@ class Notifications(QObject):
                 continue
             if 'ti_issue_id' in event:
                 stamp = date_text(event['created_at'], True, self.window.timezone)
-                text = f"{event['board_name']} · {stamp}\n{ti_open_message(event)}"
-                rows.append((('ti', event['id']), text, (event['ti_issue_id'], event['board_id'])))
+                text = f"{event['board_name']} · {stamp}\n{ti_notification_message(event)}"
+                rows.append(((event.get('source', 'ti'), event['id']), text, (event['ti_issue_id'], event['board_id'])))
                 continue
             if 'task_id' in event:
                 summary = task_notification_text(event, self.window.store.login)
@@ -460,16 +467,21 @@ class Notifications(QObject):
 
     def observe_ti(self, events):
         previous = self.ti_cursor
-        self.ti_cursor = max([previous or 0, *(event['id'] for event in events)])
+        self.ti_cursor = dict(previous or {})
+        for event in events:
+            source = event.get('source', 'ti')
+            self.ti_cursor[source] = max(self.ti_cursor.get(source, 0), event['id'])
         if previous is None or not self.available or not self.tasks_enabled():
             return
-        fresh = [event for event in events if event['id'] > previous]
+        fresh = [event for event in events if event['id'] > previous.get(event.get('source', 'ti'), 0)]
         if not fresh:
             return
-        last = fresh[-1]
+        last = max(fresh, key=lambda event: (event['created_at'], event['id']))
         self.last_ti = {'issue_id': last['ti_issue_id'], 'board_id': last['board_id']}
+        if last.get('source') == 'ti_mention':
+            self.last_ti['discussion'] = True
         self.last_private = self.last_join = self.last_task = self.last_board = None
-        self.tray.showMessage(f"TeamSync · {last['board_name']}"[:100], ti_open_message(last)[:240],
+        self.tray.showMessage(f"TeamSync · {last['board_name']}"[:100], ti_notification_message(last)[:240],
                               QSystemTrayIcon.Information, 6000)
 
     def observe_private(self, user_id, name):

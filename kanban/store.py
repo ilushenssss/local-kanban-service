@@ -94,6 +94,10 @@ CREATE TABLE IF NOT EXISTS ti_comments(
     id INTEGER PRIMARY KEY, board_id INTEGER NOT NULL REFERENCES boards(id), issue_id INTEGER NOT NULL,
     user_id INTEGER NOT NULL REFERENCES users(id), body TEXT NOT NULL, created_at TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS ti_comments_thread ON ti_comments(board_id,issue_id,id);
+CREATE TABLE IF NOT EXISTS ti_mention_notifications(
+    id INTEGER PRIMARY KEY AUTOINCREMENT, comment_id INTEGER NOT NULL REFERENCES ti_comments(id),
+    user_id INTEGER NOT NULL REFERENCES users(id), UNIQUE(comment_id,user_id));
+CREATE INDEX IF NOT EXISTS ti_mention_notifications_user ON ti_mention_notifications(user_id,id);
 CREATE INDEX IF NOT EXISTS task_board_column ON tasks(board_id,archived,column_id,position);
 CREATE INDEX IF NOT EXISTS task_due ON tasks(due_date);
 CREATE INDEX IF NOT EXISTS history_task ON task_history(task_id,id);
@@ -1277,6 +1281,16 @@ class Store:
                 ' WHERE n.user_id=:uid AND b.archived=0 AND (' + self.board_visibility() + ')'
                 " AND NOT EXISTS (SELECT 1 FROM settings WHERE key='notice_read:ti:' || :uid || ':' || n.id)"
                 ' ORDER BY n.id', {'uid': actor['id'], 'role': actor['role']})]
+            ti.extend(dict(row) for row in c.execute(
+                """SELECT n.id,m.board_id,m.issue_id AS ti_issue_id,m.created_at,
+                          b.name AS board_name,r.title AS label,u.display_name AS author,
+                          'ti_mention' AS source
+                   FROM ti_mention_notifications n JOIN ti_comments m ON m.id=n.comment_id
+                   JOIN users u ON u.id=m.user_id JOIN boards b ON b.id=m.board_id
+                   JOIN redmine_links r ON r.board_id=m.board_id AND r.issue_id=m.issue_id
+                   WHERE n.user_id=:uid AND b.archived=0 AND (""" + self.board_visibility() + ')'
+                " AND NOT EXISTS (SELECT 1 FROM settings WHERE key='notice_read:ti_mention:' || :uid || ':' || n.id)"
+                ' ORDER BY n.id', {'uid': actor['id'], 'role': actor['role']}))
             unread = ("m.user_id<>:uid AND m.id>COALESCE((SELECT CAST(value AS INTEGER) "
                       "FROM settings WHERE key=:read_prefix || m.board_id || ']'),0)" + CHAT_NOTICE_UNREAD)
             sql = ('SELECT m.*,u.login,u.display_name AS author,b.name AS board_name,('
@@ -1323,6 +1337,10 @@ class Store:
             elif source == 'ti':
                 row = c.execute('SELECT board_id FROM ti_open_notifications WHERE id=? AND user_id=?',
                                 (notification_id, uid)).fetchone()
+            elif source == 'ti_mention':
+                row = c.execute('''SELECT m.board_id,m.issue_id FROM ti_mention_notifications n
+                                   JOIN ti_comments m ON m.id=n.comment_id WHERE n.id=? AND n.user_id=?''',
+                                (notification_id, uid)).fetchone()
             elif source == 'join':
                 self.require(c, 'admin')
                 row = c.execute("SELECT 1 FROM access_history WHERE id=? AND operation IN "
@@ -1332,7 +1350,9 @@ class Store:
                 raise ValueError('Неизвестный тип уведомления')
             if not row or (source != 'join' and row['board_id'] is None):
                 raise ValueError('Уведомление недоступно')
-            if source != 'join':
+            if source == 'ti_mention':
+                self.require_ti_discussion(c, row['board_id'], row['issue_id'])
+            elif source != 'join':
                 self.chat_board(c, row['board_id'])
             key = 'notice_read:{}:{}:{}'.format(source, uid, notification_id)
             c.execute('INSERT OR IGNORE INTO settings VALUES(?,?)', (key, '1'))
@@ -1967,16 +1987,22 @@ class Store:
             return tasks
 
     def require_ti_discussion(self, c, board_id, issue_id):
-        self.require(c, 'read', board_id)
+        actor = self.require(c, 'read', board_id)
         if not c.execute('''SELECT 1 FROM redmine_links r JOIN boards b ON b.id=r.board_id
                             WHERE r.board_id=? AND r.issue_id=? AND b.archived=0''',
                          (board_id, issue_id)).fetchone():
             raise AccessDenied('Карточка ТИ недоступна на этой доске.')
+        return actor
 
-    def ti_discussion(self, board_id, issue_id, after=0):
+    def ti_discussion_users_in(self, c, board_id, author_id):
+        return c.execute('''SELECT u.id,u.login,u.display_name FROM users u JOIN boards b ON b.id=?
+                            WHERE u.id<>? AND u.restricted=0 AND (''' + self.board_visibility('u.id', 'u.role')
+                         + ') ORDER BY u.display_name,u.login', (board_id, author_id))
+
+    def ti_discussion(self, board_id, issue_id, after=0, *, include_mentions=False):
         with self.connection() as c:
             c.execute('BEGIN')
-            self.require_ti_discussion(c, board_id, issue_id)
+            actor = self.require_ti_discussion(c, board_id, issue_id)
             args = (board_id, issue_id, after)
             messages = [dict(row) for row in c.execute('''SELECT m.*,u.login,u.display_name AS author
                 FROM ti_comments m JOIN users u ON u.id=m.user_id
@@ -1984,6 +2010,9 @@ class Store:
             avatars = dict(c.execute(AVATAR_IMAGES +
                                      '(SELECT user_id FROM ti_comments WHERE board_id=? AND issue_id=? AND id>?)',
                                      args)) if messages else {}
+            if include_mentions:
+                users = [dict(row) for row in self.ti_discussion_users_in(c, board_id, actor['id'])]
+                return messages, avatars, users
             return messages, avatars
 
     def add_ti_comment(self, board_id, issue_id, text, request_id=None):
@@ -1992,8 +2021,13 @@ class Store:
             raise ValueError('Введите сообщение.')
 
         def apply(c, uid):
-            return c.execute('INSERT INTO ti_comments(board_id,issue_id,user_id,body,created_at) VALUES(?,?,?,?,?)',
-                             (board_id, issue_id, uid, text, now())).lastrowid
+            comment_id = c.execute('INSERT INTO ti_comments(board_id,issue_id,user_id,body,created_at) VALUES(?,?,?,?,?)',
+                                   (board_id, issue_id, uid, text, now())).lastrowid
+            if logins := mention_logins(text):
+                c.executemany('INSERT INTO ti_mention_notifications(comment_id,user_id) VALUES(?,?)',
+                              ((comment_id, user['id']) for user in self.ti_discussion_users_in(c, board_id, uid)
+                               if user['login'] in logins))
+            return comment_id
 
         return self.write('ti_comment', [board_id, issue_id, text], apply, request_id)
 

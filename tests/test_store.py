@@ -640,6 +640,41 @@ class StoreTest(unittest.TestCase):
                               opened, (opened, None), '', 'ti-reopened')
         self.assertEqual(len(bob.notification_snapshot(0)['ti']), 1)
 
+    def test_ti_mentions_notify_only_eligible_users_once_and_require_live_access(self):
+        board = self.s.board_action('Проект / Релиз', column_names=['Проект ТИ'])
+        self.s.link_redmine_issue(board, 42, 'Документ', 'Проект ТИ', 'Проект ТИ')
+        bob = Store(self.s.folder, 'bob')
+        outsider_id = add_active_user(self.s, 'outsider-ti', 'Посторонний')
+        outsider = Store(self.s.folder, 'outsider-ti')
+        blocked_id = add_active_user(self.s, 'blocked-ti', 'Заблокирован')
+        self.s.set_board_access(board, [bob.profile()['id'], blocked_id], self.s.profile()['id'])
+        self.s.set_user_restricted(blocked_id, True)
+        _, _, users = self.s.ti_discussion(board, 42, include_mentions=True)
+        self.assertEqual([user['login'] for user in users], ['bob'])
+        body = '@bob @bob @[bob] @alice @outsider-ti @blocked-ti'
+        first = self.s.add_ti_comment(board, 42, body, 'mention-retry')
+        self.assertEqual(self.s.add_ti_comment(board, 42, body, 'mention-retry'), first)
+        self.assertEqual(self.s.notification_snapshot(0)['ti'], [])
+        self.assertEqual(outsider.notification_snapshot(0)['ti'], [])
+        self.assertEqual(len(bob.ti_discussion(board, 42)[0]), 1)
+        self.s.set_board_access(board, [bob.profile()['id'], outsider_id, blocked_id], self.s.profile()['id'])
+        self.s.set_user_restricted(blocked_id, False)
+        self.assertEqual(Store(self.s.folder, 'blocked-ti').notification_snapshot(0)['ti'], [])
+        self.assertEqual(outsider.notification_snapshot(0)['ti'], [])
+        snapshot = bob.notification_snapshot(0)
+        event, = snapshot['ti']
+        self.assertEqual((event['source'], event['ti_issue_id']), ('ti_mention', 42))
+        self.assertEqual(snapshot['badges'][board]['total'], 1)
+        with self.assertRaises(ValueError):
+            outsider.mark_notification_read('ti_mention', event['id'])
+        self.s.set_board_access(board, [], self.s.profile()['id'])
+        self.assertEqual(bob.notification_snapshot(0)['ti'], [])
+        with self.assertRaises(AccessDenied):
+            bob.mark_notification_read('ti_mention', event['id'])
+        self.s.set_board_access(board, [bob.profile()['id']], self.s.profile()['id'])
+        bob.mark_notification_read('ti_mention', event['id'])
+        self.assertEqual(bob.notification_snapshot(0)['ti'], [])
+
     def test_ti_status_write_checks_board_rights_and_rejects_a_stale_status(self):
         url = 'https://redmine.example.test'
         self.s.set_redmine_settings(url, {'Утверждено': 'ТИ открыто'})

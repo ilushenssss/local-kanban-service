@@ -110,6 +110,7 @@ class TiDiscussion(QWidget):
             self.messages.clear()
             self.avatars.clear()
             self.timeline.clear()
+            self.editor.set_mention_users([])
         self.status.setText(str(error) or 'Обсуждение временно недоступно.')
         self.update_controls()
 
@@ -124,7 +125,8 @@ class TiDiscussion(QWidget):
             if error:
                 self.show_error(error)
                 return
-            entries, avatars = result
+            entries, avatars, users = result
+            self.editor.set_mention_users(users)
             if entries or not self.ready:
                 self.messages.extend(entries)
                 self.avatars.update(avatars)
@@ -139,7 +141,7 @@ class TiDiscussion(QWidget):
                 self.status.clear()
             self.update_controls()
 
-        self.work(lambda: self.store.ti_discussion(*self.thread, after=after), done)
+        self.work(lambda: self.store.ti_discussion(*self.thread, after=after, include_mentions=True), done)
 
     def send(self):
         text = self.editor.toPlainText().strip()
