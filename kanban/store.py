@@ -430,6 +430,15 @@ class Store:
                     return endpoint, row['display_name']
             raise ValueError('Сотрудник сейчас недоступен для личной переписки.')
 
+    def private_chat_people(self, members=None):
+        with self.connection() as c:
+            c.execute('BEGIN')
+            self.actor(c)
+            sql = 'SELECT id,display_name FROM users WHERE restricted=0'
+            if members is not None:
+                sql += ' AND id IN (' + ','.join('?' for _ in members) + ')'
+            return dict(c.execute(sql + ' ORDER BY display_name,id', members or ()))
+
     def set_role(self, user_id, role, request_id=None):
         if role not in ('admin', 'manager', 'employee'):
             raise ValueError('Неизвестная роль')

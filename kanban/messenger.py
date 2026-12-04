@@ -1,10 +1,10 @@
 """Shared local team chat, separate from task discussions; no network services."""
 import uuid
 from functools import partial
-from PyQt5.QtCore import Qt, QTimer, QSize, QUrl, QPoint
+from PyQt5.QtCore import Qt, QTimer, QUrl, QPoint
 from PyQt5.QtGui import QImage, QPixmap, QTextDocument, QTextTable
-from PyQt5.QtWidgets import QAction, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QTextEdit, QTextBrowser, QDialog, QDialogButtonBox, QListWidget, QSizePolicy
-from .theme import TOKENS, set_symbol
+from PyQt5.QtWidgets import QAction, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QTextBrowser, QDialog, QDialogButtonBox, QListWidget, QSizePolicy
+from .theme import TOKENS
 from .widgets import ElidedLabel
 from .presentation import comments_html
 from .stickers import prepare_sticker
@@ -52,29 +52,6 @@ def show_message_readers(owner, names):
     dialog.deleteLater()
 
 
-class ChatBubble(QPushButton):
-    def __init__(self, parent):
-        super().__init__(parent)
-        self._unread = 0
-        self.setObjectName('ChatLauncher')
-        self.setMinimumWidth(34)
-        self.setFixedHeight(34)
-        set_symbol(self, 'chat', '#FFFFFF')
-        self.setIconSize(QSize(18, 18))
-        self.setCursor(Qt.PointingHandCursor)
-        self.unread = 0
-
-    @property
-    def unread(self):
-        return self._unread
-
-    @unread.setter
-    def unread(self, count):
-        self._unread = count
-        self.setText('99+' if count > 99 else str(count) if count else '')
-        self.setAccessibleName('Открыть чат доски. Непрочитанных: {}'.format(count))
-        self.setToolTip('Чат доски. Непрочитанных: {}'.format(count))
-
 class Messenger(QWidget):
     def __init__(self, window, board_id=None, board_name=""):
         super().__init__(window)
@@ -85,6 +62,7 @@ class Messenger(QWidget):
         self.setObjectName('Messenger')
         self.setAttribute(Qt.WA_StyledBackground, True)
         self.messages = []
+        self.unread = 0
         self.avatars = {}
         self.loading = False
         self.sending = False
@@ -98,9 +76,6 @@ class Messenger(QWidget):
         self.sticker = None
         self.sticker_retry = None
         self.preparing = False
-        self.bubble = ChatBubble(window.workspace_footer)
-        window.workspace_footer_layout.insertWidget(window.workspace_footer_layout.count() - 1, self.bubble)
-        self.bubble.clicked.connect(self.open_chat)
         layout = QVBoxLayout(self)
         top = QHBoxLayout()
         title = ElidedLabel()
@@ -151,11 +126,9 @@ class Messenger(QWidget):
         self.preview_image.setAlignment(Qt.AlignCenter)
         preview_layout.addWidget(self.preview_image)
         preview_actions = QHBoxLayout()
-        self.sticker_button = QPushButton('Отправить стикер')
-        self.sticker_button.clicked.connect(self.send_sticker)
         self.remove_button = QPushButton('Убрать')
+        self.remove_button.setAutoDefault(False)
         self.remove_button.clicked.connect(self.remove_sticker)
-        preview_actions.addWidget(self.sticker_button)
         preview_actions.addWidget(self.remove_button)
         preview_layout.addLayout(preview_actions)
         layout.addWidget(self.preview)
@@ -170,33 +143,25 @@ class Messenger(QWidget):
         self.timer.timeout.connect(self.poll)
         self.timer.start(3000)
         self.hide()
-        self.bubble.setVisible(self.active)
         self.input.setEnabled(self.active)
         self.send_button.setEnabled(self.active)
         self.image_button.setEnabled(self.active)
         self.reposition()
 
-    def showEvent(self, event):
-        super().showEvent(event)
-        self.bubble.hide()
-
     def hideEvent(self, event):
         super().hideEvent(event)
         self.typing.show_people(())
-        self.bubble.setVisible(self.active and getattr(self.window, "messenger", None) is self)
 
     def deactivate(self):
         self.active = False
         self.timer.stop()
         self.hide()
-        self.bubble.hide()
 
     def activate(self, opened=False):
         self.active = self.board_id is not None
         if not self.active:
             return
         self.timer.start()
-        self.bubble.show()
         self.reposition()
         if opened:
             self.open_chat()
@@ -280,8 +245,10 @@ class Messenger(QWidget):
         self.window.work(read, done)
 
     def update_unread(self, count):
-        if self.bubble.unread != count:
-            self.bubble.unread = count
+        if self.unread != count:
+            self.unread = count
+            if self.window.messenger is self:
+                self.window.update_chat_launcher()
 
     def render(self):
         if not self.window.store:
@@ -367,7 +334,10 @@ class Messenger(QWidget):
         self.window.work(lambda: self.window.store.team_mark_read(latest, board_id=self.board_id), done)
 
     def send(self):
-        if not self.active or self.sending or self.sticker_retry or not self.window.store:
+        if not self.active or self.sending or self.preparing or not self.window.store:
+            return
+        if self.sticker:
+            self.send_sticker()
             return
         if not self.retry:
             text = self.input.toPlainText()
@@ -432,7 +402,8 @@ class Messenger(QWidget):
         self.preview_image.setPixmap(QPixmap.fromImage(QImage.fromData(data)).scaled(
             140, 140, Qt.KeepAspectRatio, Qt.SmoothTransformation))
         self.preview.show()
-        self.status.setText('Предпросмотр. Нажмите «Отправить стикер».')
+        self.status.setText('Предпросмотр стикера. Нажмите «Отправить» или Enter.')
+        self.input.setFocus()
 
     def remove_sticker(self):
         if not self.sending and not self.sticker_retry:
@@ -441,35 +412,31 @@ class Messenger(QWidget):
             self.status.clear()
 
     def send_sticker(self):
-        if self.sending or self.retry or self.preparing or not self.sticker or not self.window.store:
+        if not self.active or self.sending or self.retry or self.preparing or not self.sticker or not self.window.store:
             return
         if not self.sticker_retry:
             self.sticker_retry = (uuid.uuid4().hex, self.sticker)
         rid, data = self.sticker_retry
         self.typing_publisher.clear()
         self.sending = True
-        for button in (self.send_button, self.image_button, self.sticker_button, self.remove_button):
+        for button in (self.send_button, self.image_button, self.remove_button):
             button.setEnabled(False)
         self.status.setText('Отправка стикера…')
         def done(value, error):
             self.sending = False
             self.send_button.setEnabled(True)
             self.image_button.setEnabled(True)
-            self.sticker_button.setEnabled(True)
             if error:
                 if isinstance(error, StickerRestricted):
                     self.sticker_retry = None
                     self.remove_button.setEnabled(True)
-                    self.sticker_button.setText('Отправить стикер')
                     self.remove_sticker()
                     self.status.setText(str(error))
                 else:
-                    self.sticker_button.setText('Повторить стикер')
                     self.status.setText('Отправка не подтверждена. Повторите стикер: дубликат не появится.')
                 return
             self.sticker_retry = None
             self.remove_button.setEnabled(True)
-            self.sticker_button.setText('Отправить стикер')
             self.remove_sticker()
             self.poll()
         self.window.work(lambda: self.window.store.team_send_sticker(data, rid, board_id=self.board_id), done)

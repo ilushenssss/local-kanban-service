@@ -10,6 +10,45 @@ from test_stickers import image_bytes
 
 
 class PrivateChatTest(unittest.TestCase):
+    def test_group_retries_pending_members_without_storing_messages(self):
+        with tempfile.TemporaryDirectory() as folder:
+            alice = Store(folder, 'alice')
+            alice.initialize_admin('alice')
+            bob_id = add_active_user(alice, 'bob', 'Борис')
+            irina_id = add_active_user(alice, 'irina', 'Ирина')
+            members = tuple(sorted([alice.profile()['id'], bob_id, irina_id]))
+            bob_messages, irina_messages = [], []
+            sender = PrivateChatTransport(alice, lambda *_: None, group_deliver=lambda *_: None)
+            bob = PrivateChatTransport(Store(folder, 'bob'), lambda *_: None,
+                                       group_deliver=lambda *args: bob_messages.append(args[1:]))
+            irina = PrivateChatTransport(Store(folder, 'irina'), lambda *_: None,
+                                         group_deliver=lambda *args: irina_messages.append(args[1:]))
+            try:
+                sender.start()
+                bob.start()
+                message_id = uuid4().bytes
+                body = 'Временная беседа'
+                failed = sender.send_group(members, [bob_id, irina_id], message_id, body)
+                self.assertEqual(set(failed), {irina_id})
+                self.assertEqual(bob_messages[0][-2:], (body, message_id))
+                self.assertEqual(bob_messages[0][0], members)
+                irina.start()
+                self.assertEqual(sender.send_group(members, failed, message_id, body), {})
+                self.assertEqual(irina_messages, bob_messages)
+                self.assertEqual(sender.send_group(members, [bob_id], message_id, body), {})
+                self.assertEqual(len(bob_messages), 1)
+                png = image_bytes(96, 64)
+                self.assertEqual(sender.send_group(members, [bob_id, irina_id], uuid4().bytes, png, sticker=True), {})
+                self.assertEqual([inbox[-1][-2].width() for inbox in (bob_messages, irina_messages)], [96, 96])
+                self.assertNotIn(body.encode(), alice.db.read_bytes())
+                self.assertNotIn(png, alice.db.read_bytes())
+                alice.set_user_restricted(irina_id, True)
+                with self.assertRaisesRegex(ValueError, 'недоступен'):
+                    sender.send_group(members, [bob_id], uuid4().bytes, 'Состав изменился')
+            finally:
+                for transport in (irina, bob, sender):
+                    transport.stop()
+
     def test_delivery_is_deduplicated_and_requires_an_active_employee(self):
         with tempfile.TemporaryDirectory() as folder:
             alice = Store(folder, 'alice')

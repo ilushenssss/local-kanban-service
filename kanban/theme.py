@@ -169,10 +169,6 @@ QRadioButton::indicator { width: 16px; height: 16px; border: 1px solid %(field_b
 QRadioButton::indicator:checked { border: 5px solid %(accent)s; width: 8px; height: 8px; border-radius: 9px; }
 QRadioButton:focus { color: %(accent)s; }
 QPushButton#NotificationLauncher { padding: 7px 4px; color: %(danger)s; font-weight: 600; }
-QPushButton#ChatLauncher { background: %(accent)s; color: %(on_accent)s; border: 1px solid %(accent)s; border-radius: 16px; padding: 3px 7px; }
-QPushButton#ChatLauncher:hover { background: %(accent_hover)s; }
-QPushButton#ChatLauncher:pressed { background: %(accent_pressed)s; }
-QPushButton#ChatLauncher:focus { border: 2px solid %(text)s; }
 QPushButton#AddColumnTask { text-align: left; background: transparent; color: %(accent)s; border: 1px solid transparent; border-radius: 6px; padding: 3px 8px; font-size: 12px; min-height: 20px; }
 QPushButton#AddColumnTask:hover { background: %(selection)s; color: %(selected_text)s; }
 QPushButton#AddColumnTask:focus { border-color: %(accent)s; }
@@ -357,7 +353,6 @@ def apply_theme(app, dark=False):
         if hasattr(widget, 'messenger'):
             widget.messenger.markup = None
             widget.messenger.render()
-            widget.messenger.bubble.update()
         if hasattr(widget, 'render_history'):
             widget.render_history()
             widget.render_comments()

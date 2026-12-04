@@ -4,13 +4,14 @@ import struct
 import threading
 import time
 from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from math import ceil
 from uuid import uuid4
 
 from PyQt5.QtCore import QEvent, QObject, QRect, QSize, Qt, QTime, QTimer, pyqtSignal
 from PyQt5.QtGui import QColor, QIcon, QImage, QPainter, QPixmap, QTextOption
-from PyQt5.QtWidgets import (QDialog, QFrame, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
+from PyQt5.QtWidgets import (QDialog, QDialogButtonBox, QFrame, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
                              QPushButton, QScrollArea, QStackedWidget, QTextEdit, QToolButton, QVBoxLayout, QWidget)
 
 from .avatars import avatar_image
@@ -26,7 +27,9 @@ PROTOCOL_VERSION = 2
 HEADER = struct.Struct('!BQ16s16s')
 STICKER_MARKER = b'\xff'
 TYPING_MARKER = b'\xfe'
-MAX_FRAME = HEADER.size + 16 + len(STICKER_MARKER) + MAX_PNG
+GROUP_MARKER = b'\xfd'
+MAX_GROUP_SIZE = 12
+MAX_FRAME = HEADER.size + 16 + len(STICKER_MARKER) + MAX_PNG + 2 + 8 * MAX_GROUP_SIZE
 
 
 def receive_frame(conn, max_size=MAX_FRAME):
@@ -91,11 +94,12 @@ class PrivateChatHandler(socketserver.BaseRequestHandler):
 
 
 class PrivateChatTransport:
-    def __init__(self, store, deliver, read_receipt=None, typing=None):
+    def __init__(self, store, deliver, read_receipt=None, typing=None, group_deliver=None):
         self.store = store
         self.deliver = deliver
         self.read_receipt = read_receipt
         self.typing = typing
+        self.group_deliver = group_deliver
         self.session = uuid4().bytes
         self.seen = OrderedDict()
         self.lock = threading.Lock()
@@ -114,7 +118,7 @@ class PrivateChatTransport:
                 return
             self.server = PrivateChatServer(self)
             self.endpoint = {'session': self.session.hex(), 'version': PROTOCOL_VERSION, 'stickers': True,
-                             'typing': self.typing is not None, 'addresses': list(
+                             'typing': self.typing is not None, 'groups': self.group_deliver is not None, 'addresses': list(
                 dict.fromkeys([*addresses, hostname, '127.0.0.1']))[:8], 'port': self.server.server_address[1]}
             threading.Thread(target=self.server.serve_forever, kwargs={'poll_interval': 0.1}, daemon=True).start()
         try:
@@ -153,18 +157,47 @@ class PrivateChatTransport:
             raise ValueError('Недопустимый размер стикера.')
         self.send_packet(user_id, message_id, STICKER_MARKER + png)
 
-    def send_packet(self, user_id, message_id, encoded):
+    def send_group(self, members, recipients, message_id, payload, *, sticker=False):
+        if self.user_id not in members or not 3 <= len(members) <= MAX_GROUP_SIZE or tuple(sorted(set(members))) != members:
+            raise ValueError('Некорректный состав беседы.')
+        if not set(recipients) <= (set(members) - {self.user_id}):
+            raise ValueError('Получатель не входит в беседу.')
+        encoded = payload if sticker else payload.encode('utf-8')
+        if not 0 < len(encoded) <= (MAX_PNG if sticker else MAX_TEXT):
+            raise ValueError('Сообщение пустое или слишком длинное.')
+        people = self.store.private_chat_people(members)
+        if len(people) != len(members):
+            raise ValueError('Один из участников беседы больше недоступен.')
+        if sticker:
+            self.store.check_sticker_access()
+        roster = bytes([len(members)]) + struct.pack('!' + 'Q' * len(members), *members)
+        body = GROUP_MARKER + roster + (STICKER_MARKER if sticker else b'') + encoded
+
+        def deliver(user_id):
+            try:
+                self.send_packet(user_id, message_id, body, group=True, sticker=sticker)
+            except (OSError, ValueError) as error:
+                return user_id, f'{people[user_id]} — {error}'
+            return user_id, ''
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            return {user_id: error for user_id, error in pool.map(deliver, sorted(recipients)) if error}
+
+    def send_packet(self, user_id, message_id, encoded, *, group=False, sticker=False):
         if self.stopped.is_set() or self.user_id is None:
             raise ValueError('Личная переписка сейчас недоступна.')
         peer, _ = self.store.private_chat_peer(user_id)
-        local, _ = self.store.private_chat_peer(self.user_id, sticker_sender=encoded.startswith(STICKER_MARKER))
+        sticker = sticker or encoded.startswith(STICKER_MARKER)
+        local, _ = self.store.private_chat_peer(self.user_id, sticker_sender=sticker)
         if local['session'] != self.endpoint['session']:
             raise ValueError('Личная переписка активна в другом сеансе TeamSync.')
         if peer.get('version') != PROTOCOL_VERSION:
             raise ValueError('Попросите сотрудника обновить и перезапустить TeamSync.')
+        if group and peer.get('groups') is not True:
+            raise ValueError('Для участия в беседе сотруднику нужно обновить и перезапустить TeamSync.')
         if encoded.startswith(TYPING_MARKER) and peer.get('typing') is not True:
             return
-        if encoded.startswith(STICKER_MARKER) and peer.get('stickers') is not True:
+        if sticker and peer.get('stickers') is not True:
             raise ValueError('Для получения стикеров сотруднику нужно обновить и перезапустить TeamSync.')
         header = HEADER.pack(PROTOCOL_VERSION, self.user_id, self.session, bytes.fromhex(peer['session']))
         body = header + message_id + encoded
@@ -191,6 +224,19 @@ class PrivateChatTransport:
         if len(body) < 16:
             raise ValueError('Недопустимый размер сообщения.')
         message_id, data = body[:16], body[16:]
+        members = None
+        if data.startswith(GROUP_MARKER):
+            if len(data) < 2 or not self.group_deliver or not 3 <= data[1] <= MAX_GROUP_SIZE:
+                raise ValueError('Некорректная беседа.')
+            count = data[1]
+            boundary = 2 + count * 8
+            if len(data) <= boundary:
+                raise ValueError('Беседа не содержит сообщения.')
+            members = struct.unpack_from('!' + 'Q' * count, data, 2)
+            if (tuple(sorted(set(members))) != members or not all(0 < member < 2**63 for member in members)
+                    or sender_id not in members or self.user_id not in members):
+                raise ValueError('Некорректный состав беседы.')
+            data = data[boundary:]
         peer, name = self.store.private_chat_peer(sender_id, sticker_sender=data.startswith(STICKER_MARKER))
         if peer.get('version') != PROTOCOL_VERSION or peer['session'] != sender_session.hex():
             raise ValueError('Сеанс отправителя изменился.')
@@ -199,7 +245,7 @@ class PrivateChatTransport:
                 self.read_receipt(self, sender_id, message_id)
             return message_id
         if data.startswith(TYPING_MARKER):
-            if data not in (TYPING_MARKER + b'\0', TYPING_MARKER + b'\1'):
+            if members or data not in (TYPING_MARKER + b'\0', TYPING_MARKER + b'\1'):
                 raise ValueError('Недопустимый статус набора.')
             if self.typing is not None:
                 self.typing(self, sender_id, bool(data[-1]))
@@ -212,12 +258,19 @@ class PrivateChatTransport:
             if len(data) > MAX_TEXT:
                 raise ValueError('Недопустимый размер сообщения.')
             content = data.decode('utf-8')
+        if members:
+            people = self.store.private_chat_people(members)
+            if len(people) != len(members):
+                raise ValueError('Один из участников беседы больше недоступен.')
         with self.lock:
             if self.stopped.is_set():
                 raise ValueError('Сеанс личной переписки закрыт.')
-            key = (sender_id, message_id)
+            key = (sender_id, message_id, members)
             if key not in self.seen:
-                self.deliver(self, sender_id, name, content, message_id)
+                if members:
+                    self.group_deliver(self, members, people, sender_id, content, message_id)
+                else:
+                    self.deliver(self, sender_id, name, content, message_id)
                 self.seen[key] = None
                 if len(self.seen) > 1024:
                     self.seen.popitem(last=False)
@@ -288,7 +341,7 @@ class MessageTimeline(QScrollArea):
         self.follow.setSingleShot(True)
         self.follow.timeout.connect(self.scroll_to_end)
 
-    def append_message(self, content, *, outgoing):
+    def append_message(self, content, *, outgoing, author=None):
         bar = self.verticalScrollBar()
         at_end = bar.value() >= bar.maximum() - 4
         row = QWidget()
@@ -300,6 +353,12 @@ class MessageTimeline(QScrollArea):
         layout = QVBoxLayout(bubble)
         layout.setContentsMargins(12, 7, 12, 7)
         layout.setSpacing(2)
+        if author:
+            label = QLabel(author)
+            label.setObjectName('PrivateChatTime')
+            label.setTextFormat(Qt.PlainText)
+            label.setWordWrap(True)
+            layout.addWidget(label)
         body = MessageSticker(content, outgoing) if isinstance(content, QImage) else MessageText(content, outgoing)
         layout.addWidget(body)
         stamp = QLabel(QTime.currentTime().toString('HH:mm'))
@@ -359,6 +418,8 @@ class PrivateConversation(QWidget):
         self.ready_receipts = []
         self.receipts_in_flight = False
         self.outgoing_stamps = {}
+        self.group_reads = {}
+        self.group_failures = {}
         self.early_read = None
         self.avatar_loading = False
         self.peer_name = name
@@ -462,7 +523,6 @@ class PrivateConversation(QWidget):
 
     def update_send(self):
         has_sticker = self.pending_sticker is not None
-        self.send_button.setText('Отправить стикер' if has_sticker else 'Отправить')
         self.send_button.setEnabled(not self.input.isReadOnly() and (has_sticker or bool(self.input.toPlainText().strip())))
 
     def set_sending(self, sending):
@@ -497,7 +557,7 @@ class PrivateChatLauncher(QPushButton):
 
     def set_unread(self, count):
         self.unread = count
-        label = 'Личные переписки'
+        label = 'Чаты'
         if count:
             label += f'. Непрочитанных сообщений: {count}'
         self.setAccessibleName(label)
@@ -526,7 +586,7 @@ class PrivateChatLauncher(QPushButton):
 
 class PrivateChatDialog(QDialog):
     unread_changed = pyqtSignal(int)
-    conversation_read = pyqtSignal('qint64')
+    conversation_read = pyqtSignal(object)
 
     def __init__(self, new_chat, parent):
         super().__init__(parent)
@@ -631,8 +691,9 @@ class PrivateChats(QObject):
     delivered = pyqtSignal(object, 'qint64', str, object, object)
     read_received = pyqtSignal(object, 'qint64', object)
     typing_received = pyqtSignal(object, 'qint64', bool)
+    group_delivered = pyqtSignal(object, object, object, 'qint64', object, object)
     unread_changed = pyqtSignal(int)
-    incoming_message = pyqtSignal('qint64', str)
+    incoming_message = pyqtSignal(object, str)
 
     def __init__(self, window):
         super().__init__(window)
@@ -647,12 +708,13 @@ class PrivateChats(QObject):
         self.delivered.connect(self.receive)
         self.read_received.connect(self.receive_receipt)
         self.typing_received.connect(self.receive_typing)
+        self.group_delivered.connect(self.receive_group)
 
     def start(self, store):
         if self.transport is not None:
             return
         transport = self.transport = PrivateChatTransport(store, self.delivered.emit, self.read_received.emit,
-                                                          self.typing_received.emit)
+                                                          self.typing_received.emit, self.group_delivered.emit)
         self.error = ''
 
         def done(_, error):
@@ -699,12 +761,71 @@ class PrivateChats(QObject):
 
     def window_dialog(self):
         if self.dialog is None:
-            self.dialog = PrivateChatDialog(lambda: self.window.open_catalog('users'), self.window)
+            self.dialog = PrivateChatDialog(self.new_chat, self.window)
             self.dialog.unread_changed.connect(self.unread_changed.emit)
             self.dialog.conversation_read.connect(self.send_receipts)
             self.dialog.peers.currentItemChanged.connect(
                 lambda item, _: self.load_avatar(item.data(Qt.UserRole)) if item is not None else None)
         return self.dialog
+
+    def new_chat(self):
+        transport = self.transport
+        dialog = self.dialog
+        if not self.ready or transport is None or dialog is None:
+            return
+
+        def loaded(people, error):
+            if self.transport is not transport or self.dialog is not dialog or not dialog.isVisible():
+                return
+            if error:
+                self.window.status.setText(str(error))
+                return
+            picker = QDialog(dialog)
+            picker.setWindowTitle('Новая переписка')
+            picker.resize(420, 440)
+            layout = QVBoxLayout(picker)
+            users = QListWidget()
+            users.setAccessibleName('Участники переписки')
+            for user_id, name in people.items():
+                if user_id != transport.user_id:
+                    item = QListWidgetItem(name, users)
+                    item.setData(Qt.UserRole, user_id)
+                    item.setCheckState(Qt.Unchecked)
+            layout.addWidget(users)
+            actions = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+            create = actions.button(QDialogButtonBox.Ok)
+            create.setText('Открыть')
+            actions.button(QDialogButtonBox.Cancel).setText('Отмена')
+            actions.accepted.connect(picker.accept)
+            actions.rejected.connect(picker.reject)
+            layout.addWidget(actions)
+
+            def selected():
+                return [users.item(row).data(Qt.UserRole) for row in range(users.count())
+                        if users.item(row).checkState() == Qt.Checked]
+
+            def enable_open():
+                create.setEnabled(0 < len(selected()) < MAX_GROUP_SIZE)
+
+            users.itemChanged.connect(enable_open)
+            enable_open()
+            accepted = picker.exec_() == QDialog.Accepted
+            peers = selected()
+            picker.deleteLater()
+            if not accepted or self.transport is not transport or self.dialog is not dialog:
+                return
+            if len(peers) == 1:
+                self.open(peers[0], people[peers[0]])
+            elif 1 < len(peers) < MAX_GROUP_SIZE:
+                members = tuple(sorted([transport.user_id, *peers]))
+                self.group_conversation(members, people)
+                dialog.show_conversation(members)
+
+        self.window.work(transport.store.private_chat_people, loaded)
+
+    def group_conversation(self, members, people):
+        name = ', '.join(people[member] for member in members if member != self.transport.user_id)
+        return self.conversation(members, 'Беседа · ' + name)
 
     def conversation(self, user_id, name):
         dialog = self.window_dialog()
@@ -720,7 +841,7 @@ class PrivateChats(QObject):
 
     def load_avatar(self, user_id):
         dialog, store = self.dialog, self.window.store
-        if dialog is None or store is None:
+        if dialog is None or store is None or isinstance(user_id, tuple):
             return
         chat = dialog.conversations[user_id]
         if chat.avatar_loading:
@@ -736,7 +857,7 @@ class PrivateChats(QObject):
         self.window.work(lambda: store.employee_profile(user_id), done, background=True)
 
     def typing_target(self, user_id):
-        if self.ready and self.transport:
+        if self.ready and self.transport and not isinstance(user_id, tuple):
             return partial(self.transport.send_typing, user_id)
         return None
 
@@ -767,11 +888,20 @@ class PrivateChats(QObject):
         if self.transport is transport and not self.window.access_restricted:
             chat = self.conversation(user_id, name)
             chat.typing.show_people(())
-            chat.pending_receipts.append(message_id)
+            chat.pending_receipts.append((user_id, message_id))
             self.dialog.mark_unread(user_id)
             chat.timeline.append_message(content, outgoing=False)
             QTimer.singleShot(0, self.dialog.mark_current_read)
             self.incoming_message.emit(user_id, name)
+
+    def receive_group(self, transport, members, people, user_id, content, message_id):
+        if self.transport is transport and not self.window.access_restricted:
+            chat = self.group_conversation(members, people)
+            chat.pending_receipts.append((user_id, message_id))
+            self.dialog.mark_unread(members)
+            chat.timeline.append_message(content, outgoing=False, author=people[user_id])
+            QTimer.singleShot(0, self.dialog.mark_current_read)
+            self.incoming_message.emit(members, chat.peer_name)
 
     def send_receipts(self, user_id):
         chat = self.dialog.conversations[user_id]
@@ -788,12 +918,13 @@ class PrivateChats(QObject):
         chat.receipts_in_flight = True
 
         def deliver():
-            for index, message_id in enumerate(messages):
+            failed = []
+            for peer_id, message_id in messages:
                 try:
-                    transport.send_receipt(user_id, message_id)
+                    transport.send_receipt(peer_id, message_id)
                 except (OSError, ValueError):
-                    return messages[index:]
-            return []
+                    failed.append((peer_id, message_id))
+            return failed
 
         def done(remaining, error):
             if self.transport is not transport:
@@ -816,6 +947,14 @@ class PrivateChats(QObject):
     def receive_receipt(self, transport, user_id, message_id):
         if self.transport is not transport or not self.dialog or self.window.access_restricted:
             return
+        for key, group in self.dialog.conversations.items():
+            if isinstance(key, tuple) and message_id in group.group_reads and user_id in key:
+                read_by = group.group_reads[message_id]
+                read_by.add(user_id)
+                stamp = group.outgoing_stamps.get(message_id)
+                if stamp is not None and message_id not in group.group_failures:
+                    self.mark_stamp(stamp, read_by.issuperset(set(key) - {transport.user_id}))
+                return
         chat = self.dialog.conversations.get(user_id)
         if not chat:
             return
@@ -855,6 +994,7 @@ class PrivateChats(QObject):
                 chat.status.setText(str(error))
             else:
                 chat.preview_sticker(*result)
+                chat.input.setFocus()
                 chat.status.clear()
 
         self.window.work(prepare, done)
@@ -873,6 +1013,9 @@ class PrivateChats(QObject):
         if not chat.retry or chat.retry[0] != payload:
             chat.retry = payload, uuid4().bytes
         message_id = chat.retry[1]
+        if isinstance(user_id, tuple):
+            self.send_group(user_id, chat, payload, sticker, message_id)
+            return
         chat.typing_publisher.clear()
         chat.set_sending(True)
         chat.status.setText('Отправка…')
@@ -900,3 +1043,45 @@ class PrivateChats(QObject):
 
         deliver = transport.send_sticker if sticker else transport.send
         self.window.work(lambda: deliver(user_id, message_id, payload), done)
+
+    def send_group(self, members, chat, payload, sticker, message_id):
+        transport = self.transport
+        recipients = set(members) - {transport.user_id}
+        pending = chat.group_failures.get(message_id, recipients)
+        read_by = chat.group_reads.setdefault(message_id, set())
+        chat.set_sending(True)
+        chat.status.setText('Отправка участникам беседы…')
+
+        def done(failed, error):
+            if self.transport is not transport:
+                return
+            chat.set_sending(False)
+            if error:
+                if isinstance(error, StickerRestricted):
+                    chat.retry = None
+                    chat.clear_sticker()
+                chat.status.setText(str(error))
+                return
+            if failed:
+                chat.group_failures[message_id] = set(failed)
+            else:
+                chat.group_failures.pop(message_id, None)
+            delivered = len(recipients) - len(failed)
+            stamp = chat.outgoing_stamps.get(message_id)
+            if delivered and stamp is None:
+                stamp = chat.timeline.append_message(sticker[1] if sticker else payload, outgoing=True)
+                chat.outgoing_stamps[message_id] = stamp
+            if failed:
+                if stamp is not None:
+                    stamp.setToolTip(f'Доставлено {delivered} из {len(recipients)}')
+                chat.status.setText('\n'.join([*failed.values(), 'Повторите отправку для оставшихся участников.']))
+                return
+            self.mark_stamp(stamp, read_by.issuperset(recipients))
+            if sticker:
+                chat.clear_sticker()
+            else:
+                chat.input.clear()
+            chat.status.clear()
+            chat.retry = None
+
+        self.window.work(lambda: transport.send_group(members, pending, message_id, payload, sticker=sticker is not None), done)
