@@ -1,11 +1,12 @@
 import uuid
 
-from PyQt5.QtCore import QRectF, Qt, QTimer
-from PyQt5.QtGui import QColor, QPainter
+from PyQt5.QtCore import QEvent, QRectF, Qt, QTimer
+from PyQt5.QtGui import QColor, QPainter, QTextTable
 from PyQt5.QtWidgets import QBoxLayout, QLabel, QPushButton, QScrollArea, QTextBrowser, QVBoxLayout, QWidget
 
 from . import redmine
 from .avatars import avatar_resources
+from .messenger import message_context_menu, show_message_readers
 from .people import open_employee_profile
 from .presentation import comments_html, date_text
 from .store import AccessDenied
@@ -46,13 +47,16 @@ def ti_page(tabs, title, content):
 
 
 class TiDiscussion(QWidget):
-    def __init__(self, window, board_id, issue_id):
+    def __init__(self, window, board_id, issue_id, *, comment_id=None):
         super().__init__()
         self.window, self.store = window, window.store
         self.thread = board_id, issue_id
         self.active = True
         self.loading = self.sending = self.ready = False
         self.messages, self.avatars = [], {}
+        self.message_frames, self.message_tables = [], {}
+        self.comment_id = comment_id
+        self.reading = False
         self.retry = None
 
         layout = QVBoxLayout(self)
@@ -62,6 +66,9 @@ class TiDiscussion(QWidget):
         self.timeline.setOpenLinks(False)
         self.timeline.setOpenExternalLinks(False)
         self.timeline.anchorClicked.connect(self.open_profile)
+        self.timeline.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.timeline.customContextMenuRequested.connect(
+            lambda position: message_context_menu(self.timeline, position, self.message_tables, self.show_readers))
         layout.addWidget(self.timeline, 1)
         self.editor = MessageEdit()
         self.editor.setAccessibleName('Сообщение по ТИ')
@@ -78,17 +85,28 @@ class TiDiscussion(QWidget):
         layout.addWidget(self.send_button)
         self.editor.textChanged.connect(self.update_controls)
         self.update_controls()
+        self.read_timer = QTimer(self)
+        self.read_timer.setSingleShot(True)
+        self.read_timer.timeout.connect(self.mark_visible_read)
+        self.timeline.verticalScrollBar().valueChanged.connect(lambda _: self.read_timer.start(0))
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.poll)
         self.timer.start(5000)
 
     def showEvent(self, event):
         super().showEvent(event)
+        self.timeline.window().installEventFilter(self)
         self.poll()
+
+    def eventFilter(self, watched, event):
+        if event.type() == QEvent.WindowActivate:
+            self.read_timer.start(0)
+        return super().eventFilter(watched, event)
 
     def stop(self):
         self.active = False
         self.timer.stop()
+        self.read_timer.stop()
 
     def work(self, fn, done):
         def finish(result, error):
@@ -109,6 +127,8 @@ class TiDiscussion(QWidget):
             self.ready = False
             self.messages.clear()
             self.avatars.clear()
+            self.message_frames.clear()
+            self.message_tables.clear()
             self.timeline.clear()
             self.editor.set_mention_users([])
         self.status.setText(str(error) or 'Обсуждение временно недоступно.')
@@ -135,13 +155,71 @@ class TiDiscussion(QWidget):
                 sources = avatar_resources(self.timeline.document(), self.avatars)
                 self.timeline.setHtml(comments_html(self.messages, self.store.login, timezone=self.window.timezone,
                                                     avatar_sources=sources))
+                frames = (frame for frame in self.timeline.document().rootFrame().childFrames()
+                          if isinstance(frame, QTextTable))
+                self.message_frames = list(zip(frames, self.messages))
+                self.message_tables = {frame.firstPosition(): entry['id'] for frame, entry in self.message_frames}
+                if self.comment_id is not None:
+                    layout = self.timeline.document().documentLayout()
+                    target = next((frame for frame, entry in self.message_frames if entry['id'] == self.comment_id), None)
+                    if target is not None:
+                        position = int(layout.frameBoundingRect(target).top())
+                        at_end = False
+                    self.comment_id = None
                 bar.setValue(bar.maximum() if at_end else position)
             self.ready = True
             if not self.retry:
                 self.status.clear()
             self.update_controls()
+            self.read_timer.start(0)
 
         self.work(lambda: self.store.ti_discussion(*self.thread, after=after, include_mentions=True), done)
+
+    def mark_visible_read(self):
+        dialog = self.timeline.window()
+        if (not self.active or not self.ready or self.reading or not self.isVisible()
+                or not dialog.isActiveWindow() or dialog.isMinimized()):
+            return
+        top = self.timeline.verticalScrollBar().value()
+        bottom = top + self.timeline.viewport().height()
+        layout = self.timeline.document().documentLayout()
+        visible = []
+        for frame, entry in self.message_frames:
+            if entry['seen'] or entry['login'] == self.store.login:
+                continue
+            bounds = layout.frameBoundingRect(frame)
+            if bounds.top() >= bottom:
+                break
+            overlap = min(bottom, bounds.bottom()) - max(top, bounds.top())
+            if bounds.height() > 0 and overlap >= min(32, bounds.height()):
+                visible.append(entry)
+        if not visible:
+            return
+        self.reading = True
+        ids = [entry['id'] for entry in visible]
+
+        def done(_result, error):
+            self.reading = False
+            if isinstance(error, AccessDenied):
+                self.show_error(error)
+            elif not error:
+                for entry in visible:
+                    entry['seen'] = True
+                self.window.notifications.refresh_after_read()
+                self.read_timer.start(0)
+
+        self.work(lambda: self.store.mark_ti_comments_read(*self.thread, ids), done)
+
+    def show_readers(self, comment_id):
+        def done(names, error):
+            if not self.isVisible():
+                return
+            if error:
+                self.show_error(error)
+            else:
+                show_message_readers(self, names)
+
+        self.work(lambda: self.store.ti_comment_readers(*self.thread, comment_id), done)
 
     def send(self):
         text = self.editor.toPlainText().strip()

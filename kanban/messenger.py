@@ -20,6 +20,38 @@ class StickerTimeline(QTextBrowser):
         return None
 
 
+def message_context_menu(timeline, position, message_tables, show_readers):
+    table = timeline.cursorForPosition(position).currentTable()
+    message_id = message_tables.get(table.firstPosition()) if table else None
+    menu = timeline.createStandardContextMenu(position)
+    if message_id is not None:
+        action = menu.actions()[0] if menu.actions() else None
+        menu.insertSeparator(action)
+        readers = QAction('Кто прочитал…', menu)
+        readers.triggered.connect(lambda: show_readers(message_id))
+        menu.insertAction(menu.actions()[0], readers)
+    menu.exec_(timeline.viewport().mapToGlobal(position))
+    menu.deleteLater()
+
+
+def show_message_readers(owner, names):
+    dialog = QDialog(owner)
+    dialog.setWindowTitle('Прочитали сообщение')
+    layout = QVBoxLayout(dialog)
+    if names:
+        listing = QListWidget()
+        listing.addItems(names)
+        layout.addWidget(listing)
+    else:
+        layout.addWidget(QLabel('Пока никто не прочитал сообщение.'))
+    actions = QDialogButtonBox()
+    close = actions.addButton('Закрыть', QDialogButtonBox.RejectRole)
+    close.clicked.connect(dialog.reject)
+    layout.addWidget(actions)
+    dialog.exec_()
+    dialog.deleteLater()
+
+
 class ChatBubble(QPushButton):
     def __init__(self, parent):
         super().__init__(parent)
@@ -283,17 +315,7 @@ class Messenger(QWidget):
             QTimer.singleShot(0, self.end)
 
     def message_menu(self, position):
-        table = self.timeline.cursorForPosition(position).currentTable()
-        message_id = self.message_tables.get(table.firstPosition()) if table else None
-        menu = self.timeline.createStandardContextMenu(position)
-        if message_id is not None:
-            action = menu.actions()[0] if menu.actions() else None
-            menu.insertSeparator(action)
-            readers = QAction('Кто прочитал…', menu)
-            readers.triggered.connect(lambda: self.show_readers(message_id))
-            menu.insertAction(menu.actions()[0], readers)
-        menu.exec_(self.timeline.viewport().mapToGlobal(position))
-        menu.deleteLater()
+        message_context_menu(self.timeline, position, self.message_tables, self.show_readers)
 
     def show_readers(self, message_id):
         store = self.window.store
@@ -306,21 +328,7 @@ class Messenger(QWidget):
             if error:
                 self.status.setText(str(error))
                 return
-            dialog = QDialog(self)
-            dialog.setWindowTitle('Прочитали сообщение')
-            layout = QVBoxLayout(dialog)
-            if names:
-                listing = QListWidget()
-                listing.addItems(names)
-                layout.addWidget(listing)
-            else:
-                layout.addWidget(QLabel('Пока никто не прочитал сообщение.'))
-            actions = QDialogButtonBox()
-            close = actions.addButton('Закрыть', QDialogButtonBox.RejectRole)
-            close.clicked.connect(dialog.reject)
-            layout.addWidget(actions)
-            dialog.exec_()
-            dialog.deleteLater()
+            show_message_readers(self, names)
 
         self.window.work(lambda: store.team_message_readers(self.board_id, message_id), done)
 

@@ -98,6 +98,9 @@ CREATE TABLE IF NOT EXISTS ti_mention_notifications(
     id INTEGER PRIMARY KEY AUTOINCREMENT, comment_id INTEGER NOT NULL REFERENCES ti_comments(id),
     user_id INTEGER NOT NULL REFERENCES users(id), UNIQUE(comment_id,user_id));
 CREATE INDEX IF NOT EXISTS ti_mention_notifications_user ON ti_mention_notifications(user_id,id);
+CREATE TABLE IF NOT EXISTS ti_comment_reads(
+    comment_id INTEGER NOT NULL REFERENCES ti_comments(id),
+    user_id INTEGER NOT NULL REFERENCES users(id), PRIMARY KEY(comment_id,user_id));
 CREATE INDEX IF NOT EXISTS task_board_column ON tasks(board_id,archived,column_id,position);
 CREATE INDEX IF NOT EXISTS task_due ON tasks(due_date);
 CREATE INDEX IF NOT EXISTS history_task ON task_history(task_id,id);
@@ -1275,12 +1278,13 @@ class Store:
                 ' ORDER BY n.id', {'uid': actor['id'], 'role': actor['role']})]
             ti.extend(dict(row) for row in c.execute(
                 """SELECT n.id,m.board_id,m.issue_id AS ti_issue_id,m.created_at,
-                          b.name AS board_name,r.title AS label,u.display_name AS author,
+                          b.name AS board_name,r.title AS label,u.display_name AS author,m.id AS comment_id,
                           'ti_mention' AS source
                    FROM ti_mention_notifications n JOIN ti_comments m ON m.id=n.comment_id
                    JOIN users u ON u.id=m.user_id JOIN boards b ON b.id=m.board_id
                    JOIN redmine_links r ON r.board_id=m.board_id AND r.issue_id=m.issue_id
                    WHERE n.user_id=:uid AND b.archived=0 AND (""" + self.board_visibility() + ')'
+                ' AND NOT EXISTS (SELECT 1 FROM ti_comment_reads seen WHERE seen.comment_id=m.id AND seen.user_id=:uid)'
                 " AND NOT EXISTS (SELECT 1 FROM settings WHERE key='notice_read:ti_mention:' || :uid || ':' || n.id)"
                 ' ORDER BY n.id', {'uid': actor['id'], 'role': actor['role']}))
             unread = ("m.user_id<>:uid AND m.id>COALESCE((SELECT CAST(value AS INTEGER) "
@@ -1996,9 +2000,10 @@ class Store:
             c.execute('BEGIN')
             actor = self.require_ti_discussion(c, board_id, issue_id)
             args = (board_id, issue_id, after)
-            messages = [dict(row) for row in c.execute('''SELECT m.*,u.login,u.display_name AS author
+            messages = [dict(row) for row in c.execute('''SELECT m.*,u.login,u.display_name AS author,
+                EXISTS(SELECT 1 FROM ti_comment_reads seen WHERE seen.comment_id=m.id AND seen.user_id=?) AS seen
                 FROM ti_comments m JOIN users u ON u.id=m.user_id
-                WHERE m.board_id=? AND m.issue_id=? AND m.id>? ORDER BY m.id''', args)]
+                WHERE m.board_id=? AND m.issue_id=? AND m.id>? ORDER BY m.id''', (actor['id'], *args))]
             avatars = dict(c.execute(AVATAR_IMAGES +
                                      '(SELECT user_id FROM ti_comments WHERE board_id=? AND issue_id=? AND id>?)',
                                      args)) if messages else {}
@@ -2006,6 +2011,28 @@ class Store:
                 users = [dict(row) for row in self.ti_discussion_users_in(c, board_id, actor['id'])]
                 return messages, avatars, users
             return messages, avatars
+
+    def mark_ti_comments_read(self, board_id, issue_id, comment_ids):
+        with self.exclusive(), self.connection() as c:
+            c.execute('BEGIN IMMEDIATE')
+            actor = self.require_ti_discussion(c, board_id, issue_id)
+            uid = actor['id']
+            c.executemany('''INSERT OR IGNORE INTO ti_comment_reads(comment_id,user_id)
+                             SELECT id,? FROM ti_comments WHERE board_id=? AND issue_id=? AND id=? AND user_id<>?''',
+                          ((uid, board_id, issue_id, comment_id, uid) for comment_id in comment_ids))
+            c.commit()
+
+    def ti_comment_readers(self, board_id, issue_id, comment_id):
+        with self.connection() as c:
+            c.execute('BEGIN')
+            self.require_ti_discussion(c, board_id, issue_id)
+            if not c.execute('SELECT 1 FROM ti_comments WHERE board_id=? AND issue_id=? AND id=?',
+                             (board_id, issue_id, comment_id)).fetchone():
+                raise AccessDenied('Сообщение недоступно в этом обсуждении.')
+            return [row['display_name'] for row in c.execute(
+                '''SELECT u.display_name FROM ti_comment_reads seen JOIN users u ON u.id=seen.user_id
+                   JOIN boards b ON b.id=? WHERE seen.comment_id=? AND u.restricted=0 AND ('''
+                + self.board_visibility('u.id', 'u.role') + ') ORDER BY u.display_name,u.id', (board_id, comment_id))]
 
     def add_ti_comment(self, board_id, issue_id, text, request_id=None):
         text = text.strip()

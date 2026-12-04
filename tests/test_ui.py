@@ -783,14 +783,18 @@ assert window.isVisible()
         self.assertEqual(w.board_id, board)
         self.assertEqual(len(employee.notification_snapshot(0)['ti']), 1)
 
-    def test_ti_mention_notification_opens_discussion_and_can_be_marked_read(self):
+    def test_ti_mention_opens_at_message_marks_visible_read_and_shows_readers(self):
+        from PyQt5.QtWidgets import QListWidget, QMenu
         from kanban.ti_details import TiDiscussion
 
         colleague = Store(self.store.folder, 'colleague')
         board = self.store.board_action('Разработка / Релиз', column_names=['Проект ТИ'])
         self.grant_all(board)
         self.store.link_redmine_issue(board, 42, 'Документ', 'Проект ТИ', 'Проект ТИ')
-        self.store.add_ti_comment(board, 42, '@colleague проверьте срок')
+        first = self.store.add_ti_comment(board, 42, '@colleague проверьте срок')
+        for index in range(12):
+            self.store.add_ti_comment(board, 42, f'Промежуточное сообщение {index}')
+        last = self.store.add_ti_comment(board, 42, '@colleague проверьте другой срок')
         with patch('kanban.ui.Store', return_value=colleague):
             window = MainWindow(str(self.store.folder))
             self.windows.append(window)
@@ -801,28 +805,40 @@ assert window.isVisible()
 
         def inspect(dialog):
             dialog.show()
-            if dialog.findChild(TiDiscussion) is not None:
+            dialog.activateWindow()
+            if dialog.windowTitle() == 'Прочитали сообщение':
+                readers = dialog.findChild(QListWidget)
+                self.assertEqual([readers.item(index).text() for index in range(readers.count())],
+                                 [colleague.profile()['display_name']])
+                checked.append(True)
+            elif dialog.findChild(TiDiscussion) is not None:
                 page = dialog.findChild(TiDiscussion)
                 self.assertIs(dialog.findChild(QTabWidget, 'TiDetailTabs').currentWidget(), page)
-                wait_for(lambda: 'проверьте срок' in page.timeline.toPlainText())
-                checked.append(True)
+                wait_for(lambda: window.notification_button.text() == '1')
+                self.assertEqual([event['comment_id'] for event in colleague.notification_snapshot(0)['ti']], [last])
+                cursor = page.timeline.document().find('проверьте срок')
+                position = page.timeline.cursorRect(cursor).center()
+
+                def menu_exec(menu, _position):
+                    next(action for action in menu.actions() if action.text() == 'Кто прочитал…').trigger()
+
+                with patch.object(QMenu, 'exec_', new=menu_exec):
+                    page.timeline.customContextMenuRequested.emit(position)
+                    wait_for(lambda: bool(checked))
             else:
-                wait_for(lambda: notices.inbox.count() == 1)
-                self.assertIn('упомянул(а) вас', notices.inbox.item(0).text())
+                wait_for(lambda: notices.inbox.count() == 2)
+                item = next(notices.inbox.item(index) for index in range(notices.inbox.count())
+                            if notices.inbox.item(index).data(Qt.UserRole)[2] == first)
+                self.assertIn('упомянул(а) вас', item.text())
+                notices.inbox.setCurrentItem(item)
                 self.assertEqual(notices.open_ti_button.text(), 'Открыть обсуждение')
-                if checked:
-                    notices.read_button.click()
-                    wait_for(lambda: notices.inbox.count() == 0 and not window.notification_button.text())
-                else:
-                    notices.open_ti_button.click()
+                notices.open_ti_button.click()
             return dialog.result()
 
         with patch.object(QDialog, 'exec_', new=inspect):
             window.open_notifications()
             wait_for(lambda: bool(checked) and not window.jobs)
-            self.assertEqual(len(colleague.notification_snapshot(0)['ti']), 1)
-            window.open_notifications()
-        self.assertEqual(colleague.notification_snapshot(0)['ti'], [])
+        self.assertEqual([event['comment_id'] for event in colleague.notification_snapshot(0)['ti']], [last])
 
     def test_task_notification_opens_card_and_keeps_existing_draft(self):
         employee = Store(self.store.folder, 'colleague')

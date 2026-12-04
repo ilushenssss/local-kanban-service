@@ -267,13 +267,14 @@ class Notifications(QObject):
         self.inbox = None
         dialog.deleteLater()
         if selected:
-            source, (task_id, target_id) = selected[0]
+            source, (task_id, target_id, *comment) = selected[0]
             if source == 'join':
                 self.window.show_join_notification(target_id)
             elif source in ('ti', 'ti_mention'):
                 target = {'issue_id': task_id, 'board_id': target_id}
                 if source == 'ti_mention':
                     target['discussion'] = True
+                    target['comment_id'] = comment[0]
                 self.window.open_board_ti(target)
             elif task_id is not None:
                 self.window.show_task_notification(task_id)
@@ -307,7 +308,6 @@ class Notifications(QObject):
                     self.read_error = 'Не удалось отметить уведомление прочитанным. Повторите попытку.'
                     self.inbox_status.setText(self.read_error)
             else:
-                self.read_revision += 1
                 if self.inbox is not None:
                     for row in range(self.inbox.count()):
                         if self.inbox.item(row).data(Qt.UserRole + 1) == (source, notification_id):
@@ -317,11 +317,15 @@ class Notifications(QObject):
                     self.pending = [m for m in self.pending if m['id'] != notification_id]
                 elif source == 'task':
                     self.task_pending = [e for e in self.task_pending if e['id'] != notification_id]
-                self.poll()
+                self.refresh_after_read()
             if self.inbox is not None:
                 self.update_read_button()
 
         self.window.work(lambda: store.mark_notification_read(source, notification_id), done)
+
+    def refresh_after_read(self):
+        self.read_revision += 1
+        self.poll()
 
     def fill_inbox(self, events, error=None):
         rows = []
@@ -337,7 +341,10 @@ class Notifications(QObject):
             if 'ti_issue_id' in event:
                 stamp = date_text(event['created_at'], True, self.window.timezone)
                 text = f"{event['board_name']} · {stamp}\n{ti_notification_message(event)}"
-                rows.append(((event.get('source', 'ti'), event['id']), text, (event['ti_issue_id'], event['board_id'])))
+                target = (event['ti_issue_id'], event['board_id'])
+                if event.get('source') == 'ti_mention':
+                    target += (event['comment_id'],)
+                rows.append(((event.get('source', 'ti'), event['id']), text, target))
                 continue
             if 'task_id' in event:
                 summary = task_notification_text(event, self.window.store.login)
@@ -498,6 +505,7 @@ class Notifications(QObject):
         self.last_ti = {'issue_id': last['ti_issue_id'], 'board_id': last['board_id']}
         if last.get('source') == 'ti_mention':
             self.last_ti['discussion'] = True
+            self.last_ti['comment_id'] = last['comment_id']
         self.last_private = self.last_join = self.last_task = self.last_board = None
         self.show_desktop_notification(f"TeamSync · {last['board_name']}", ti_notification_message(last))
 

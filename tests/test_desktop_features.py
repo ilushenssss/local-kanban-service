@@ -66,7 +66,7 @@ class DesktopFeaturesTest(unittest.TestCase):
         n = self.notifications
         n.available = False
         self.window.showMinimized()
-        mention = {'id': 1, 'source': 'ti_mention', 'ti_issue_id': 42, 'board_id': 1, 'label': 'ТИ-42',
+        mention = {'id': 1, 'source': 'ti_mention', 'ti_issue_id': 42, 'board_id': 1, 'label': 'ТИ-42', 'comment_id': 10,
                    'author': 'Автор', 'board_name': 'Проект', 'created_at': '2026-12-04T10:00:00Z'}
         with patch('kanban.notifications.WINDOWS_TASKBAR', True), patch(
                 'kanban.notifications.QApplication.applicationState', return_value=Qt.ApplicationInactive) as state, patch(

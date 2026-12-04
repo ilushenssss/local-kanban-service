@@ -4357,6 +4357,7 @@ class MainWindow(QMainWindow, Async):
         task = {'board_id': target['board_id'], 'redmine_id': target['issue_id']}
         if target.get('discussion'):
             task['discussion'] = True
+            task['comment_id'] = target.get('comment_id')
         self.show_redmine_task(task)
 
     def related_identification(self, number, board_id):
@@ -4829,7 +4830,7 @@ class MainWindow(QMainWindow, Async):
             if not current.get('uot_tasks'):
                 uot_layout.addWidget(ti_text('Нет доступных связанных задач УОТ.', 'Muted'))
 
-            discussion_page = TiDiscussion(self, current['board_id'], current['issue_id'])
+            discussion_page = TiDiscussion(self, current['board_id'], current['issue_id'], comment_id=task.get('comment_id'))
             tabs.addTab(discussion_page, 'Обсуждение')
             if task.get('discussion'):
                 tabs.setCurrentWidget(discussion_page)

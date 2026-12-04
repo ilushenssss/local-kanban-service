@@ -675,6 +675,34 @@ class StoreTest(unittest.TestCase):
         bob.mark_notification_read('ti_mention', event['id'])
         self.assertEqual(bob.notification_snapshot(0)['ti'], [])
 
+    def test_ti_comment_read_marks_only_seen_mentions_and_lists_allowed_readers(self):
+        board = self.s.board_action('Проект / Релиз', column_names=['Проект ТИ'])
+        for issue in (42, 43):
+            self.s.link_redmine_issue(board, issue, 'Документ', 'Проект ТИ', 'Проект ТИ')
+        bob = Store(self.s.folder, 'bob')
+        colleague_id = add_active_user(self.s, 'reader', 'Коллега')
+        colleague = Store(self.s.folder, 'reader')
+        self.s.set_board_access(board, [bob.profile()['id'], colleague_id], self.s.profile()['id'])
+        first = self.s.add_ti_comment(board, 42, '@bob Первый')
+        second = self.s.add_ti_comment(board, 42, '@bob Второй')
+        other = self.s.add_ti_comment(board, 43, '@bob Другой')
+        bob.mark_ti_comments_read(board, 42, [first, other])
+        bob.mark_ti_comments_read(board, 42, [first])
+        self.s.mark_ti_comments_read(board, 42, [first])
+        colleague.mark_ti_comments_read(board, 42, [first])
+        self.assertEqual([entry['comment_id'] for entry in bob.notification_snapshot(0)['ti']], [second, other])
+        self.assertEqual([entry['seen'] for entry in bob.ti_discussion(board, 42)[0]], [1, 0])
+        self.assertCountEqual(self.s.ti_comment_readers(board, 42, first), ['bob', 'Коллега'])
+        self.assertEqual(self.s.ti_comment_readers(board, 42, second), [])
+        with self.assertRaises(AccessDenied):
+            bob.ti_comment_readers(board, 43, first)
+        self.s.set_board_access(board, [bob.profile()['id']], self.s.profile()['id'])
+        self.assertEqual(bob.ti_comment_readers(board, 42, first), ['bob'])
+        with self.assertRaises(AccessDenied):
+            colleague.mark_ti_comments_read(board, 42, [second])
+        with self.assertRaises(AccessDenied):
+            colleague.ti_comment_readers(board, 42, first)
+
     def test_ti_status_write_checks_board_rights_and_rejects_a_stale_status(self):
         url = 'https://redmine.example.test'
         self.s.set_redmine_settings(url, {'Утверждено': 'ТИ открыто'})
