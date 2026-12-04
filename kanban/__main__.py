@@ -1,9 +1,10 @@
 import logging
+import os
 from pathlib import Path
 import sys
 import tempfile
 from PyQt5.QtWidgets import QApplication
-from PyQt5.QtCore import QLocale, QTranslator, QLibraryInfo
+from PyQt5.QtCore import QIODevice, QLibraryInfo, QLocale, QSaveFile, QTranslator
 from PyQt5.QtGui import QIcon
 from .ui import MainWindow
 from .theme import apply_theme, theme_settings
@@ -25,6 +26,25 @@ def configure_windows_taskbar():
         logging.exception('Could not set TeamSync taskbar identity')
 
 
+def application_icon(assets):
+    source = assets / 'teamsync.ico'
+    icon_path = source
+    if sys.platform == 'win32' and (app_data := os.environ.get('LOCALAPPDATA')):
+        local = Path(app_data) / 'TeamSync' / source.name
+        try:
+            data = source.read_bytes()
+            if not local.is_file() or local.read_bytes() != data:
+                local.parent.mkdir(exist_ok=True)
+                output = QSaveFile(str(local))
+                if not output.open(QIODevice.WriteOnly) or output.write(data) != len(data) or not output.commit():
+                    raise OSError(output.errorString())
+            icon_path = local
+        except OSError:
+            logging.exception('Could not prepare the local TeamSync icon')
+    icon = QIcon(str(icon_path))
+    return QIcon(str(assets / 'teamsync-logo.png')) if icon.pixmap(32, 32).isNull() else icon
+
+
 def main():
     logging.basicConfig(filename=str(Path(tempfile.gettempdir()) / 'kanban-errors.log'), level=logging.ERROR)
     configure_windows_taskbar()
@@ -40,9 +60,7 @@ def main():
         app.installTranslator(translator)
     app.setApplicationName('TeamSync')
     app.setOrganizationName('TeamSync')
-    assets = base / 'kanban' / 'assets'
-    icon_path = assets / 'teamsync.ico'
-    icon = QIcon(str(icon_path if icon_path.is_file() else assets / 'teamsync-logo.png'))
+    icon = application_icon(base / 'kanban' / 'assets')
     app.setWindowIcon(icon)
     app.setStyle('Fusion')
     apply_theme(app, theme_settings().value('dark', False, type=bool))

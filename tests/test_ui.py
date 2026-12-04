@@ -195,8 +195,10 @@ class UITest(unittest.TestCase):
         startup = """
 import sys
 import ctypes
+import os
 from importlib.abc import MetaPathFinder
 from runpy import run_path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 
 class MissingQtSvg(MetaPathFinder):
@@ -211,6 +213,7 @@ from kanban import __main__ as startup_module
 from kanban.__main__ import QApplication, MainWindow, apply_theme
 from kanban.theme import symbol_icon
 from PyQt5.QtCore import QThreadPool
+from PyQt5.QtGui import QIcon
 
 app = QApplication([])
 windows = []
@@ -228,13 +231,25 @@ def create_window(*args, **kwargs):
 
 windows_sys = SimpleNamespace(platform='win32', argv=sys.argv, excepthook=sys.excepthook)
 windll = SimpleNamespace(shell32=SimpleNamespace(SetCurrentProcessExplicitAppUserModelID=set_app_id))
-with patch.object(startup_module, 'sys', windows_sys), patch.object(ctypes, 'windll', windll, create=True), patch.object(
-        startup_module, 'QApplication', side_effect=create_app), patch.object(
-        startup_module, 'MainWindow', side_effect=create_window), patch.object(QApplication, 'exec_', return_value=0):
-    try:
-        run_path('main.pyw', run_name='__main__')
-    except SystemExit as result:
-        assert result.code == 0
+assets = Path('kanban/assets')
+with TemporaryDirectory() as folder:
+    with patch.dict(os.environ, {'LOCALAPPDATA': folder}), patch.object(
+            startup_module, 'sys', windows_sys), patch.object(ctypes, 'windll', windll, create=True), patch.object(
+            startup_module, 'QApplication', side_effect=create_app), patch.object(
+            startup_module, 'MainWindow', side_effect=create_window), patch.object(QApplication, 'exec_', return_value=0):
+        try:
+            run_path('main.pyw', run_name='__main__')
+        except SystemExit as result:
+            assert result.code == 0
+    assert (Path(folder) / 'TeamSync' / 'teamsync.ico').read_bytes() == (assets / 'teamsync.ico').read_bytes()
+    broken = Path(folder) / 'broken'
+    broken.mkdir()
+    (broken / 'teamsync.ico').write_bytes(b'invalid')
+    (broken / 'teamsync-logo.png').write_bytes((assets / 'teamsync-logo.png').read_bytes())
+    with patch.dict(os.environ, {'LOCALAPPDATA': ''}):
+        fallback = startup_module.application_icon(broken).pixmap(32, 32).toImage()
+    assert not fallback.isNull()
+    assert fallback == QIcon(str(broken / 'teamsync-logo.png')).pixmap(32, 32).toImage()
 window, = windows
 assert not window.windowIcon().pixmap(32, 32).isNull()
 icons = list(Path('kanban/assets/controls/template').glob('*.png'))
