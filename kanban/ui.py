@@ -1725,8 +1725,6 @@ class MainWindow(QMainWindow, Async):
         self.uot_info.setTextFormat(Qt.PlainText)
         self.uot_info.setWordWrap(True)
         uot_header.addWidget(self.uot_info, 1)
-        self.uot_refresh_button = button('Обновить из Redmine', self.refresh_uot, uot_header)
-        self.uot_refresh_button.hide()
         self.uot_project = None
         self.uot_snapshot = None
         self.uot_opening = False
@@ -1809,18 +1807,24 @@ class MainWindow(QMainWindow, Async):
         content = QVBoxLayout(current_work)
         content.setContentsMargins(20, 11, 20, 12)
         content.setSpacing(10)
-        self.ti_actions = QWidget()
-        ti_actions = QHBoxLayout(self.ti_actions)
-        ti_actions.setContentsMargins(0, 0, 0, 0)
-        ti_actions.setSpacing(8)
-        self.refresh_ti_button = icon_button('refresh', 'Обновить добавленные ТИ по ID', self.refresh_workspace, ti_actions)
-        self.refresh_ti_button.setToolTip('Обновить уже добавленные ТИ по их ID в Redmine')
-        self.refresh_ti_button.setAccessibleName(self.refresh_ti_button.toolTip())
-        self.import_sppi_button = button('Выгрузить', self.import_sppi_ti, ti_actions)
+        self.board_sync_actions = QWidget()
+        sync_actions = QHBoxLayout(self.board_sync_actions)
+        sync_actions.setContentsMargins(0, 0, 0, 0)
+        sync_actions.setSpacing(8)
+        self.import_sppi_button = button('Выгрузить', self.import_sppi_ti, sync_actions)
         set_symbol(self.import_sppi_button, 'download')
         self.import_sppi_button.setToolTip('Проверить проект СППИ, добавить новые ТИ и обновить загруженные')
-        self.ti_actions.hide()
-        top.insertWidget(top.indexOf(self.settings_button), self.ti_actions)
+        self.refresh_ti_button = icon_button('refresh', 'Обновить уже добавленные ТИ по их ID в Redmine',
+                                             self.refresh_workspace, sync_actions)
+        for control in (self.identification_page.refresh_button, self.bugzilla_page.refresh_button):
+            control.setProperty('variant', 'icon')
+            control.setIconSize(QSize(18, 18))
+            sync_actions.addWidget(control)
+        self.uot_refresh_button = icon_button('refresh', 'Обновить задачи УОТ из Redmine', self.refresh_uot, sync_actions)
+        self.board_refresh_button = icon_button('refresh', 'Обновить текущий раздел', self.refresh_visible_section,
+                                                sync_actions)
+        self.board_sync_actions.hide()
+        top.insertWidget(top.indexOf(self.settings_button), self.board_sync_actions)
         toolbar = QWidget()
         toolbar.setObjectName('WorkspaceToolbar')
         toolbar.setAttribute(Qt.WA_StyledBackground, True)
@@ -2226,7 +2230,6 @@ class MainWindow(QMainWindow, Async):
         current_work = self.pages.currentIndex() == 0 and not empty_section
         self.new_task_button.setVisible(not empty_section and self.pages.currentWidget() not in (self.my_tasks, self.uot_page))
         self.new_task_button.setEnabled(can_create and bool(self.board_id) and (current_work or not project))
-        self.ti_actions.setVisible(project and current_work)
         self.archive_ti_button.setVisible(project and current_work)
         self.archive_ti_button.setChecked(self.archive_filter.isChecked())
         self.board_chat_button.setEnabled(bool(self.board_id))
@@ -2235,10 +2238,23 @@ class MainWindow(QMainWindow, Async):
         self.reflow_board_toolbar()
         ready = not self.mutating and not self.pending_action
         can_sync = permissions.get('sync_integrations', False)
-        self.uot_refresh_button.setVisible(can_sync)
+        section = self.project_sections.currentWidget() if project and self.pages.currentIndex() == 0 else None
+        refresh_controls = (
+            (self.import_sppi_button, project and current_work),
+            (self.refresh_ti_button, project and current_work),
+            (self.identification_page.refresh_button, section is self.identification_page),
+            (self.bugzilla_page.refresh_button, section is self.bugzilla_page),
+            (self.uot_refresh_button, uot and can_sync),
+            (self.board_refresh_button, self.store is not None and not uot and (
+                section is None or section is self.project_summary)),
+        )
+        for control, visible in refresh_controls:
+            control.setVisible(visible)
+        self.board_sync_actions.setVisible(any(visible for _, visible in refresh_controls))
         self.uot_refresh_button.setEnabled(can_sync and ready and bool(self.uot_project))
         self.refresh_ti_button.setEnabled(ready)
         self.import_sppi_button.setEnabled(ready and can_create)
+        self.board_refresh_button.setEnabled(ready)
 
     def apply_menu_permissions(self, menu):
         permissions = getattr(self, 'permissions', {})
@@ -5559,9 +5575,15 @@ class MainWindow(QMainWindow, Async):
                 warnings.append(f"{board['name']} · Баги: {error_text(error)}")
         return warnings
 
-    def refresh_workspace(self):
+    def refresh_visible_section(self):
         if self.summary_visible():
             self.load_project_summary(foreground=True)
+        else:
+            self.refresh(foreground=True)
+
+    def refresh_workspace(self):
+        if self.summary_visible():
+            self.refresh_visible_section()
             return
         if self.pages.currentWidget() is self.uot_page:
             self.refresh(foreground=True)

@@ -1831,8 +1831,9 @@ assert window.isVisible()
         window.project_sections.setCurrentWidget(window.bugzilla_page)
         self.assertEqual(window.bugzilla_page.snapshot, ())
         self.assertTrue(window.bugzilla_page.refresh_button.isEnabled())
+        self.assertIs(window.bugzilla_page.refresh_button.parentWidget(), window.board_sync_actions)
         self.assertEqual(set(window.bugzilla_page.findChildren(QPushButton)),
-                         {window.bugzilla_page.refresh_button, *window.bugzilla_page.views.view_controls})
+                         set(window.bugzilla_page.views.view_controls))
         self.assertFalse(window.bugzilla_cache_path(board).exists())
         window.close()
 
@@ -2547,6 +2548,50 @@ assert window.isVisible()
             wait_for(lambda: not admin.mutating and cards.count() == 0)
             self.assertIn('#23018', confirm.call_args.args[2])
         self.assertEqual(self.store.redmine_tasks(board), [])
+
+    def test_board_refresh_actions_share_the_header_position_across_sections(self):
+        project = self.store.board_action('Проект / Версия', column_names=['Проект ТИ'])
+        self.store.set_uot_project({'id': 42, 'name': 'УОТ'})
+        with patch('kanban.ui.Store', return_value=self.store):
+            window = MainWindow(str(self.store.folder))
+            self.windows.append(window)
+            window.show()
+            wait_for(lambda: not window.loading and project in window.board_items)
+        project_buttons = (window.refresh_ti_button, window.identification_page.refresh_button,
+                           window.bugzilla_page.refresh_button, window.board_refresh_button)
+        refresh_buttons = (*project_buttons, window.uot_refresh_button)
+
+        def verify_position(expected, importing=False):
+            APP.processEvents()
+            self.assertEqual([control for control in refresh_buttons if control.isVisible()], [expected])
+            self.assertEqual(window.import_sppi_button.isVisible(), importing)
+            anchor = window.settings_button.mapTo(window, window.settings_button.rect().center())
+            center = expected.mapTo(window, expected.rect().center())
+            self.assertEqual(center.y(), anchor.y())
+            if importing:
+                self.assertLess(window.import_sppi_button.mapTo(window, window.import_sppi_button.rect().center()).x(),
+                                center.x())
+            return anchor.x() - center.x()
+
+        for width in (900, 1320):
+            window.resize(width, 700)
+            window.select_tree_board(window.board_items[project], 0)
+            wait_for(lambda: not window.loading and window.project_sections_board == project)
+            gaps = []
+            for index, control in enumerate(project_buttons):
+                window.project_sections.setCurrentIndex(index)
+                gaps.append(verify_position(control, importing=index == 0))
+            window.select_tree_board(window.uot_item, 0)
+            wait_for(lambda: not window.loading and window.pages.currentWidget() is window.uot_page)
+            gaps.append(verify_position(window.uot_refresh_button))
+            window.select_tree_board(window.board_items[self.bid], 0)
+            wait_for(lambda: not window.loading and window.project_sections_board is None)
+            gaps.append(verify_position(window.board_refresh_button))
+            window.select_tree_board(window.my_tasks_item, 0)
+            wait_for(lambda: not window.loading and window.pages.currentWidget() is window.my_tasks)
+            gaps.append(verify_position(window.board_refresh_button))
+            self.assertTrue(all(gap > 0 for gap in gaps))
+            self.assertLessEqual(max(gaps) - min(gaps), 2)
 
     def test_current_work_refreshes_linked_ti_and_imports_sppi_with_separate_buttons(self):
         from threading import Event

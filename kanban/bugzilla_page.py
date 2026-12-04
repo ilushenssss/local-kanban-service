@@ -197,7 +197,6 @@ class BugzillaPage(QWidget):
         self.refresh_button.setAccessibleName(self.refresh_button.toolTip())
         self.refresh_button.setCursor(Qt.PointingHandCursor)
         self.refresh_button.clicked.connect(refresh)
-        actions.addWidget(self.refresh_button)
         self.assignee_filter = FitComboBox()
         self.assignee_filter.setAccessibleName('Фильтр багов по исполнителю')
         self.assignee_filter.setMaximumWidth(180)

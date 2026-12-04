@@ -223,7 +223,6 @@ class IdentificationPage(QWidget):
         self.refresh_button.setEnabled(False)
         self.refresh_button.setCursor(Qt.PointingHandCursor)
         self.refresh_button.clicked.connect(refresh)
-        controls.addWidget(self.refresh_button)
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
         self.scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
