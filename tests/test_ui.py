@@ -194,7 +194,10 @@ class UITest(unittest.TestCase):
 
         startup = """
 import sys
+import ctypes
 from importlib.abc import MetaPathFinder
+from runpy import run_path
+from types import SimpleNamespace
 
 class MissingQtSvg(MetaPathFinder):
     def find_spec(self, fullname, path=None, target=None):
@@ -203,7 +206,7 @@ class MissingQtSvg(MetaPathFinder):
 
 sys.meta_path.insert(0, MissingQtSvg())
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from kanban import __main__ as startup_module
 from kanban.__main__ import QApplication, MainWindow, apply_theme
 from kanban.theme import symbol_icon
@@ -211,6 +214,11 @@ from PyQt5.QtCore import QThreadPool
 
 app = QApplication([])
 windows = []
+set_app_id = Mock(return_value=0)
+
+def create_app(*args):
+    set_app_id.assert_called_once_with('TeamSync.Desktop')
+    return app
 
 def create_window(*args, **kwargs):
     window = MainWindow('')
@@ -218,10 +226,17 @@ def create_window(*args, **kwargs):
     windows.append(window)
     return window
 
-with patch.object(startup_module, 'QApplication', return_value=app), patch.object(
+windows_sys = SimpleNamespace(platform='win32', argv=sys.argv, excepthook=sys.excepthook)
+windll = SimpleNamespace(shell32=SimpleNamespace(SetCurrentProcessExplicitAppUserModelID=set_app_id))
+with patch.object(startup_module, 'sys', windows_sys), patch.object(ctypes, 'windll', windll, create=True), patch.object(
+        startup_module, 'QApplication', side_effect=create_app), patch.object(
         startup_module, 'MainWindow', side_effect=create_window), patch.object(QApplication, 'exec_', return_value=0):
-    assert startup_module.main() == 0
+    try:
+        run_path('main.pyw', run_name='__main__')
+    except SystemExit as result:
+        assert result.code == 0
 window, = windows
+assert not window.windowIcon().pixmap(32, 32).isNull()
 icons = list(Path('kanban/assets/controls/template').glob('*.png'))
 assert {'menu', 'bell', 'refresh', 'settings'} <= {path.stem for path in icons}
 for dark in (False, True):

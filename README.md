@@ -47,6 +47,12 @@
 
 **Первая установка:** скачайте [полный ZIP из main](https://github.com/ilushenssss/local-kanban-service/archive/refs/heads/main.zip), распакуйте и запустите `Create-shortcut.vbs`. В main находятся встроенный Python и библиотеки. Лёгкий архив сам по себе не содержит готового окружения для первого запуска.
 
+Запустить TeamSync напрямую можно из PowerShell. Укажите путь к папке установки на локальном диске или сервере:
+
+```powershell
+& "\\server\Общие\TeamSync\environment\python\pythonw.exe" "\\server\Общие\TeamSync\main.pyw"
+```
+
 Ветка updates сейчас использует то же окружение, что main: Python 3.8.10 x64 и PyQt5 5.15.11. Если в будущем изменятся зависимости, сначала потребуется обновить окружение из полной поставки.
 
 ## Совместная работа

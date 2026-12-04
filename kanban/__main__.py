@@ -9,8 +9,25 @@ from .ui import MainWindow
 from .theme import apply_theme, theme_settings
 
 
+def configure_windows_taskbar():
+    if sys.platform != 'win32':
+        return
+    import ctypes
+
+    try:
+        set_app_id = ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID
+        set_app_id.argtypes = [ctypes.c_wchar_p]
+        set_app_id.restype = ctypes.c_long
+        result = set_app_id('TeamSync.Desktop')
+        if result:
+            logging.error('Could not set TeamSync taskbar identity: HRESULT 0x%08X', result & 0xFFFFFFFF)
+    except (AttributeError, OSError):
+        logging.exception('Could not set TeamSync taskbar identity')
+
+
 def main():
     logging.basicConfig(filename=str(Path(tempfile.gettempdir()) / 'kanban-errors.log'), level=logging.ERROR)
+    configure_windows_taskbar()
     def exception_hook(kind, value, traceback):
         logging.error('Unhandled exception', exc_info=(kind, value, traceback))
         sys.__excepthook__(kind, value, traceback)
@@ -25,10 +42,12 @@ def main():
     app.setOrganizationName('TeamSync')
     assets = base / 'kanban' / 'assets'
     icon_path = assets / 'teamsync.ico'
-    app.setWindowIcon(QIcon(str(icon_path if icon_path.is_file() else assets / 'teamsync-logo.png')))
+    icon = QIcon(str(icon_path if icon_path.is_file() else assets / 'teamsync-logo.png'))
+    app.setWindowIcon(icon)
     app.setStyle('Fusion')
     apply_theme(app, theme_settings().value('dark', False, type=bool))
     window = MainWindow(None, installation_base=base)
+    window.setWindowIcon(icon)
     window.showMaximized()
     return app.exec_()
 
