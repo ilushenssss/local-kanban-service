@@ -3564,7 +3564,9 @@ assert window.isVisible()
             wait_for(lambda: not window.loading and board in window.board_items)
         window.select_tree_board(window.board_items[board], 0)
         wait_for(lambda: not window.loading and window.board_id == board and window.card_lists[0].count() == 1)
-        self.assertIn('УОТ · 10.12.2026 · Разработать проект ТИ-0028р4', window.card_lists[0].item(0).toolTip())
+        tooltip = window.card_lists[0].item(0).toolTip()
+        self.assertIn('УОТ • 10.12.2026', tooltip.splitlines())
+        self.assertNotIn('Разработать проект ТИ-0028р4', tooltip)
         self.assertFalse(window.card_lists[0].grab().isNull())
         opened = []
 

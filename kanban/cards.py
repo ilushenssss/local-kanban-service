@@ -35,7 +35,7 @@ def bug_deadline_text(task):
 
 
 def uot_deadline_lines(task):
-    return [f'УОТ · {date_text(entry["due_date"])} · {entry["title"]}'
+    return [f'УОТ • {date_text(entry["due_date"])}'
             for entry in task.get('uot_tasks', ()) if entry['due_date']]
 
 
