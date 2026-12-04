@@ -1,10 +1,9 @@
 import logging
-import os
 from pathlib import Path
 import sys
 import tempfile
 from PyQt5.QtWidgets import QApplication
-from PyQt5.QtCore import QIODevice, QLibraryInfo, QLocale, QSaveFile, QTranslator
+from PyQt5.QtCore import QLibraryInfo, QLocale, QTranslator
 from PyQt5.QtGui import QIcon
 from .ui import MainWindow
 from .theme import apply_theme, theme_settings
@@ -27,21 +26,7 @@ def configure_windows_taskbar():
 
 
 def application_icon(assets):
-    source = assets / 'teamsync.ico'
-    icon_path = source
-    if sys.platform == 'win32' and (app_data := os.environ.get('LOCALAPPDATA')):
-        local = Path(app_data) / 'TeamSync' / source.name
-        try:
-            data = source.read_bytes()
-            if not local.is_file() or local.read_bytes() != data:
-                local.parent.mkdir(exist_ok=True)
-                output = QSaveFile(str(local))
-                if not output.open(QIODevice.WriteOnly) or output.write(data) != len(data) or not output.commit():
-                    raise OSError(output.errorString())
-            icon_path = local
-        except OSError:
-            logging.exception('Could not prepare the local TeamSync icon')
-    icon = QIcon(str(icon_path))
+    icon = QIcon(str(assets / 'teamsync.ico'))
     return QIcon(str(assets / 'teamsync-logo.png')) if icon.pixmap(32, 32).isNull() else icon
 
 

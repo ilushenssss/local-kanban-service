@@ -241,13 +241,12 @@ with TemporaryDirectory() as folder:
             run_path('main.pyw', run_name='__main__')
         except SystemExit as result:
             assert result.code == 0
-    assert (Path(folder) / 'TeamSync' / 'teamsync.ico').read_bytes() == (assets / 'teamsync.ico').read_bytes()
+    assert not (Path(folder) / 'TeamSync' / 'teamsync.ico').exists()
     broken = Path(folder) / 'broken'
     broken.mkdir()
     (broken / 'teamsync.ico').write_bytes(b'invalid')
     (broken / 'teamsync-logo.png').write_bytes((assets / 'teamsync-logo.png').read_bytes())
-    with patch.dict(os.environ, {'LOCALAPPDATA': ''}):
-        fallback = startup_module.application_icon(broken).pixmap(32, 32).toImage()
+    fallback = startup_module.application_icon(broken).pixmap(32, 32).toImage()
     assert not fallback.isNull()
     assert fallback == QIcon(str(broken / 'teamsync-logo.png')).pixmap(32, 32).toImage()
 window, = windows
