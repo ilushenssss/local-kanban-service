@@ -62,6 +62,40 @@ class DesktopFeaturesTest(unittest.TestCase):
             n.flush()
             show.assert_not_called()
 
+    def test_windows_taskbar_alert_for_new_notifications_respects_window_state(self):
+        n = self.notifications
+        n.available = False
+        self.window.showMinimized()
+        mention = {'id': 1, 'source': 'ti_mention', 'ti_issue_id': 42, 'board_id': 1, 'label': 'ТИ-42',
+                   'author': 'Автор', 'board_name': 'Проект', 'created_at': '2026-12-04T10:00:00Z'}
+        with patch('kanban.notifications.WINDOWS_TASKBAR', True), patch(
+                'kanban.notifications.QApplication.applicationState', return_value=Qt.ApplicationInactive) as state, patch(
+                'kanban.notifications.QApplication.alert') as flash, patch.object(n.tray, 'showMessage') as toast:
+            n.observe_ti([])
+            n.observe_ti([mention])
+            n.observe_ti([mention])
+            flash.assert_called_once_with(self.window, 0)
+            toast.assert_not_called()
+
+            n.available = True
+            self.window.showNormal()
+            state.return_value = Qt.ApplicationActive
+            n.observe_ti([dict(mention, id=2)])
+            flash.assert_called_once()
+            toast.assert_called_once()
+
+            self.window.hide()
+            state.return_value = Qt.ApplicationInactive
+            n.observe_ti([dict(mention, id=3)])
+            flash.assert_called_once()
+            self.assertEqual(toast.call_count, 2)
+
+            self.window.showMinimized()
+            self.settings.setValue('notifications/tasks', False)
+            n.observe_ti([dict(mention, id=4)])
+            flash.assert_called_once()
+            self.assertEqual(toast.call_count, 2)
+
     def test_click_restores_minimized_window_and_opens_chat(self):
         self.window.showMaximized()
         self.window.showMinimized()

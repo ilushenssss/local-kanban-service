@@ -1,12 +1,17 @@
 """Native desktop notifications and optional background operation."""
 from pathlib import Path
+import sys
+
 from PyQt5.QtCore import QObject, QTimer, Qt
 from PyQt5.QtGui import QIcon
-from PyQt5.QtWidgets import QSystemTrayIcon, QMenu, QDialog, QDialogButtonBox, QLabel, QListWidget, QListWidgetItem, QVBoxLayout
+from PyQt5.QtWidgets import QApplication, QSystemTrayIcon, QMenu, QDialog, QDialogButtonBox, QLabel, QListWidget, QListWidgetItem, QVBoxLayout
 from .theme import theme_settings
 from .spellcheck import spell_engine
 from .store import AccessRestricted
 from .presentation import date_text, task_notification_text
+
+
+WINDOWS_TASKBAR = sys.platform == 'win32'
 
 
 def joined_employee(event):
@@ -82,6 +87,19 @@ class Notifications(QObject):
 
     def private_enabled(self):
         return self.settings.value('notifications/private_chats', True, type=bool)
+
+    def can_flash_taskbar(self):
+        return (WINDOWS_TASKBAR and self.window.isVisible()
+                and QApplication.applicationState() != Qt.ApplicationActive)
+
+    def desktop_available(self):
+        return self.available or self.can_flash_taskbar()
+
+    def show_desktop_notification(self, title, text):
+        if self.can_flash_taskbar():
+            QApplication.alert(self.window, 0)
+        if self.available:
+            self.tray.showMessage(title[:100], text[:240], QSystemTrayIcon.Information, 6000)
 
     def background(self):
         return self.available and self.settings.value('notifications/close_to_tray', True, type=bool)
@@ -366,7 +384,7 @@ class Notifications(QObject):
 
     def flush(self):
         messages, self.pending = self.pending, []
-        if not messages or not self.available or not self.enabled():
+        if not messages or not self.desktop_available() or not self.enabled():
             return
         messages = [m for m in messages if not self.chat_active(m.get('board_id'))]
         if not messages:
@@ -389,7 +407,7 @@ class Notifications(QObject):
             self.last_ti = None
             self.last_private = None
             self.last_join = None
-            self.tray.showMessage(title[:100], text[:240], QSystemTrayIcon.Information, 6000)
+            self.show_desktop_notification(title, text)
 
         store = getattr(self.window, 'store', None)
         if store is None:
@@ -411,7 +429,7 @@ class Notifications(QObject):
 
     def flush_tasks(self):
         events, self.task_pending = self.task_pending, []
-        if not events or not self.available or not self.tasks_enabled():
+        if not events or not self.desktop_available() or not self.tasks_enabled():
             return
         store = getattr(self.window, 'store', None)
         if store is None:
@@ -440,7 +458,7 @@ class Notifications(QObject):
             self.last_board = last['board_id']
             self.last_private = None
             self.last_join = None
-            self.tray.showMessage(title[:100], text[:240], QSystemTrayIcon.Information, 6000)
+            self.show_desktop_notification(title, text)
         self.window.work(read, show)
 
     def observe_joins(self, store, joins):
@@ -451,7 +469,7 @@ class Notifications(QObject):
             self.ti_cursor = self.last_ti = None
         previous = self.join_cursor
         self.join_cursor = max([previous or 0, *(event['id'] for event in joins)])
-        if previous is None or not self.available:
+        if previous is None or not self.desktop_available():
             return
         fresh = [event for event in joins if event['id'] > previous]
         if not fresh:
@@ -463,7 +481,7 @@ class Notifications(QObject):
             title = f'TeamSync · Новых пользователей: {len(fresh)}'
         else:
             title = 'TeamSync · Запрос на доступ' if last['access_requested'] else 'TeamSync · Новый пользователь'
-        self.tray.showMessage(title, joined_employee(last)[:240], QSystemTrayIcon.Information, 6000)
+        self.show_desktop_notification(title, joined_employee(last))
 
     def observe_ti(self, events):
         previous = self.ti_cursor
@@ -471,7 +489,7 @@ class Notifications(QObject):
         for event in events:
             source = event.get('source', 'ti')
             self.ti_cursor[source] = max(self.ti_cursor.get(source, 0), event['id'])
-        if previous is None or not self.available or not self.tasks_enabled():
+        if previous is None or not self.desktop_available() or not self.tasks_enabled():
             return
         fresh = [event for event in events if event['id'] > previous.get(event.get('source', 'ti'), 0)]
         if not fresh:
@@ -481,11 +499,10 @@ class Notifications(QObject):
         if last.get('source') == 'ti_mention':
             self.last_ti['discussion'] = True
         self.last_private = self.last_join = self.last_task = self.last_board = None
-        self.tray.showMessage(f"TeamSync · {last['board_name']}"[:100], ti_notification_message(last)[:240],
-                              QSystemTrayIcon.Information, 6000)
+        self.show_desktop_notification(f"TeamSync · {last['board_name']}", ti_notification_message(last))
 
     def observe_private(self, user_id, name):
-        if not self.available or not self.private_enabled():
+        if not self.desktop_available() or not self.private_enabled():
             return
         self.private_pending.pop(user_id, None)
         self.private_pending[user_id] = name
@@ -494,7 +511,7 @@ class Notifications(QObject):
 
     def flush_private(self):
         pending, self.private_pending = self.private_pending, {}
-        if not self.available or not self.private_enabled() or getattr(self.window, 'access_restricted', False):
+        if not self.desktop_available() or not self.private_enabled() or getattr(self.window, 'access_restricted', False):
             return
         fresh = [(user_id, name, unread) for user_id, name in pending.items()
                  if (unread := self.window.private_chats.unread_count(user_id))]
@@ -508,7 +525,7 @@ class Notifications(QObject):
         if len(fresh) > 1:
             title = 'TeamSync · Личные переписки'
             text = f'Непрочитанных: {sum(entry[2] for entry in fresh)} · Переписок: {len(fresh)}'
-        self.tray.showMessage(title[:100], text, QSystemTrayIcon.Information, 6000)
+        self.show_desktop_notification(title, text)
 
     def clear_private(self):
         self.private_timer.stop()
