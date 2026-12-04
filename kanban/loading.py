@@ -1,6 +1,6 @@
 import math
 
-from PyQt5.QtCore import QElapsedTimer, QPointF, QRectF, Qt, QTimer
+from PyQt5.QtCore import QElapsedTimer, QEvent, QPointF, QRectF, Qt, QTimer
 from PyQt5.QtGui import QColor, QFont, QPainter, QRadialGradient
 from PyQt5.QtWidgets import QWidget
 
@@ -75,7 +75,13 @@ class LoadingOverlay(QWidget):
         self.timer.timeout.connect(self.update)
         self.points = sphere_points(165)
         self.setCursor(Qt.WaitCursor)
+        window.installEventFilter(self)
         self.hide()
+
+    def eventFilter(self, watched, event):
+        if event.type() == QEvent.Resize and self.operations:
+            self.setGeometry(watched.rect())
+        return super().eventFilter(watched, event)
 
     def begin(self, message):
         token = object()

@@ -2126,6 +2126,74 @@ assert window.isVisible()
         QTest.keyClick(dialog.comment, Qt.Key_Return, Qt.ControlModifier)
         self.assertEqual(sent, ['check\n'])
 
+    def test_bugzilla_detail_loading_overlay_covers_initial_load_comments_and_retry(self):
+        from threading import Event
+
+        board = self.store.board_action('Разработка / Версия')
+        config = {'url': 'https://bugs.test', 'domain': 'example.test'}
+        self.store.set_connection_settings(bugzilla_config=config)
+        bug = {'id': 42, 'summary': 'Пример бага', 'status': 'NEW'}
+        self.store.save_bugzilla_cards(board, config, {'42': bug})
+        with patch('kanban.ui.Store', return_value=self.store):
+            window = MainWindow(str(self.store.folder))
+            self.windows.append(window)
+            window.show()
+            wait_for(lambda: not window.loading and board in window.board_items)
+        window.select_tree_board(window.board_items[board], 0)
+        wait_for(lambda: not window.loading and window.project_sections_board == board)
+        window.bugzilla_session = config['url'], 'tester@example.test', 'sample'
+        release_bug, release_comments, comments_requested = Event(), Event(), Event()
+        attempts = []
+
+        def read_bug(*args, **kwargs):
+            release_bug.wait(5)
+            return bug
+
+        def read_comments(*args, **kwargs):
+            attempts.append(True)
+            if len(attempts) == 1:
+                comments_requested.set()
+                release_comments.wait(5)
+                raise TimeoutError('Таймаут')
+            return [{'id': 1, 'count': 1, 'text': 'Загруженное обсуждение'}]
+
+        def inspect(dialog):
+            dialog.show()
+            try:
+                overlay = dialog.loading_overlay
+                self.assertIs(overlay.parentWidget(), dialog)
+                self.assertTrue(overlay.isVisible())
+                self.assertIn('Загрузка бага #42', overlay.accessibleName())
+                dialog.resize(780, 600)
+                APP.processEvents()
+                self.assertEqual(overlay.geometry(), dialog.rect())
+                self.assertFalse(window.loading_overlay.isVisible())
+                release_bug.set()
+                wait_for(comments_requested.is_set)
+                self.assertTrue(overlay.isVisible())
+                self.assertTrue(overlay.timer.isActive())
+                self.assertIn('Загрузка комментариев', overlay.accessibleName())
+                QTest.keyClick(dialog, Qt.Key_Escape)
+                self.assertTrue(dialog.isVisible())
+                release_comments.set()
+                wait_for(lambda: dialog.read_comments_button.isVisible() and not overlay.isVisible())
+                self.assertFalse(overlay.timer.isActive())
+                dialog.read_comments_button.click()
+                self.assertTrue(overlay.isVisible())
+                wait_for(lambda: 'Загруженное обсуждение' in dialog.comment_history.toPlainText())
+                self.assertFalse(overlay.isVisible())
+            finally:
+                release_bug.set()
+                release_comments.set()
+            return QDialog.Accepted
+
+        with patch.object(QDialog, 'exec_', new=inspect), \
+             patch('kanban.bugzilla.read_bug_details', side_effect=read_bug), \
+             patch('kanban.bugzilla.bug_edit_choices', return_value=([], {}, [])), \
+             patch('kanban.bugzilla.read_bug_comments', side_effect=read_comments):
+            window.open_bugzilla_card('42')
+        self.assertEqual(len(attempts), 2)
+
     def test_bugzilla_custom_deadline_updates_and_clears_the_shared_card(self):
         board = self.store.board_action('Разработка / Версия')
         config = {'url': 'https://bugs.test', 'domain': 'example.test'}
@@ -2246,6 +2314,7 @@ assert window.isVisible()
 
     def test_assigned_employee_changes_kris_status_and_due_date_from_table(self):
         from importlib.util import find_spec
+        from threading import Event
         from types import SimpleNamespace
         from unittest.mock import Mock
         from PyQt5.QtWidgets import QLabel
@@ -2281,7 +2350,14 @@ assert window.isVisible()
                  'subject': 'Приложение 1', 'assigned_to': {'id': 9, 'name': 'Петров Иван'}, 'due_date': None}
         other = dict(child, id=102, subject='Приложение 2', assigned_to={'id': 10, 'name': 'Сидоров Иван'})
         parent = {'children': [child, other], 'custom_fields': [{'name': 'Расположение ТИ', 'value': '#42'}]}
-        client.issue.get.side_effect = lambda issue_id, **_: SimpleNamespace(raw=lambda: {101: child, 102: other, 72: parent}[issue_id])
+        release_status = Event()
+
+        def get_issue(issue_id, **options):
+            if issue_id == 102 and options.get('include') == 'allowed_statuses':
+                release_status.wait(5)
+            return SimpleNamespace(raw=lambda: {101: child, 102: other, 72: parent}[issue_id])
+
+        client.issue.get.side_effect = get_issue
         client.user.get.return_value.raw.return_value = {'lastname': 'Петров', 'firstname': 'Иван'}
 
         def update(issue_id, **fields):
@@ -2305,7 +2381,15 @@ assert window.isVisible()
             table = dialog.findChild(QTableWidget)
             other_combo = table.cellWidget(1, 2)
             QTest.mouseClick(other_combo, Qt.LeftButton)
+            try:
+                overlay = dialog.loading_overlay
+                self.assertTrue(overlay.isVisible())
+                self.assertIn('Загрузка доступных статусов', overlay.accessibleName())
+                self.assertFalse(window.loading_overlay.isVisible())
+            finally:
+                release_status.set()
             wait_for(lambda: any('назначенный исполнитель' in field.text() for field in dialog.findChildren(QLabel)))
+            self.assertFalse(overlay.isVisible())
             self.assertFalse(other_combo.view().isVisible())
             client.issue.update.assert_not_called()
             combo = table.cellWidget(0, 2)
@@ -2327,7 +2411,10 @@ assert window.isVisible()
             wait_for(lambda: table.cellWidget(0, 2).currentText() == 'Выполнено')
             observed.append(any(label.text().startswith('50% (1/2)') for label in dialog.findChildren(QLabel)))
             table.cellWidget(0, 3).click()
+            self.assertTrue(overlay.isVisible())
+            self.assertIn('Загрузка срока', overlay.accessibleName())
             wait_for(lambda: table.cellWidget(0, 3).text() == '18.12.2026')
+            self.assertFalse(overlay.isVisible())
             dialog.hide()
             return QDialog.Accepted
 

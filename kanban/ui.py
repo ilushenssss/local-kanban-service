@@ -10,6 +10,7 @@ from pathlib import Path
 import tempfile
 import uuid
 from functools import partial
+from PyQt5 import sip
 from PyQt5.QtCore import Qt, QTimer, QObject, QRunnable, QThreadPool, pyqtSignal, QUrl, QPoint, QSize, QEvent, QElapsedTimer, QTimeZone, QSignalBlocker, QSaveFile, QIODevice, QStandardPaths
 from PyQt5.QtGui import QDesktopServices, QDrag, QIcon, QPixmap
 from PyQt5.QtWidgets import (QApplication, QMainWindow, QWidget, QHBoxLayout, QVBoxLayout, QBoxLayout,
@@ -1979,28 +1980,34 @@ class MainWindow(QMainWindow, Async):
         QApplication.instance().installEventFilter(self)
         self.connect_store()
 
-    def work_with_loading(self, fn, callback, message):
-        overlay = self.loading_overlay
+    def work_with_loading(self, fn, callback, message, *, owner=None):
+        target = self if owner is None or sip.isdeleted(owner) else owner
+        overlay = getattr(target, 'loading_overlay', None)
+        if overlay is None:
+            overlay = target.loading_overlay = LoadingOverlay(target)
         token = overlay.begin(message)
-        self.workspace_page.setEnabled(False)
+        if target is self:
+            self.workspace_page.setEnabled(False)
 
         def done(result, error):
-            overlay.end(token)
-            if not overlay.operations:
-                self.workspace_page.setEnabled(True)
+            if not sip.isdeleted(overlay):
+                overlay.end(token)
+                if target is self and not overlay.operations:
+                    self.workspace_page.setEnabled(True)
             callback(result, error)
 
         self.work(fn, done)
 
     def eventFilter(self, watched, event):
-        if self.loading_overlay.operations and event.type() in (
+        if event.type() in (
                 QEvent.KeyPress, QEvent.KeyRelease, QEvent.Shortcut, QEvent.ShortcutOverride,
                 QEvent.MouseButtonPress, QEvent.MouseButtonRelease, QEvent.MouseButtonDblClick,
                 QEvent.Wheel, QEvent.ContextMenu, QEvent.TouchBegin):
             widget = watched
             while widget is not None and not isinstance(widget, QWidget):
                 widget = widget.parent()
-            if widget is not None and widget.window() is self:
+            overlay = getattr(widget.window(), 'loading_overlay', None) if widget is not None else None
+            if overlay is not None and overlay.operations:
                 event.accept()
                 return True
         if event.type() in (QEvent.KeyPress, QEvent.MouseButtonPress, QEvent.Wheel, QEvent.TouchBegin):
@@ -2022,9 +2029,6 @@ class MainWindow(QMainWindow, Async):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        if hasattr(self, 'loading_overlay') and self.loading_overlay.operations:
-            self.loading_overlay.setGeometry(self.rect())
-            self.loading_overlay.raise_()
         if not hasattr(self, 'search'):
             return
         if hasattr(self, 'messenger'):
@@ -2159,8 +2163,6 @@ class MainWindow(QMainWindow, Async):
             self.work(read, done)
 
     def open_bug_analysis_report(self):
-        from PyQt5 import sip
-
         store, board_id, config = self.store, self.board_id, self.bugzilla_config
         if not store or self.access_restricted or board_id is None or board_id != self.project_sections_board:
             return
@@ -2643,8 +2645,6 @@ class MainWindow(QMainWindow, Async):
             self.status.setText('Не удалось открыть страницу бага в браузере.')
 
     def open_bugzilla_card(self, number, *, focus_comment=False):
-        from PyQt5 import sip
-
         if not self.store or self.access_restricted or self.board_id != self.project_sections_board:
             return
         board_id, store = self.board_id, self.store
@@ -2720,7 +2720,7 @@ class MainWindow(QMainWindow, Async):
                 dialog.read_comments_button.hide()
                 dialog.show_comment_history(comments)
 
-            self.work(fetch, done)
+            self.work_with_loading(fetch, done, 'Загрузка комментариев из Bugzilla…', owner=dialog)
 
         def save(dialog):
             fields = dialog.changes()
@@ -2793,7 +2793,7 @@ class MainWindow(QMainWindow, Async):
                 if not dialog.comment.toPlainText():
                     dialog.accept()
 
-            self.work(submit, done)
+            self.work_with_loading(submit, done, 'Сохранение в Bugzilla…', owner=dialog)
 
         def send_comment(dialog):
             nonlocal password
@@ -2836,7 +2836,7 @@ class MainWindow(QMainWindow, Async):
                                                'creation_time': dt.datetime.now(dt.timezone.utc)}], posted=True)
                 dialog.set_pending(False)
 
-            self.work(submit, done)
+            self.work_with_loading(submit, done, 'Отправка комментария в Bugzilla…', owner=dialog)
 
         def loaded(result, error):
             if sip.isdeleted(dialog):
@@ -2887,7 +2887,7 @@ class MainWindow(QMainWindow, Async):
 
         dialog = BugEditDialog(number, lambda: self.open_bugzilla_page(number), save, send_comment, self,
                                read_comments, open_related_ti, comment_login=login)
-        self.work_with_loading(load, loaded, f'Загрузка бага #{number} из Bugzilla…')
+        self.work_with_loading(load, loaded, f'Загрузка бага #{number} из Bugzilla…', owner=dialog)
         dialog.exec_()
         dialog.deleteLater()
 
@@ -3103,12 +3103,12 @@ class MainWindow(QMainWindow, Async):
                 dialog.status.setText(message + warning)
                 self.status.setText(message + warning)
 
-            self.work(send, sent)
+            self.work_with_loading(send, sent, 'Отправка изменений в Bugzilla…', owner=dialog)
 
         dialog.submit.clicked.connect(submit)
         dialog.set_ready(False, pending=True)
         dialog.status.setText('Загрузка связанных багов из Bugzilla…')
-        self.work(load, loaded)
+        self.work_with_loading(load, loaded, 'Загрузка связанных багов из Bugzilla…', owner=dialog)
         dialog.exec_()
         dialog.deleteLater()
 
@@ -4881,8 +4881,9 @@ class MainWindow(QMainWindow, Async):
                 dialog_open = False
                 dialog.deleteLater()
 
-        self.work(lambda: store.redmine_tasks(task['board_id'], issue_id=task['redmine_id'],
-                                              include_archived=True, include_bug_deadline=True, include_uot=True), done)
+        self.work_with_loading(lambda: store.redmine_tasks(task['board_id'], issue_id=task['redmine_id'],
+                                                           include_archived=True, include_bug_deadline=True,
+                                                           include_uot=True), done, 'Загрузка подробностей ТИ…')
 
     def save_ti_status(self, dialog, task, target, column, completed):
         board_id, issue_id = task['board_id'], task['issue_id']
@@ -5081,7 +5082,7 @@ class MainWindow(QMainWindow, Async):
                 completed(result['redmine_data'], '\n'.join(result['redmine_errors']))
 
         self.mutate(apply, success, busy_message=busy_message, completed=done if completed is not None else None,
-                    refresh_board=refresh_board, show_loading=True)
+                    refresh_board=refresh_board, show_loading=True, loading_owner=owner)
         return True
 
     def redmine_project_id(self, project):
@@ -5811,7 +5812,7 @@ class MainWindow(QMainWindow, Async):
         self.open_task({'board_id': self.board_id, 'column_id': self.columns_data[0]['id']})
 
     def mutate(self, fn, success='Сохранено', retry=False, *, busy_message='Сохранение…', completed=None,
-               refresh_board=True, show_loading=False):
+               refresh_board=True, show_loading=False, loading_owner=None):
         if self.pending_action and not retry:
             self.status.setText('Результат прошлой записи неизвестен. Нажмите «Повторить запись»; новая операция пока недоступна.')
             return
@@ -5869,7 +5870,7 @@ class MainWindow(QMainWindow, Async):
             if completed is not None:
                 completed(result, error)
             if not error and refresh_board:
-                if show_loading:
+                if show_loading and loading_owner is None:
                     self.refresh(foreground=True)
                 else:
                     self.refresh()
@@ -5877,7 +5878,7 @@ class MainWindow(QMainWindow, Async):
                     self.load_project_summary()
             self.update_board_controls()
         if show_loading:
-            self.work_with_loading(lambda: fn(rid), done, busy_message)
+            self.work_with_loading(lambda: fn(rid), done, busy_message, owner=loading_owner)
         else:
             self.work(lambda: fn(rid), done)
 
