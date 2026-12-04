@@ -60,6 +60,7 @@ APPROVAL_COLORS = {
     'да': 'green',
 }
 DEPARTMENT_PREFIX = re.compile(r'\bТИ\s+согласовано\s+со?(?=\s|[:–—-]|$)(?:\s+отд\.)?', re.IGNORECASE)
+CZ_APPROVAL_FIELD = 'ТИ согласовано с отд.ЦЗ'
 
 
 def department_approvals(fields):
@@ -762,6 +763,36 @@ def change_ti_status(client, issue_id, expected, column, mapping, *, columns=())
         raise
     except Exception:
         raise RedmineError('Не удалось подтвердить статус ТИ. Обновите карточку перед повтором.') from None
+
+
+def approve_ti_cz(client, issue_id):
+    from redminelib.exceptions import AuthError, ForbiddenError, ResourceNotFoundError, ValidationError
+
+    def approval_field(fields):
+        candidates = [field for field in fields
+                      if status_key(field.get('name') or '').replace('. ', '.') == CZ_APPROVAL_FIELD.casefold()]
+        if len(candidates) != 1 or not candidates[0].get('id'):
+            raise RedmineError(f'Redmine не вернул однозначное поле «{CZ_APPROVAL_FIELD}».')
+        return candidates[0]
+
+    try:
+        fields = client.issue.get(issue_id).raw().get('custom_fields') or []
+        field = approval_field(fields)
+        if status_key(str(field.get('value') or '')) != 'да':
+            if not client.issue.update(issue_id, custom_fields=[{'id': field['id'], 'value': 'Да'}]):
+                raise RedmineError('Redmine не подтвердил согласование ТИ.')
+            fields = client.issue.get(issue_id).raw().get('custom_fields') or []
+            saved = approval_field(fields)
+            if saved['id'] != field['id'] or status_key(str(saved.get('value') or '')) != 'да':
+                raise RedmineError('Redmine не применил согласование ТИ. Проверьте права на изменение поля.')
+    except AuthError:
+        raise RedmineAuthError('Сеанс Redmine недействителен. Войдите заново и проверьте согласование.') from None
+    except (ForbiddenError, ResourceNotFoundError, ValidationError):
+        raise RedmineError('Redmine отклонил согласование ТИ. Проверьте доступ к задаче и права на изменение поля.') from None
+    except RedmineError:
+        raise
+    except Exception:
+        raise RedmineError('Не удалось подтвердить согласование ТИ. Обновите карточку перед повтором.') from None
 
 
 def read_kris_progress(client, issue_ids, project_id, *, cache=None, known_parents=None):

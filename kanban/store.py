@@ -601,9 +601,9 @@ class Store:
         elif operation == 'ti_comment':
             self.require_ti_discussion(c, *payload[:2])
         elif operation in ('redmine_link', 'redmine_unlink', 'redmine_archive', 'redmine_refresh', 'redmine_identification', 'redmine_ti_status',
-                           'redmine_kris_progress', 'bugzilla_cards', 'redmine_summary'):
+                           'redmine_ti_approval', 'redmine_kris_progress', 'bugzilla_cards', 'redmine_summary'):
             permission = {'redmine_link': 'sync_integrations', 'redmine_unlink': 'archive_task',
-                          'redmine_ti_status': 'create_task', 'redmine_archive': 'archive_task',
+                          'redmine_ti_status': 'create_task', 'redmine_ti_approval': 'create_task', 'redmine_archive': 'archive_task',
                           'redmine_summary': 'sync_integrations'}.get(operation, 'read')
             self.require(c, permission, payload[0])
             board = c.execute('SELECT name,personal,archived FROM boards WHERE id=?', (payload[0],)).fetchone()
@@ -2126,13 +2126,19 @@ class Store:
                 raise ValueError('Связь с КРИС_ТИ изменилась. Откройте карточку ТИ заново.')
             return actor['role'], row['revision']
 
-    def ti_status_target_in(self, c, board_id, issue_id, expected, column_id, column):
+    def ti_editable_link_in(self, c, board_id, issue_id):
         board = c.execute('SELECT name,personal,archived FROM boards WHERE id=?', (board_id,)).fetchone()
         if not board or not self.project_board(board) or issue_id in self.archived_ti_in(c, board_id):
-            raise ValueError('Смена статуса доступна для ТИ на активной доске вне архива.')
-        row = c.execute('''SELECT status,column_id,revision,issue_references FROM redmine_links
+            raise ValueError('Изменение ТИ доступно на активной доске вне архива.')
+        row = c.execute('''SELECT status,column_id,revision,issue_references,approvals FROM redmine_links
                            WHERE board_id=? AND issue_id=?''', (board_id, issue_id)).fetchone()
-        if not row or (row['status'], row['column_id']) != expected:
+        if not row:
+            raise ValueError('Карточка ТИ изменилась. Откройте её заново.')
+        return row
+
+    def ti_status_target_in(self, c, board_id, issue_id, expected, column_id, column):
+        row = self.ti_editable_link_in(c, board_id, issue_id)
+        if (row['status'], row['column_id']) != expected:
             raise ValueError('Карточка ТИ изменилась. Откройте её заново.')
         if self.redmine_column(c, board_id, column) != column_id:
             raise ValueError('Колонки доски изменились. Откройте карточку заново.')
@@ -2167,6 +2173,35 @@ class Store:
 
         return self.write('redmine_ti_status', [board_id, issue_id, expected, column_id, column, result, url],
                           apply, request_id)
+
+    def ti_approval_context(self, board_id, issue_id):
+        with self.connection() as c:
+            c.execute('BEGIN')
+            self.require(c, 'create_task', board_id)
+            return self.ti_editable_link_in(c, board_id, issue_id)['revision']
+
+    def save_ti_approval(self, board_id, issue_id, revision, url, request_id):
+        def apply(c, uid):
+            row = self.ti_editable_link_in(c, board_id, issue_id)
+            config = self.redmine_settings_in(c)
+            if config is not None and config['url'] != url:
+                raise ValueError('Настройки Redmine изменились.')
+            if row['revision'] != revision:
+                raise ValueError('Карточка ТИ изменилась. Откройте её заново.')
+            approvals = json.loads(row['approvals'])
+            for entry in approvals:
+                if status_key(entry['department']) == 'цз':
+                    entry['status'] = 'Да'
+                    break
+            else:
+                approvals.append({'department': 'ЦЗ', 'status': 'Да'})
+            c.execute('''UPDATE redmine_links SET approvals=?, revision=revision+1
+                         WHERE board_id=? AND issue_id=?''',
+                      (json.dumps(approvals, ensure_ascii=False), board_id, issue_id))
+            self.record_project_sync(c, board_id, 'ti')
+            return approvals, revision + 1
+
+        return self.write('redmine_ti_approval', [board_id, issue_id, revision, url], apply, request_id)
 
     def board_task_id(self, board_id, number):
         with self.connection() as c:

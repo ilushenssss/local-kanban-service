@@ -570,3 +570,24 @@ class RedmineTest(unittest.TestCase):
             [('ОСП', 'Нет', 'red'), ('201', 'На согласовании', 'red'),
              ('смежным отделом', 'Есть замечания', 'yellow'), ('55', 'Да', 'green')],
         )
+
+    @unittest.skipUnless(find_spec('redminelib'), 'python-redmine is optional')
+    def test_cz_approval_checks_the_field_and_confirms_the_saved_value(self):
+        client = Mock()
+        other = {'id': 9, 'name': 'ТИ согласовано с отд.55', 'value': 'Нет'}
+        cz = {'id': 12, 'name': 'ТИ согласовано с отд. ЦЗ', 'value': 'Нет'}
+        raw = client.issue.get.return_value.raw
+        raw.return_value = {'custom_fields': [other]}
+        with self.assertRaisesRegex(redmine.RedmineError, 'не вернул однозначное поле'):
+            redmine.approve_ti_cz(client, 42)
+        client.issue.update.assert_not_called()
+
+        raw.return_value = {'custom_fields': [other, cz]}
+        with self.assertRaisesRegex(redmine.RedmineError, 'не применил согласование'):
+            redmine.approve_ti_cz(client, 42)
+        client.issue.update.assert_called_once_with(42, custom_fields=[{'id': 12, 'value': 'Да'}])
+
+        cz['value'] = 'Да'
+        client.issue.update.reset_mock()
+        redmine.approve_ti_cz(client, 42)
+        client.issue.update.assert_not_called()

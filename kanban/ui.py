@@ -15,7 +15,7 @@ from PyQt5.QtCore import Qt, QTimer, QObject, QRunnable, QThreadPool, pyqtSignal
 from PyQt5.QtGui import QDesktopServices, QDrag, QIcon, QPixmap
 from PyQt5.QtWidgets import (QApplication, QMainWindow, QWidget, QHBoxLayout, QVBoxLayout, QBoxLayout,
     QListWidget, QListWidgetItem, QPushButton, QLabel, QLineEdit, QTextEdit, QTextBrowser, QPlainTextEdit, QComboBox,
-    QCheckBox, QDialog, QDialogButtonBox, QFormLayout, QMessageBox, QInputDialog,
+    QCheckBox, QDialog, QDialogButtonBox, QFormLayout, QGridLayout, QMessageBox, QInputDialog,
     QScrollArea, QFileDialog, QTabWidget, QTableWidget, QTableWidgetItem, QHeaderView, QMenu, QTabBar, QSplitter, QSpinBox,
     QStackedWidget, QTreeWidget, QTreeWidgetItem, QSizePolicy)
 from .store import Store, Busy, Conflict, AccessDenied, AccessRestricted, DatabaseTooNew, ACTIVITY_INTERVAL_SECONDS
@@ -4482,7 +4482,7 @@ class MainWindow(QMainWindow, Async):
             source.setAccessibleName('Открыть задачу ТИ в Redmine')
             source.setEnabled(source_url is not None)
             source.setToolTip('Открыть задачу в браузере' if source_url is not None else 'Адрес Redmine не настроен')
-            status_combo = status_save = None
+            status_combo = status_save = approve = None
             can_edit_status = (self.board_id == current['board_id'] and not current['archived']
                                and self.permissions.get('edit_external', False) and self.columns_data)
             if can_edit_status:
@@ -4497,6 +4497,8 @@ class MainWindow(QMainWindow, Async):
                 status_combo.setCurrentIndex(status_combo.findData(current['column_id']))
                 status_combo.setToolTip(current['status'])
                 meta.addWidget(status_combo, 1)
+                approve = button('Согласовать', lambda: approve_cz(), meta, 'chip')
+                approve.setToolTip(f'Установить «Да» в поле «{redmine.CZ_APPROVAL_FIELD}» в Redmine')
                 status_save = QPushButton('Сохранить статус')
                 status_save.setAutoDefault(False)
                 status_save.setEnabled(False)
@@ -4631,6 +4633,7 @@ class MainWindow(QMainWindow, Async):
             def set_busy(busy):
                 if status_combo is not None:
                     status_combo.setEnabled(not busy)
+                    approve.setEnabled(not busy)
                     update_status_button()
                 for row, subtask in enumerate(subtasks):
                     enabled = bool(parent_id and subtask.get('id') and not busy)
@@ -4662,6 +4665,23 @@ class MainWindow(QMainWindow, Async):
                     message.setText(error or 'Статус ТИ обновлён.')
 
                 if not self.save_ti_status(dialog, current, target, column, saved):
+                    saved(None, self.status.text())
+
+            def approve_cz():
+                set_busy(True)
+                message.setText('Сохранение согласования ЦЗ…')
+
+                def saved(result, error):
+                    if not dialog_open or self.access_restricted:
+                        return
+                    if result is not None:
+                        approvals, revision = result
+                        current.update(approvals=approvals, revision=revision)
+                        render_approvals()
+                    set_busy(False)
+                    message.setText(error or 'Согласование ЦЗ сохранено.')
+
+                if not self.save_ti_approval(dialog, current, saved):
                     saved(None, self.status.text())
 
             if status_combo is not None:
@@ -4875,20 +4895,28 @@ class MainWindow(QMainWindow, Async):
             if task.get('discussion'):
                 tabs.setCurrentWidget(discussion_page)
 
-            approvals = current['approvals']
             approval_panel = ti_panel(overview.work, 'Согласования по отделам')
-            for approval in approvals:
-                name, status = approval['department'], approval['status']
-                row = QHBoxLayout()
-                row.setSpacing(8)
-                row.addWidget(ti_text(name), 1)
-                badge = ti_text(status, 'FactChip')
-                badge.setAccessibleName(f'{name} · {status}')
-                badge.setProperty('tone', redmine.APPROVAL_COLORS.get(redmine.status_key(status)))
-                row.addWidget(badge, alignment=Qt.AlignVCenter)
-                approval_panel.addLayout(row)
-            if not approvals:
-                approval_panel.addWidget(ti_text('Нет согласований', 'Muted'))
+            approval_grid = QGridLayout()
+            approval_grid.setSpacing(8)
+            approval_grid.setColumnStretch(0, 1)
+            approval_panel.addLayout(approval_grid)
+
+            def render_approvals():
+                while approval_grid.count():
+                    widget = approval_grid.takeAt(0).widget()
+                    widget.hide()
+                    widget.deleteLater()
+                for row, approval in enumerate(current['approvals']):
+                    name, status = approval['department'], approval['status']
+                    approval_grid.addWidget(ti_text(name), row, 0)
+                    badge = ti_text(status, 'FactChip')
+                    badge.setAccessibleName(f'{name} · {status}')
+                    badge.setProperty('tone', redmine.APPROVAL_COLORS.get(redmine.status_key(status)))
+                    approval_grid.addWidget(badge, row, 1, Qt.AlignRight | Qt.AlignVCenter)
+                if not current['approvals']:
+                    approval_grid.addWidget(ti_text('Нет согласований', 'Muted'), 0, 0)
+
+            render_approvals()
 
             actions = QPushButton('Действия')
             actions.setAutoDefault(False)
@@ -4942,6 +4970,22 @@ class MainWindow(QMainWindow, Async):
 
         return self.redmine_operation(apply, 'Статус ТИ обновлён', completed=completed,
                                       busy_message='Сохранение статуса ТИ…', owner=dialog)
+
+    def save_ti_approval(self, dialog, task, completed):
+        board_id, issue_id = task['board_id'], task['issue_id']
+        store, url = self.store, self.redmine_url
+
+        def apply(client, rid, _statuses):
+            revision = store.ti_approval_context(board_id, issue_id)
+            redmine.approve_ti_cz(client, issue_id)
+            try:
+                result = store.save_ti_approval(board_id, issue_id, revision, url, rid)
+            except (ValueError, OSError, sqlite3.Error, Busy):
+                return None, ['ЦЗ согласовано в Redmine. Не удалось обновить доску. Обновите карточку по #ID.']
+            return result, []
+
+        return self.redmine_operation(apply, 'Согласование ЦЗ сохранено', completed=completed,
+                                      busy_message='Сохранение согласования ЦЗ…', owner=dialog)
 
     def load_kris_status_options(self, dialog, task, parent_id, subtask_id, completed):
         board_id, ti_id = task['board_id'], task['issue_id']

@@ -2475,6 +2475,7 @@ app.processEvents()
         names = ['Проект ТИ', 'ТИ открыто', 'Нет перехода']
         board = self.store.board_action('Разработка / ТИ', column_names=names)
         self.store.link_redmine_issue(board, 42, 'Карточка ТИ', names[0], names[0],
+                                      approvals=[{'department': 'ЦЗ', 'status': 'Нет'}, {'department': '55', 'status': 'Нет'}],
                                       issue_references={'check_sheet': 'Да', 'summary': {'created_at': '2026-11-01'}})
         with patch('kanban.ui.Store', return_value=self.store):
             window = MainWindow(str(self.store.folder))
@@ -2485,11 +2486,15 @@ app.processEvents()
         wait_for(lambda: not window.loading and window.board_id == board and bool(window.card_lists))
         client = window.redmine_client = Mock()
         approved = {'id': 2, 'name': 'Утверждено'}
-        issue = {'status': {'id': 1, 'name': names[0]}, 'allowed_statuses': [approved]}
+        cz = {'id': 17, 'name': 'ТИ согласовано с отд.ЦЗ', 'value': 'Нет'}
+        issue = {'status': {'id': 1, 'name': names[0]}, 'allowed_statuses': [approved], 'custom_fields': [cz]}
         client.issue.get.return_value = SimpleNamespace(raw=lambda: issue)
 
-        def update(issue_id, status_id):
-            issue.update(status=approved, updated_on='2026-11-30T10:00:00Z')
+        def update(issue_id, **fields):
+            if 'custom_fields' in fields:
+                cz['value'] = fields['custom_fields'][0]['value']
+            else:
+                issue.update(status=approved, updated_on='2026-11-30T10:00:00Z')
             return True
 
         client.issue.update.side_effect = update
@@ -2514,6 +2519,15 @@ app.processEvents()
             wait_for(lambda: combo.isEnabled() and combo.currentIndex() == 0)
             client.issue.update.assert_not_called()
             self.assertTrue(any('не разрешает переход' in label.text() for label in dialog.findChildren(QLabel)))
+            approve = next(button for button in dialog.findChildren(QPushButton) if button.text() == 'Согласовать')
+            self.assertIs(approve.parentWidget(), combo.parentWidget())
+            approve.click()
+            wait_for(lambda: approve.isEnabled() and not window.loading)
+            client.issue.update.assert_called_once_with(42, custom_fields=[{'id': 17, 'value': 'Да'}])
+            self.assertTrue(any(label.accessibleName() == 'ЦЗ · Да' and label.property('tone') == 'green'
+                                for label in dialog.findChildren(QLabel, 'FactChip')))
+            self.assertEqual(combo.currentText(), names[0])
+            client.issue.update.reset_mock()
             combo.setCurrentIndex(1)
             save.click()
             wait_for(lambda: combo.isEnabled() and not save.isEnabled())
@@ -2529,6 +2543,7 @@ app.processEvents()
         self.assertEqual(window.card_lists[1].item(0).data(Qt.UserRole)['redmine_id'], 42)
         saved = self.store.redmine_tasks(board)[0]
         self.assertEqual(saved['status'], 'Утверждено')
+        self.assertEqual(saved['approvals'], [{'department': 'ЦЗ', 'status': 'Да'}, {'department': '55', 'status': 'Нет'}])
         self.assertEqual(saved['issue_references']['check_sheet'], 'Да')
         self.assertEqual(saved['issue_references']['summary']['updated_at'], '2026-11-30T10:00:00Z')
 
