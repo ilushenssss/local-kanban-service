@@ -8,6 +8,7 @@ from PyQt5.QtCore import QDateTime, QTimeZone, Qt, pyqtSignal
 from PyQt5.QtWidgets import (QGridLayout, QHeaderView, QHBoxLayout, QLabel, QPushButton, QScrollArea,
                              QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
+from .bugzilla import is_closed
 from .charts import Chart, COLORS
 from .presentation import date_text
 from .redmine import status_key
@@ -45,6 +46,8 @@ def summarize_project(timezone, ti, bugs, period):
     names = [{}, {}]
     for index, records in enumerate((ti, bugs)):
         for record in records:
+            if index == 1 and is_closed(record):
+                continue
             day = creation_day(record.get('created_at'), zone)
             if day is None:
                 undated[index] += 1

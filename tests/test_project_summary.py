@@ -44,12 +44,15 @@ class ProjectSummaryTest(unittest.TestCase):
             admin.save_bugzilla_cards(selected, config, {
                 '1': {'id': 1, 'creation_time': february, 'status': 'NEW',
                       'assigned_to': 'anna@example.test', 'assigned_to_name': 'Анна', 'cf_event_1': 'Выпуск ТИ'},
+                '2': {'id': 2, 'creation_time': april, 'status': 'NEW',
+                      'assigned_to': 'anna@example.test', 'assigned_to_name': 'Анна'},
                 '3': {'id': 3, 'assigned_to': 'anna', 'cf_event_1': 'Дальнейшее действие'},
             }, summary={
                 '2': {'created_at': april, 'status': 'CLOSED', 'assignee': 'Анна', 'assignee_id': 'anna@example.test'},
                 '4': {'created_at': april, 'status': 'NEW'},
                 '6': {'created_at': april, 'status': 'NEW', 'assignee_id': 'joanna@example.test'},
                 '7': {'status': 'NEW', 'assignee_id': 'anna@other.test'},
+                '8': {'status': ' Закрыто ', 'assignee_id': 'anna@example.test'},
             })
             admin.save_bugzilla_cards(sibling, config, {
                 '1': {'id': 1, 'creation_time': february, 'status': 'NEW',
@@ -60,20 +63,20 @@ class ProjectSummaryTest(unittest.TestCase):
             for board, number in ((hidden, '9'), (other, '10')):
                 admin.save_bugzilla_cards(board, config, {number: {'id': int(number), 'creation_time': february,
                                                                  'assigned_to': 'anna@example.test'}})
-            self.assertEqual(set(admin.bugzilla_board_snapshot(selected)['cards']), {'1', '3'})
+            self.assertEqual(set(admin.bugzilla_board_snapshot(selected)['cards']), {'1', '2', '3'})
             reader = Store(folder, 'employee')
             employees = [' ANNA ', 'Петров Пётр']
             with self.assertRaises(AccessDenied):
                 reader.project_summary_data(hidden, employees)
             source = reader.project_summary_data(selected, employees)
             summary = summarize_project(*source, ('2026-02-01', '2026-04-30'))
-            self.assertEqual(summary['months'], [('02.2026', 2, 1), ('03.2026', 0, 0), ('04.2026', 1, 2)])
-            self.assertEqual(summary['totals'], [3, 3])
+            self.assertEqual(summary['months'], [('02.2026', 2, 1), ('03.2026', 0, 0), ('04.2026', 1, 1)])
+            self.assertEqual(summary['totals'], [3, 2])
             self.assertEqual(summary['undated'], [1, 1])
             self.assertEqual(dict(summary['people'][0]), {'Анна': {'ТИ открыто': 1}, 'Без исполнителя': {'ТИ открыто': 1}})
-            self.assertEqual(dict(summary['people'][1]), {'Анна': {'NEW': 1, 'CLOSED': 1},
+            self.assertEqual(dict(summary['people'][1]), {'Анна': {'NEW': 1},
                                                          'Пётр Петров': {'Неизвестный статус': 1}})
-            self.assertEqual(summarize_project(*source, (None, None))['totals'], [4, 3])
+            self.assertEqual(summarize_project(*source, (None, None))['totals'], [4, 2])
             self.assertEqual(summarize_project(*source, ('2026-05-01', None))['totals'], [1, 0])
             self.assertEqual(summarize_project(*source, (None, '2026-02-01'))['totals'], [2, 1])
             self.assertEqual(summarize_project(*reader.project_summary_data(other, employees), (None, None))['totals'], [1, 1])
