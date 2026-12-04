@@ -145,7 +145,8 @@ QWidget#TiPanel { background: %(background)s; border: 1px solid %(border)s; bord
 QLabel#TiReference, QLabel#TiProgressScore { font-weight: 600; color: %(secondary)s; }
 QLabel#TiProgressScore { font-size: 18px; }
 QLabel#TiPersonInitials { background: %(selection)s; color: %(selected_text)s; border-radius: 17px; font-weight: 600; }
-QTabWidget#TiDetailTabs QTabBar::tab { padding: 8px 10px; min-width: 0; }
+QTabBar#TiDetailTabBar { font-weight: 600; }
+QTabBar#TiDetailTabBar::tab { padding: 8px 12px; min-width: 32px; min-height: 22px; }
 QWidget#ColumnPanel { background: %(column)s; border: 1px solid %(border)s; border-radius: 9px; }
 QWidget#ColumnPanel QLabel { background: transparent; border: none; }
 QLabel#ColumnTitle { padding: 4px 3px; border-radius: 5px; color: %(text)s; font-size: 13px; }
@@ -256,6 +257,7 @@ QComboBox#KrisApprovalStatus::drop-down { width: 21px; }
 QComboBox#KrisApprovalStatus[tone="green"]:enabled { color: %(green_text)s; background: %(green_surface)s; }
 QComboBox#KrisApprovalStatus[tone="yellow"]:enabled { color: %(yellow_text)s; background: %(yellow_surface)s; }
 QComboBox#KrisApprovalStatus:focus { border-color: %(accent)s; }
+QPushButton#KrisDueDate { margin: 4px 2px; padding: 4px 3px; font-size: 12px; }
 QTabWidget::pane { border: none; }
 QTabBar::tab { padding: 10px 16px; min-width: 76px; min-height: 22px; font-weight: 600; color: %(muted)s; border-bottom: 2px solid transparent; }
 QTabBar::tab:selected { color: %(selected_text)s; border-bottom: 2px solid %(accent)s; }

@@ -579,8 +579,7 @@ def read_kris_children(client, parent_id, assignee_cache, *, parent=None):
         status = (child.get('status') or {}).get('name')
         if status_key(status or '') == 'действие не требуется':
             continue
-        missing_due_date = status_key(status or '') == 'кодирование' and 'due_date' not in child
-        if not status or not child.get('subject') or 'assigned_to' not in child or missing_due_date:
+        if not status or not child.get('subject') or 'assigned_to' not in child or 'due_date' not in child:
             child = dict(child, **client.issue.get(child['id']).raw())
             status = (child.get('status') or {}).get('name')
         if not status:
@@ -592,7 +591,8 @@ def read_kris_children(client, parent_id, assignee_cache, *, parent=None):
         if parent_title and parent_title in title:
             title = title.replace(parent_title, '', 1).strip(' :–—·-')
         assignee = kris_assignee_name(client, child.get('assigned_to') or {}, assignee_cache)
-        subtasks.append({'id': child['id'], 'title': title, 'assignee': assignee, 'status': status.strip()})
+        subtasks.append({'id': child['id'], 'title': title, 'assignee': assignee, 'status': status.strip(),
+                         'due_date': child.get('due_date')})
         total += 1
         done += 'выполнено' in key
         if key == 'кодирование':
@@ -610,17 +610,65 @@ def read_kris_children(client, parent_id, assignee_cache, *, parent=None):
     return progress
 
 
+def require_kris_subtask(client, data, issue_id, parent_id, role, field):
+    if issue_id == parent_id or (data.get('parent') or {}).get('id') != parent_id:
+        raise RedmineError('Подзадача больше не относится к этой КРИС_ТИ. Обновите карточку ТИ.')
+    if role not in ('admin', 'manager'):
+        assignee_id = (data.get('assigned_to') or {}).get('id')
+        if not assignee_id or assignee_id != client.user.get('current').id:
+            raise RedmineError(f'{field} может менять администратор, менеджер или назначенный исполнитель.')
+
+
+def kris_due_date(client, issue_id, parent_id, role):
+    from redminelib.exceptions import AuthError, ForbiddenError, ResourceNotFoundError
+
+    try:
+        data = client.issue.get(issue_id).raw()
+        require_kris_subtask(client, data, issue_id, parent_id, role, 'Срок')
+        return data.get('due_date') or None
+    except AuthError:
+        raise RedmineAuthError('Сеанс Redmine недействителен. Войдите заново.') from None
+    except (ForbiddenError, ResourceNotFoundError):
+        raise RedmineError('Задача КРИС_ТИ не найдена или недоступна в Redmine.') from None
+    except RedmineError:
+        raise
+    except Exception:
+        raise RedmineError('Не удалось получить срок подзадачи КРИС_ТИ.') from None
+
+
+def change_kris_due_date(client, ti_id, issue_id, parent_id, role, expected, due_date):
+    from redminelib.exceptions import AuthError, ForbiddenError, ResourceNotFoundError, ValidationError
+
+    due_date = date.fromisoformat(due_date).isoformat() if due_date else None
+    current = kris_due_date(client, issue_id, parent_id, role)
+    if current == due_date:
+        return
+    if current != expected:
+        raise RedmineError('Срок изменился в Redmine. Откройте календарь заново.')
+    try:
+        parent = client.issue.get(parent_id).raw()
+        if str(ti_id) not in kris_ti_ids(parent):
+            raise RedmineError('Связь КРИС_ТИ с этой ТИ изменилась. Обновите карточку ТИ.')
+        if not client.issue.update(issue_id, due_date=due_date or ''):
+            raise RedmineError('Redmine не подтвердил изменение срока.')
+        if (client.issue.get(issue_id).raw().get('due_date') or None) != due_date:
+            raise RedmineError('Redmine не применил выбранный срок. Проверьте права на изменение поля.')
+    except AuthError:
+        raise RedmineAuthError('Сеанс Redmine недействителен. Войдите заново и проверьте срок.') from None
+    except (ForbiddenError, ResourceNotFoundError, ValidationError):
+        raise RedmineError('Redmine отклонил изменение срока. Проверьте права и выбранную дату.') from None
+    except RedmineError:
+        raise
+    except Exception:
+        raise RedmineError('Не удалось подтвердить новый срок. Откройте календарь для проверки.') from None
+
+
 def kris_status_options(client, issue_id, parent_id, role, *, keywords=None):
     from redminelib.exceptions import AuthError, ForbiddenError, ResourceNotFoundError
 
     try:
         data = client.issue.get(issue_id, include='allowed_statuses').raw()
-        if issue_id == parent_id or (data.get('parent') or {}).get('id') != parent_id:
-            raise RedmineError('Подзадача больше не относится к этой КРИС_ТИ. Обновите карточку ТИ.')
-        if role not in ('admin', 'manager'):
-            assignee_id = (data.get('assigned_to') or {}).get('id')
-            if not assignee_id or assignee_id != client.user.get('current').id:
-                raise RedmineError('Статус может менять администратор, менеджер или назначенный исполнитель.')
+        require_kris_subtask(client, data, issue_id, parent_id, role, 'Статус')
         current_id = (data.get('status') or {}).get('id')
         if not current_id:
             raise RedmineError('Redmine не вернул ID текущего статуса подзадачи КРИС_ТИ.')

@@ -355,7 +355,7 @@ class RedmineTest(unittest.TestCase):
         issues = {
             72: resource({'id': 72, 'subject': '  ТИ-1157 · КРИС  ', 'children': [
                 {'id': 101, 'subject': 'ТИ-1157 · КРИС — Схема', 'status': {'name': 'Выполнено (проверено)'},
-                 'assigned_to': {'id': 9, 'name': 'Иван Петров'}, 'children': [{'id': 999}]},
+                 'assigned_to': {'id': 9, 'name': 'Иван Петров'}, 'due_date': '2027-01-20', 'children': [{'id': 999}]},
                 {'id': 102}, {'id': 103, 'status': {'name': 'Кодирование'}, 'subject': 'Сервис'},
                 {'id': 104, 'status': {'name': 'Действие не требуется'}},
             ]}),
@@ -373,9 +373,12 @@ class RedmineTest(unittest.TestCase):
         progress, errors = read_kris_progress(client, iter([42, 43, 44, 45]), 73)
         self.assertEqual(progress, {
             42: {'parent_id': 72, 'done': 2, 'total': 3, 'subject': 'ТИ-1157 · КРИС',
-                 'subtasks': [{'id': 101, 'title': 'Схема', 'assignee': 'Петров Иван', 'status': 'Выполнено (проверено)'},
-                              {'id': 102, 'title': 'Комплект', 'assignee': 'Петров Иван', 'status': 'ВЫПОЛНЕНО'},
-                              {'id': 103, 'title': 'Сервис', 'assignee': '', 'status': 'Кодирование'}],
+                 'subtasks': [{'id': 101, 'title': 'Схема', 'assignee': 'Петров Иван', 'status': 'Выполнено (проверено)',
+                               'due_date': '2027-01-20'},
+                              {'id': 102, 'title': 'Комплект', 'assignee': 'Петров Иван', 'status': 'ВЫПОЛНЕНО',
+                               'due_date': None},
+                              {'id': 103, 'title': 'Сервис', 'assignee': '', 'status': 'Кодирование',
+                               'due_date': '2027-02-03'}],
                  'coding': [{'subject': 'Сервис', 'due_date': '2027-02-03'}]},
             43: {'parent_id': 73, 'parent_status': 'Кодирование', 'done': 0, 'total': 0, 'subtasks': [],
                  'coding': [{'subject': '#73', 'due_date': '2027-02-07'}]},
@@ -429,6 +432,36 @@ class RedmineTest(unittest.TestCase):
                 client.issue.update.reset_mock()
                 redmine.change_kris_status(client, 42, 101, 72, role, 1, 2)
                 client.issue.update.assert_called_once_with(101, status_id=2)
+
+    @unittest.skipUnless(find_spec('redminelib'), 'python-redmine is optional')
+    def test_kris_due_date_checks_access_conflicts_and_redmine_confirmation(self):
+        client = Mock()
+        child = {'parent': {'id': 72}, 'assigned_to': {'id': 9}, 'due_date': '2026-12-10'}
+        parent = {'custom_fields': [{'name': 'Расположение ТИ', 'value': '#42'}]}
+        client.issue.get.side_effect = lambda issue_id: SimpleNamespace(raw=lambda: {101: child, 72: parent}[issue_id])
+        client.user.get.return_value.id = 10
+        old, new = '2026-12-10', '2026-12-11'
+        with self.assertRaisesRegex(redmine.RedmineError, 'назначенный исполнитель'):
+            redmine.change_kris_due_date(client, 42, 101, 72, 'employee', old, new)
+        with self.assertRaisesRegex(redmine.RedmineError, 'Срок изменился'):
+            redmine.change_kris_due_date(client, 42, 101, 72, 'admin', None, new)
+        with self.assertRaisesRegex(redmine.RedmineError, 'Связь КРИС_ТИ'):
+            redmine.change_kris_due_date(client, 43, 101, 72, 'manager', old, new)
+        client.issue.update.assert_not_called()
+        with self.assertRaisesRegex(redmine.RedmineError, 'не применил'):
+            redmine.change_kris_due_date(client, 42, 101, 72, 'admin', old, new)
+        client.issue.update.reset_mock()
+        client.user.get.return_value.id = 9
+
+        def update(issue_id, due_date):
+            child['due_date'] = due_date or None
+            return True
+
+        client.issue.update.side_effect = update
+        redmine.change_kris_due_date(client, 42, 101, 72, 'employee', old, new)
+        redmine.change_kris_due_date(client, 42, 101, 72, 'manager', new, None)
+        self.assertEqual(client.issue.update.call_args_list, [call(101, due_date=new), call(101, due_date='')])
+        self.assertIsNone(child['due_date'])
 
     @unittest.skipUnless(find_spec('redminelib'), 'python-redmine is optional')
     def test_kris_status_uses_catalog_and_verifies_legacy_server_writes(self):

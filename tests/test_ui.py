@@ -2227,11 +2227,12 @@ assert window.isVisible()
         self.assertEqual(saved['issue_references']['check_sheet'], 'Да')
         self.assertEqual(saved['issue_references']['summary']['updated_at'], '2026-11-30T10:00:00Z')
 
-    def test_assigned_employee_changes_kris_status_from_table_dropdown(self):
+    def test_assigned_employee_changes_kris_status_and_due_date_from_table(self):
         from importlib.util import find_spec
         from types import SimpleNamespace
         from unittest.mock import Mock
         from PyQt5.QtWidgets import QLabel
+        from kanban.widgets import DateField
 
         if not find_spec('redminelib'):
             self.skipTest('python-redmine is optional')
@@ -2266,14 +2267,22 @@ assert window.isVisible()
         client.issue.get.side_effect = lambda issue_id, **_: SimpleNamespace(raw=lambda: {101: child, 102: other, 72: parent}[issue_id])
         client.user.get.return_value.raw.return_value = {'lastname': 'Петров', 'firstname': 'Иван'}
 
-        def update(issue_id, status_id):
-            child['status'] = statuses[status_id - 1]
+        def update(issue_id, **fields):
+            if 'status_id' in fields:
+                child['status'] = statuses[fields['status_id'] - 1]
+            if 'due_date' in fields:
+                child['due_date'] = fields['due_date']
             return True
 
         client.issue.update.side_effect = update
         observed = []
 
         def dialog_exec(dialog):
+            if dialog.windowTitle() == 'Срок завершения КРИС_ТИ':
+                date_field = dialog.findChild(DateField)
+                self.assertIsNone(date_field.value())
+                date_field.set_value('2026-12-18')
+                return QDialog.Accepted
             dialog.show()
             dialog.findChild(QTabWidget, "TiDetailTabs").setCurrentIndex(1)
             table = dialog.findChild(QTableWidget)
@@ -2300,6 +2309,8 @@ assert window.isVisible()
             choose_option(combo, 2)
             wait_for(lambda: table.cellWidget(0, 2).currentText() == 'Выполнено')
             observed.append(any(label.text().startswith('50% (1/2)') for label in dialog.findChildren(QLabel)))
+            table.cellWidget(0, 3).click()
+            wait_for(lambda: table.cellWidget(0, 3).text() == '18.12.2026')
             dialog.hide()
             return QDialog.Accepted
 
@@ -2307,9 +2318,11 @@ assert window.isVisible()
             window.open_task(window.card_lists[0].item(0).data(Qt.UserRole))
             wait_for(lambda: observed and not window.loading and not window.mutating)
         self.assertEqual(observed, [True])
-        client.issue.update.assert_called_once_with(101, status_id=2)
+        from unittest.mock import call
+        self.assertEqual(client.issue.update.call_args_list, [call(101, status_id=2), call(101, due_date='2026-12-18')])
         current = self.store.redmine_tasks(board)[0]
         self.assertEqual(current['kris_progress']['done'], 1)
+        self.assertEqual(current['kris_progress']['subtasks'][0]['due_date'], '2026-12-18')
         self.assertEqual(current['status'], 'Проект ТИ')
         self.assertIn('50% (1/2)', window.card_lists[0].item(0).toolTip())
 
@@ -2472,7 +2485,7 @@ assert window.isVisible()
             member.open_task(item.data(Qt.UserRole))
             wait_for(lambda: bool(dialog_tables))
         expected_rows = [[row['title'], row['assignee'] or 'Не назначена', row['status']] for row in subtasks]
-        self.assertEqual(dialog_tables, [(['Название', 'Назначена', 'Статус'], expected_rows,
+        self.assertEqual(dialog_tables, [(['Название', 'Назначена', 'Статус', 'Срок'], expected_rows,
                                           QTableWidget.NoEditTriggers)])
         policy, table_scroll, dialog_scroll, last_row_bottom, viewport_height, current_row = scroll_geometry[0]
         self.assertEqual(policy, Qt.ScrollBarAlwaysOff)
@@ -3578,6 +3591,12 @@ assert window.isVisible()
             self.assertEqual(tabs.currentIndex(), 0)
             self.assertEqual([tabs.tabText(index).partition(' (')[0] for index in range(tabs.count())],
                              ['Обзор', 'Подзадачи', 'УОТ', 'Обсуждение'])
+            bar = tabs.tabBar()
+            rects = [bar.tabRect(index) for index in range(bar.count())]
+            for index, rect in enumerate(rects):
+                self.assertGreaterEqual(rect.width(), bar.fontMetrics().horizontalAdvance(bar.tabText(index)) + 16)
+                self.assertGreaterEqual(rect.height(), bar.fontMetrics().lineSpacing())
+            self.assertTrue(all(left.right() < right.left() for left, right in zip(rects, rects[1:])))
             page = tabs.widget(0)
             panels = {label.text(): label.parentWidget() for label in page.findChildren(QLabel, 'SectionTitle')}
             deadline_panel = panels['Ближайшие сроки']
@@ -3704,7 +3723,8 @@ assert window.isVisible()
             self.assertEqual(table.cellWidget(0, 2).label_option()[0].currentText, 'Кодирование')
             self.assertEqual(combo.toolTip(), statuses[2])
             self.assertLessEqual(option.fontMetrics.horizontalAdvance(option.currentText), field.width())
-            self.assertGreater(table.columnWidth(0), table.columnWidth(2))
+            self.assertGreaterEqual(table.columnWidth(0), 70)
+            self.assertEqual(table.cellWidget(0, 3).text(), '—')
             active = next(control for control in tabs.widget(1).findChildren(QCheckBox) if control.text() == 'Только активные')
             active.click()
             self.assertTrue(table.isRowHidden(1))
