@@ -4738,31 +4738,8 @@ class MainWindow(QMainWindow, Async):
             uot_layout.setAlignment(Qt.AlignTop)
             ti_page(tabs, 'УОТ', uot_page)
             for entry in current.get('uot_tasks', ()):
-                panel = ti_panel(uot_layout, f'#{entry["id"]} · {entry["title"]}')
-                fields = [
-                    ('Статус', entry['status']),
-                    ('Исполнитель', entry['assignee']),
-                    ('Начало', date_text(entry.get('start_date'))),
-                    ('Срок', date_text(entry['due_date'])),
-                    ('Приоритет', entry.get('priority')),
-                    ('Проект', entry.get('project')),
-                    ('Тип задачи', entry.get('tracker')),
-                    ('Автор', entry.get('author')),
-                ]
-                if entry.get('progress') is not None:
-                    fields.append(('Готовность', f'{entry["progress"]}%'))
-                fields.extend((caption, date_text(entry[key], True, self.timezone))
-                              for caption, key in (('Создано', 'created_at'), ('Изменено', 'updated_at'),
-                                                   ('Закрыто', 'closed_at')) if entry.get(key))
-                for caption, value in fields:
-                    panel.addWidget(ti_text(f'{caption} · {value or "—"}'))
-                description = ti_text(entry.get('description') or 'В Redmine нет описания.')
-                description.setTextInteractionFlags(Qt.TextSelectableByMouse)
-                panel.addWidget(description)
-                if self.redmine_url:
-                    url = f'{self.redmine_url.rstrip("/")}/issues/{entry["id"]}'
-                    button('Открыть в Redmine', lambda _=False, target=url: QDesktopServices.openUrl(QUrl(target)),
-                           panel, 'quiet')
+                panel = ti_panel(uot_layout, entry['title'])
+                panel.addWidget(ti_text(f'Срок · {date_text(entry["due_date"])}'))
             if not current.get('uot_tasks'):
                 uot_layout.addWidget(ti_text('Нет доступных связанных задач УОТ.', 'Muted'))
 

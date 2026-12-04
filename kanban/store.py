@@ -890,22 +890,14 @@ class Store:
 
     def ti_uot_index(self, c, actor, *, key=None):
         index = {}
-        for owner, cards in self.uot_task_groups(c, actor, self.uot_sector_head_in(c, actor)):
-            details = None
+        for _, cards in self.uot_task_groups(c, actor, self.uot_sector_head_in(c, actor)):
             for card in cards:
                 keys = ti_numbers(card['title']) or {tuple(entry) for entry in card.get('ti_keys', ())}
                 if key is not None:
-                    if key not in keys:
-                        continue
-                    keys = (key,)
-                    if details is None:
-                        row = c.execute('SELECT value FROM settings WHERE key=?',
-                                        ('uot_details:' + owner['login'],)).fetchone()
-                        details = json.loads(row[0]) if row else {}
-                    entry = {**card, **details.get(str(card['id']), {}),
-                             'assignee': card.get('assignee') or owner['display_name']}
-                else:
-                    entry = {field: card[field] for field in ('id', 'title', 'due_date')}
+                    keys.intersection_update((key,))
+                if not keys:
+                    continue
+                entry = {field: card[field] for field in ('id', 'title', 'due_date')}
                 for pair in keys:
                     index.setdefault(pair, []).append(entry)
         for tasks in index.values():

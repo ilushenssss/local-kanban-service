@@ -308,7 +308,7 @@ class StoreTest(unittest.TestCase):
         self.s.set_uot_sector_head(self.s.profile()['id'], True)
         self.assertEqual(card_links(self.s), {4: [100, 101], 5: []})
         detail = bob.redmine_tasks(board, issue_id=4, include_uot=True)[0]['uot_tasks']
-        self.assertEqual([(task['id'], task['description']) for task in detail], [(101, 'Полное описание')])
+        self.assertEqual(detail, [{'id': 101, 'title': 'Согласовать', 'due_date': '2026-12-10'}])
         self.s.set_board_access(board, [], self.s.profile()['id'])
         with self.assertRaises(AccessDenied):
             bob.redmine_tasks(board, issue_id=4, include_uot=True)
@@ -374,7 +374,7 @@ class StoreTest(unittest.TestCase):
             self.assertEqual({card['redmine_id']: [entry['id'] for entry in card.get('uot_tasks', [])]
                               for card in cards}, {1: [100], 2: [], 3: [], 4: []})
             detail = self.s.redmine_tasks(board, issue_id=1, include_uot=True)[0]['uot_tasks']
-            self.assertEqual([entry['description'] for entry in detail], ['Полное описание'])
+            self.assertEqual(detail, [{'id': 100, 'title': task['title'], 'due_date': '2026-12-10'}])
 
         verify_links()
         _, updated = self.s.uot_refresh_config()

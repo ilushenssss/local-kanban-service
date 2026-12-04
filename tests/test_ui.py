@@ -3591,10 +3591,10 @@ assert window.isVisible()
             for chip in chips:
                 self.assertLessEqual(chip.fontMetrics().horizontalAdvance(chip.text()), chip.contentsRect().width())
             tabs.setCurrentIndex(2)
-            texts = [label.text() for label in tabs.currentWidget().findChildren(QLabel)]
-            self.assertIn('#101 · Разработать проект ТИ-0028р4', texts)
-            self.assertIn('Срок · 10.12.2026', texts)
-            self.assertIn('Текст поручения УОТ', texts)
+            page = tabs.currentWidget()
+            self.assertEqual([label.text() for label in page.findChildren(QLabel)],
+                             ['Разработать проект ТИ-0028р4', 'Срок · 10.12.2026'])
+            self.assertFalse(page.findChildren(QPushButton))
             opened.append(True)
             return QDialog.Accepted
 
