@@ -430,6 +430,30 @@ class Store:
                     return endpoint, row['display_name']
             raise ValueError('Сотрудник сейчас недоступен для личной переписки.')
 
+    def clear_private_chat(self, session):
+        with self.exclusive(), self.connection() as c:
+            c.execute('BEGIN IMMEDIATE')
+            row = c.execute("SELECT s.key,s.value FROM settings s JOIN users u ON s.key='private_chat:' || u.id "
+                            'WHERE u.login=?', (self.login,)).fetchone()
+            if row and json.loads(row['value']).get('session') == session:
+                c.execute('DELETE FROM settings WHERE key=?', (row['key'],))
+            c.commit()
+
+    def private_chat_candidates(self):
+        with self.connection() as c:
+            c.execute('BEGIN')
+            self.actor(c)
+            rows = c.execute("""SELECT u.id,u.display_name,s.value FROM users u
+                                LEFT JOIN settings s ON s.key='private_chat:' || u.id
+                                WHERE u.restricted=0 ORDER BY u.display_name,u.id""")
+            people, online = {}, set()
+            now = time.time()
+            for user_id, name, presence in rows:
+                people[user_id] = name
+                if presence and json.loads(presence).get('expires', 0) > now:
+                    online.add(user_id)
+            return people, online
+
     def private_chat_people(self, members=None):
         with self.connection() as c:
             c.execute('BEGIN')

@@ -123,6 +123,8 @@ class PrivateChatTransport:
             threading.Thread(target=self.server.serve_forever, kwargs={'poll_interval': 0.1}, daemon=True).start()
         try:
             self.user_id = self.store.publish_private_chat(self.endpoint)
+            if self.stopped.is_set():
+                self.store.clear_private_chat(self.session.hex())
         except Exception:
             self.stop()
             raise
@@ -750,8 +752,11 @@ class PrivateChats(QObject):
     def stop(self):
         self.timer.stop()
         if self.transport:
-            self.transport.stop()
+            transport = self.transport
+            transport.stop()
             self.transport = None
+            self.window.work(lambda: transport.store.clear_private_chat(transport.session.hex()),
+                             lambda *_: None, background=True)
         self.ready = False
         if self.dialog:
             self.dialog.close()
@@ -774,21 +779,33 @@ class PrivateChats(QObject):
         if not self.ready or transport is None or dialog is None:
             return
 
-        def loaded(people, error):
+        def loaded(result, error):
             if self.transport is not transport or self.dialog is not dialog or not dialog.isVisible():
                 return
             if error:
                 self.window.status.setText(str(error))
                 return
+            people, online = result
             picker = QDialog(dialog)
             picker.setWindowTitle('Новая переписка')
             picker.resize(420, 440)
             layout = QVBoxLayout(picker)
             users = QListWidget()
             users.setAccessibleName('Участники переписки')
+            users.setIconSize(QSize(12, 12))
+            dot = QPixmap(12, 12)
+            dot.fill(Qt.transparent)
+            painter = QPainter(dot)
+            painter.setRenderHint(QPainter.Antialiasing)
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(QColor('#229654'))
+            painter.drawEllipse(2, 2, 8, 8)
+            painter.end()
+            online_icon = QIcon(dot)
+            items = {}
             for user_id, name in people.items():
                 if user_id != transport.user_id:
-                    item = QListWidgetItem(name, users)
+                    item = items[user_id] = QListWidgetItem(name, users)
                     item.setData(Qt.UserRole, user_id)
                     item.setCheckState(Qt.Unchecked)
             layout.addWidget(users)
@@ -809,7 +826,37 @@ class PrivateChats(QObject):
 
             users.itemChanged.connect(enable_open)
             enable_open()
+
+            def show_presence(active):
+                for user_id, item in items.items():
+                    is_online = user_id in active
+                    text = 'TeamSync запущен' if is_online else 'Сеанс TeamSync не обнаружен'
+                    if item.toolTip() != text:
+                        item.setIcon(online_icon if is_online else QIcon())
+                        item.setToolTip(text)
+                        item.setData(Qt.AccessibleDescriptionRole, text)
+
+            show_presence(online)
+            presence_timer = QTimer(picker)
+            presence_timer.setObjectName('PrivateChatPresenceTimer')
+            presence_timer.setSingleShot(True)
+
+            def refresh_presence():
+                def done(current, error):
+                    if not picker_open or self.transport is not transport:
+                        return
+                    if not error:
+                        show_presence(current[1])
+                    presence_timer.start(10000)
+
+                self.window.work(transport.store.private_chat_candidates, done, background=True)
+
+            presence_timer.timeout.connect(refresh_presence)
+            presence_timer.start(10000)
+            picker_open = True
             accepted = picker.exec_() == QDialog.Accepted
+            picker_open = False
+            presence_timer.stop()
             peers = selected()
             picker.deleteLater()
             if not accepted or self.transport is not transport or self.dialog is not dialog:
@@ -821,7 +868,7 @@ class PrivateChats(QObject):
                 self.group_conversation(members, people)
                 dialog.show_conversation(members)
 
-        self.window.work(transport.store.private_chat_people, loaded)
+        self.window.work(transport.store.private_chat_candidates, loaded)
 
     def group_conversation(self, members, people):
         name = ', '.join(people[member] for member in members if member != self.transport.user_id)

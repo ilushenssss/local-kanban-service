@@ -10,6 +10,25 @@ from test_stickers import image_bytes
 
 
 class PrivateChatTest(unittest.TestCase):
+    def test_presence_expires_and_an_old_session_cannot_remove_a_new_session(self):
+        with tempfile.TemporaryDirectory() as folder:
+            alice = Store(folder, 'alice')
+            alice.initialize_admin('alice')
+            bob_id = add_active_user(alice, 'bob', 'Борис')
+            bob = Store(folder, 'bob')
+            with patch('kanban.store.time.time', return_value=1000):
+                bob.publish_private_chat({'session': 'old'})
+                bob.publish_private_chat({'session': 'new'})
+                bob.clear_private_chat('old')
+                self.assertEqual(alice.private_chat_candidates()[1], {bob_id})
+            with patch('kanban.store.time.time', return_value=1180):
+                self.assertEqual(alice.private_chat_candidates()[1], set())
+                bob.publish_private_chat({'session': 'new'}, renew=True)
+                self.assertEqual(alice.private_chat_candidates()[1], {bob_id})
+                bob.clear_private_chat('new')
+                self.assertEqual(alice.private_chat_candidates()[1], set())
+                self.assertIsNone(bob.publish_private_chat({'session': 'new'}, renew=True))
+
     def test_group_retries_pending_members_without_storing_messages(self):
         with tempfile.TemporaryDirectory() as folder:
             alice = Store(folder, 'alice')

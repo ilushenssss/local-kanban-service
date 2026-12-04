@@ -688,12 +688,15 @@ app.processEvents()
         self.assertIsNone(receiver.private_chats.dialog)
 
     def test_private_group_can_be_created_from_launcher_and_marks_reads(self):
+        from PyQt5.QtCore import QTimer
         from PyQt5.QtWidgets import QListWidget
         from kanban.private_chat import MessageSticker
         from test_stickers import image_bytes
 
         stores = (self.store, Store(self.store.folder, 'colleague'), Store(self.store.folder, 'designer'))
         ids = [store.profile()['id'] for store in stores]
+        offline = Store(self.store.folder, 'another')
+        offline_id = offline.profile()['id']
         members = tuple(sorted(ids))
         windows = []
         for store in stores:
@@ -709,10 +712,20 @@ app.processEvents()
 
         def select_members(picker):
             listing = picker.findChild(QListWidget)
-            for row in range(listing.count()):
-                item = listing.item(row)
-                if item.data(Qt.UserRole) in ids[1:]:
-                    item.setCheckState(Qt.Checked)
+            items = {listing.item(row).data(Qt.UserRole): listing.item(row) for row in range(listing.count())}
+            for user_id in ids[1:]:
+                self.assertFalse(items[user_id].icon().isNull())
+                self.assertEqual(items[user_id].toolTip(), 'TeamSync запущен')
+                items[user_id].setCheckState(Qt.Checked)
+            self.assertTrue(items[offline_id].icon().isNull())
+            presence = picker.findChild(QTimer, 'PrivateChatPresenceTimer')
+            offline.publish_private_chat({'session': 'started'})
+            presence.timeout.emit()
+            wait_for(lambda: not items[offline_id].icon().isNull())
+            offline.clear_private_chat('started')
+            presence.timeout.emit()
+            wait_for(lambda: items[offline_id].icon().isNull())
+            self.assertTrue(all(items[user_id].checkState() == Qt.Checked for user_id in ids[1:]))
             actions = picker.findChild(QDialogButtonBox)
             self.assertTrue(actions.button(QDialogButtonBox.Ok).isEnabled())
             actions.button(QDialogButtonBox.Ok).click()
@@ -744,6 +757,9 @@ app.processEvents()
             isinstance(w.private_chats.dialog.conversations[members].timeline.bubbles[-1][1], MessageSticker)
             for w in receivers))
         self.assertNotIn(body.encode(), self.store.db.read_bytes())
+        wait_for(lambda: not receivers[0].jobs)
+        self.assertTrue(receivers[0].close())
+        wait_for(lambda: ids[1] not in self.store.private_chat_candidates()[1])
 
     def test_newer_database_reports_required_client_update(self):
         newer = SCHEMA_VERSION + 1
