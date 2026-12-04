@@ -186,6 +186,10 @@ QTreeWidget#WorkspaceTree::item:selected, QTreeWidget#WorkspaceTree::branch:sele
 QWidget#SidebarFooter { border-top: 1px solid %(nav_line)s; }
 QWidget#WorkspaceToolbar { background: %(properties)s; }
 QWidget#WorkspaceFooter { background: %(background)s; border-top: 1px solid %(border)s; }
+QPushButton#ChatLauncher { background: %(accent)s; color: %(on_accent)s; border: 1px solid %(accent)s; border-radius: 16px; padding: 3px 7px; }
+QPushButton#ChatLauncher:hover { background: %(accent_hover)s; }
+QPushButton#ChatLauncher:pressed { background: %(accent_pressed)s; }
+QPushButton#ChatLauncher:focus { border: 2px solid %(text)s; }
 QLabel#Breadcrumb, QLabel#WorkspaceContext { color: %(muted)s; font-size: 12px; }
 QLabel#WorkspaceFooterStatus { color: %(muted)s; font-size: 12px; }
 QPushButton[variant="icon"] { padding: 1px; min-height: 28px; min-width: 29px; background: transparent; border-color: transparent; }

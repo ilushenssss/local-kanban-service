@@ -37,17 +37,6 @@ def wait_for(predicate, timeout=8):
     raise AssertionError('UI operation timed out')
 
 
-def open_chat_from_launcher(window, caption):
-    from PyQt5.QtWidgets import QMenu
-
-    window.private_chat_button.click()
-    menu = window.findChild(QMenu, 'ChatLauncherMenu')
-    action = next(action for action in menu.actions() if action.text().startswith(caption))
-    menu.hide()
-    action.trigger()
-    APP.processEvents()
-
-
 def choose_option(combo, value, mouse=False):
     ancestor = combo.parentWidget()
     while ancestor is not None:
@@ -577,7 +566,7 @@ app.processEvents()
                 window.show()
                 wait_for(lambda: window.private_chats.ready and not window.jobs)
         sender, receiver = windows
-        open_chat_from_launcher(receiver, 'Личные переписки')
+        receiver.private_chat_button.click()
         self.assertTrue(receiver.private_chats.dialog.isVisible())
         self.assertFalse(receiver.private_chats.dialog.conversations)
         receiver.private_chats.dialog.close()
@@ -651,7 +640,7 @@ app.processEvents()
         wait_for(lambda: sender.private_chat_button.unread == 1 and not receiver.jobs)
         self.assertEqual(dialog.unread.get(colleague_id), 1)
         self.assertIs(dialog.stack.currentWidget(), dialog.conversations[other_id])
-        open_chat_from_launcher(sender, 'Личные переписки')
+        sender.private_chat_button.click()
         self.assertIs(dialog.stack.currentWidget(), chat)
         self.assertNotIn(colleague_id, dialog.unread)
         self.assertEqual(sender.private_chat_button.unread, 0)
@@ -679,7 +668,7 @@ app.processEvents()
         self.assertEqual(inbox.timeline.bubbles[-1][1].image.width(), 160)
         sticker_body = chat.timeline.bubbles[-1][1]
         wait_for(lambda: sticker_body.geometry().bottom() < sticker_stamp.geometry().top())
-        open_chat_from_launcher(receiver, 'Личные переписки')
+        receiver.private_chat_button.click()
         wait_for(lambda: sticker_stamp.toolTip() == 'Прочитано')
         self.assertEqual(chat.input.toPlainText(), 'Черновик для коллеги')
 
@@ -715,7 +704,7 @@ app.processEvents()
                 window.show()
                 wait_for(lambda: window.private_chats.ready and not window.loading)
         sender, *receivers = windows
-        open_chat_from_launcher(sender, 'Личные переписки')
+        sender.private_chat_button.click()
         dialog = sender.private_chats.dialog
 
         def select_members(picker):
@@ -736,13 +725,13 @@ app.processEvents()
         body = 'Проверка общей беседы'
         chat.input.setPlainText(body)
         QTest.keyClick(chat.input, Qt.Key_Return)
-        wait_for(lambda: chat.retry is None and all(w.private_chat_unread == 1 for w in receivers))
+        wait_for(lambda: chat.retry is None and all(w.private_chat_button.unread == 1 for w in receivers))
         for window in receivers:
             group = window.private_chats.dialog.conversations[members]
             self.assertEqual(group.timeline.bubbles[-1][1].toPlainText(), body)
             self.assertIn(self.store.profile()['display_name'],
                           [label.text() for label in group.timeline.bubbles[-1][0].findChildren(QLabel)])
-            open_chat_from_launcher(window, 'Личные переписки')
+            window.private_chat_button.click()
             self.assertIs(window.private_chats.dialog.stack.currentWidget(), group)
         stamp = next(iter(chat.outgoing_stamps.values()))
         wait_for(lambda: stamp.toolTip() == 'Прочитано')
@@ -1629,13 +1618,19 @@ app.processEvents()
         m = w.messenger
         m.poll()
         wait_for(lambda: not m.loading and m.unread == 2)
-        self.assertTrue(w.private_chat_button.isVisible())
+        self.assertIs(w.board_chat_button.parentWidget(), w.workspace_footer)
+        self.assertEqual(w.findChildren(QPushButton, 'ChatLauncher'), [w.board_chat_button])
+        self.assertTrue(w.board_chat_button.isVisible())
+        self.assertEqual(w.board_chat_button.text(), '2')
+        self.assertEqual(w.private_chat_button.unread, 0)
+        self.assertGreater(w.board_chat_button.mapTo(w, QPoint()).x(), w.width() // 2)
         self.assertFalse(m.isVisible())
         evidence = Path(__file__).resolve().parent.parent / 'docs/screenshots'
         w.grab().save(str(evidence / 'messenger-badge-linux.png'))
-        open_chat_from_launcher(w, 'Чат доски')
+        w.board_chat_button.click()
         wait_for(lambda: not w.jobs and m.unread == 0)
         self.assertTrue(m.isVisible())
+        self.assertFalse(w.board_chat_button.isVisible())
         self.assertTrue(w.private_chat_button.isVisible())
         m.input.setPlainText('Моё сообщение')
         original = w.store.team_send
@@ -1653,7 +1648,7 @@ app.processEvents()
         self.assertEqual(len(w.store.team_chat()['messages']), 3)
         w.grab().save(str(evidence / 'messenger-open-linux.png'))
         m.hide()
-        self.assertTrue(w.private_chat_button.isVisible())
+        self.assertTrue(w.board_chat_button.isVisible())
         self.assertEqual(m.input.toPlainText(), 'Новый черновик')
 
     def test_create_board_from_projects_and_choose_folder(self):

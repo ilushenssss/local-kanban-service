@@ -557,7 +557,7 @@ class PrivateChatLauncher(QPushButton):
 
     def set_unread(self, count):
         self.unread = count
-        label = 'Чаты'
+        label = 'Личные переписки'
         if count:
             label += f'. Непрочитанных сообщений: {count}'
         self.setAccessibleName(label)

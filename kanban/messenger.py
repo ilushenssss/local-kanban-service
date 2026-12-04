@@ -148,20 +148,27 @@ class Messenger(QWidget):
         self.image_button.setEnabled(self.active)
         self.reposition()
 
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.window.update_board_chat_button()
+
     def hideEvent(self, event):
         super().hideEvent(event)
         self.typing.show_people(())
+        self.window.update_board_chat_button()
 
     def deactivate(self):
         self.active = False
         self.timer.stop()
         self.hide()
+        self.window.update_board_chat_button()
 
     def activate(self, opened=False):
         self.active = self.board_id is not None
         if not self.active:
             return
         self.timer.start()
+        self.window.update_board_chat_button()
         self.reposition()
         if opened:
             self.open_chat()
@@ -248,7 +255,7 @@ class Messenger(QWidget):
         if self.unread != count:
             self.unread = count
             if self.window.messenger is self:
-                self.window.update_chat_launcher()
+                self.window.update_board_chat_button()
 
     def render(self):
         if not self.window.store:

@@ -1629,9 +1629,8 @@ class MainWindow(QMainWindow, Async):
         self.profile_button.clicked.connect(self.open_avatar_settings)
         self.private_chat_button = PrivateChatLauncher()
         self.private_chat_button.setEnabled(False)
-        self.private_chat_unread = 0
-        self.private_chat_button.clicked.connect(self.open_chat_menu)
-        self.private_chats.unread_changed.connect(self.update_chat_launcher)
+        self.private_chat_button.clicked.connect(self.private_chats.open_inbox)
+        self.private_chats.unread_changed.connect(self.private_chat_button.set_unread)
         self.profile_snapshot = None
         footer = QWidget()
         footer.setObjectName('SidebarFooter')
@@ -1968,6 +1967,12 @@ class MainWindow(QMainWindow, Async):
         status_layout.addWidget(self.status, 1)
         self.workspace_status.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Preferred)
         status_layout.addStretch()
+        self.board_chat_button = icon_button('chat', 'Чат доски', lambda: self.messenger.open_chat(),
+                                             status_layout, color='#FFFFFF')
+        self.board_chat_button.setObjectName('ChatLauncher')
+        self.board_chat_button.setMinimumWidth(34)
+        self.board_chat_button.setFixedHeight(34)
+        self.board_chat_button.hide()
         self.theme_icon = icon_button('sun' if self.theme_button.isChecked() else 'moon',
                                       'Переключить тему', self.theme_button.click, status_layout)
         workspace.addWidget(statusbar)
@@ -3848,31 +3853,19 @@ class MainWindow(QMainWindow, Async):
         if board_id not in self.board_chats:
             self.board_chats[board_id] = Messenger(self, board_id, name)
         self.messenger = self.board_chats[board_id]
-        self.update_chat_launcher()
+        self.update_board_chat_button()
         if not self.access_restricted:
             self.messenger.activate(opened)
 
-    def update_chat_launcher(self, private_count=None):
-        if private_count is not None:
-            self.private_chat_unread = private_count
+    def update_board_chat_button(self):
         chat = getattr(self, 'messenger', None)
-        self.private_chat_button.set_unread(self.private_chat_unread + (chat.unread if chat else 0))
-
-    def open_chat_menu(self):
-        if self.access_restricted or self.store is None:
-            return
-        menu = QMenu(self.private_chat_button)
-        menu.setObjectName('ChatLauncherMenu')
-        board_id = self.board_id
-        board_count = self.messenger.unread
-        board = menu.addAction('Чат доски' + (f' ({board_count})' if board_count else ''),
-                               lambda: self.show_board_chat(board_id))
-        board.setEnabled(board_id is not None)
-        private_count = self.private_chat_unread
-        menu.addAction('Личные переписки' + (f' ({private_count})' if private_count else ''),
-                       self.private_chats.open_inbox)
-        menu.aboutToHide.connect(menu.deleteLater)
-        menu.popup(self.private_chat_button.mapToGlobal(QPoint(0, -menu.sizeHint().height())))
+        button = self.board_chat_button
+        count = chat.unread if chat else 0
+        button.setText('99+' if count > 99 else str(count) if count else '')
+        label = f'Чат доски · непрочитанных: {count}'
+        button.setAccessibleName(label)
+        button.setToolTip(label)
+        button.setVisible(bool(chat and chat.active and not chat.isVisible() and not self.access_restricted))
 
     def show_board_chat(self, board_id):
         if self.access_restricted:
