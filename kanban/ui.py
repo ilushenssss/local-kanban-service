@@ -38,6 +38,7 @@ from .my_tasks import MyTasksPage
 from .board_views import BoardView, ProjectList, display_switch
 from .messenger import Messenger
 from .people import EmployeeList, open_employee_profile
+from .dance import DanceDialog
 from .private_chat import PrivateChatLauncher, PrivateChats
 from .notifications import Notifications
 from .board_badges import BoardBadgeDelegate
@@ -275,6 +276,10 @@ class CatalogDialog(QDialog, Async):
         self.edit_button = button('Изменить имя' if kind == 'users' else 'Переименовать', self.edit_entry, actions)
         if kind == 'labels':
             self.delete_button = button('Удалить', self.delete_entry, actions, 'danger')
+        if kind == 'users':
+            actions.addStretch()
+            self.dance_button = button('Кайфонизатор', self.open_dance, actions)
+            self.dance_button.setEnabled(False)
         button('Закрыть', self.reject, actions)
         root.addLayout(actions)
         self.status = QLabel('Загрузка справочника…')
@@ -285,6 +290,19 @@ class CatalogDialog(QDialog, Async):
             for control in (self.edit_intro, self.edit_form, self.save_button, self.edit_button):
                 control.hide()
         self.load()
+
+    def open_dance(self):
+        avatars = []
+        for index in range(self.list.topLevelItemCount()):
+            row = self.list.topLevelItem(index).data(0, Qt.UserRole)
+            if row.get('avatar') and not (image := avatar_image(row['avatar'])).isNull():
+                avatars.append(image)
+        if not avatars:
+            self.status.setText('У сотрудников в списке пока нет аватарок.')
+            return
+        dialog = DanceDialog(avatars, self)
+        dialog.exec_()
+        dialog.deleteLater()
 
     def open_profile(self, item):
         user_id = item.data(0, Qt.UserRole)['id']
@@ -358,6 +376,8 @@ class CatalogDialog(QDialog, Async):
                     self.list.setCurrentItem(item)
                     self.list.scrollToItem(item)
             self.status.setText('Записей: {}'.format(len(rows)))
+            if self.kind == 'users':
+                self.dance_button.setEnabled(True)
         self.work(self.store.employee_directory if self.kind == 'users' else lambda: self.store.catalogs(self.board_id),
                   done)
 

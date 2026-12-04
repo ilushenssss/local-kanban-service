@@ -369,6 +369,59 @@ assert window.isVisible()
             member.employee_profile(blocked)
         self.assertEqual(manager.employee_profile(blocked)['display_name'], 'another')
 
+    def test_employee_directory_launches_avatar_dance_with_visible_employees(self):
+        from PyQt5.QtGui import QColor, QImage
+        from kanban.dance import DanceDialog
+
+        employee = Store(self.store.folder, 'colleague')
+        self.store.set_role(employee.profile()['id'], 'employee')
+        blocked = Store(self.store.folder, 'another')
+        path = Path(self.tmp.name) / 'dance-avatar.png'
+        for user, color in ((self.store, '#389ed8'), (employee, '#dd954e'), (blocked, '#9558ce')):
+            avatar = QImage(96, 96, QImage.Format_RGB32)
+            avatar.fill(QColor(color))
+            self.assertTrue(avatar.save(str(path)))
+            user.set_avatar(path.read_bytes())
+        self.store.set_user_restricted(blocked.profile()['id'], True)
+        directory = CatalogDialog(employee, self.bid, 'users')
+        self.windows.append(directory)
+        directory.show()
+        wait_for(lambda: not directory.jobs)
+        button = directory.dance_button
+        self.assertEqual(button.text(), 'Кайфонизатор')
+        self.assertGreater(button.geometry().top(), directory.list.geometry().bottom())
+        opened = []
+
+        def inspect(scene):
+            scene.show()
+            APP.processEvents()
+            self.assertEqual(scene.size(), directory.size())
+            self.assertTrue(scene.testAttribute(Qt.WA_TranslucentBackground))
+            self.assertCountEqual([image.pixelColor(48, 48).name() for image in scene.stage.avatars],
+                                  ['#389ed8', '#dd954e'])
+            self.assertTrue(scene.stage.timer.isActive())
+            before = scene.stage.grab().toImage()
+            QTest.qWait(120)
+            self.assertNotEqual(before, scene.stage.grab().toImage())
+            QTest.keyClick(scene, Qt.Key_Escape)
+            self.assertFalse(scene.isVisible())
+            self.assertFalse(scene.stage.timer.isActive())
+            opened.append(True)
+            return scene.result()
+
+        with patch.object(DanceDialog, 'exec_', new=inspect):
+            button.click()
+        self.assertEqual(opened, [True])
+        self.assertTrue(directory.isVisible())
+        employee.set_avatar(None)
+        self.store.set_avatar(None)
+        directory.load()
+        wait_for(lambda: not directory.jobs)
+        with patch.object(DanceDialog, 'exec_') as scene:
+            button.click()
+        scene.assert_not_called()
+        self.assertIn('пока нет аватарок', directory.status.text())
+
     def test_last_activity_updates_on_start_and_input_but_not_background_refresh(self):
         def saved_activity():
             users = self.store.employee_directory()['users']
