@@ -4,6 +4,7 @@ import sys
 import tempfile
 from PyQt5.QtWidgets import QApplication
 from PyQt5.QtCore import QLocale, QTranslator, QLibraryInfo
+from PyQt5.QtGui import QIcon
 from .ui import MainWindow
 from .theme import apply_theme, theme_settings
 
@@ -22,6 +23,9 @@ def main():
         app.installTranslator(translator)
     app.setApplicationName('TeamSync')
     app.setOrganizationName('TeamSync')
+    assets = base / 'kanban' / 'assets'
+    icon_path = assets / 'teamsync.ico'
+    app.setWindowIcon(QIcon(str(icon_path if icon_path.is_file() else assets / 'teamsync-logo.png')))
     app.setStyle('Fusion')
     apply_theme(app, theme_settings().value('dark', False, type=bool))
     window = MainWindow(None, installation_base=base)

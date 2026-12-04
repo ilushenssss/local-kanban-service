@@ -203,11 +203,25 @@ class MissingQtSvg(MetaPathFinder):
 
 sys.meta_path.insert(0, MissingQtSvg())
 from pathlib import Path
+from unittest.mock import patch
+from kanban import __main__ as startup_module
 from kanban.__main__ import QApplication, MainWindow, apply_theme
 from kanban.theme import symbol_icon
+from PyQt5.QtCore import QThreadPool
 
 app = QApplication([])
-window = MainWindow('')
+windows = []
+
+def create_window(*args, **kwargs):
+    window = MainWindow('')
+    assert not window.windowIcon().pixmap(32, 32).isNull()
+    windows.append(window)
+    return window
+
+with patch.object(startup_module, 'QApplication', return_value=app), patch.object(
+        startup_module, 'MainWindow', side_effect=create_window), patch.object(QApplication, 'exec_', return_value=0):
+    assert startup_module.main() == 0
+window, = windows
 icons = list(Path('kanban/assets/controls/template').glob('*.png'))
 assert {'menu', 'bell', 'refresh', 'settings'} <= {path.stem for path in icons}
 for dark in (False, True):
@@ -219,6 +233,8 @@ for dark in (False, True):
 window.show()
 app.processEvents()
 assert window.isVisible()
+assert QThreadPool.globalInstance().waitForDone(5000)
+app.processEvents()
 """
         root = Path(__file__).resolve().parent.parent
         result = subprocess.run([sys.executable, '-c', startup], cwd=root, capture_output=True, text=True, timeout=20)
