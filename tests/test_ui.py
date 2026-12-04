@@ -7,7 +7,7 @@ import time
 import unittest
 from unittest.mock import patch
 from PyQt5 import sip
-from PyQt5.QtCore import Qt, QDate, QPoint, QSettings
+from PyQt5.QtCore import Qt, QDate, QPoint, QSettings, QThreadPool
 from PyQt5.QtTest import QTest
 from PyQt5.QtWidgets import (QApplication, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QInputDialog, QLabel,
                              QLineEdit, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea, QTableWidget, QTabWidget, QTextEdit)
@@ -1517,6 +1517,7 @@ app.processEvents()
             if not sip.isdeleted(w):
                 with patch.object(QMessageBox, 'question', return_value=QMessageBox.Yes):
                     w.close()
+        self.assertTrue(QThreadPool.globalInstance().waitForDone(8000))
         APP.processEvents()
         self.tmp.cleanup()
     def dialog(self):
@@ -2469,7 +2470,7 @@ app.processEvents()
         from types import SimpleNamespace
         from unittest.mock import Mock
 
-        url = 'https://redmine.example.test'
+        url = 'http://redmine.example.test/redmine/'
         self.store.set_redmine_settings(url, {'Утверждено': 'ТИ открыто'})
         names = ['Проект ТИ', 'ТИ открыто', 'Нет перехода']
         board = self.store.board_action('Разработка / ТИ', column_names=names)
@@ -2499,12 +2500,11 @@ app.processEvents()
             combo = next(widget for widget in dialog.findChildren(QComboBox)
                          if widget.accessibleName() == 'Статус задачи ТИ')
             self.assertEqual(combo.parentWidget().objectName(), 'TiIdentity')
-            reference = dialog.findChild(QLabel, 'TiReference')
-            copy_number = next(button for button in dialog.findChildren(QPushButton)
-                               if button.accessibleName() == 'Копировать номер ТИ')
-            copy_number.click()
-            self.assertEqual(APP.clipboard().text(), reference.text())
-            APP.clipboard().clear()
+            source = next(button for button in dialog.findChildren(QPushButton) if button.text() == 'Redmine')
+            with patch('kanban.ui.QDesktopServices.openUrl', return_value=True) as open_url:
+                source.click()
+                open_url.assert_called_once()
+                self.assertEqual(open_url.call_args.args[0].toString(), url + 'issues/42')
             save = next(button for button in dialog.findChildren(QPushButton) if button.text() == 'Сохранить статус')
             self.assertEqual([combo.itemText(i) for i in range(combo.count())], names)
             self.assertEqual(combo.currentText(), names[0])

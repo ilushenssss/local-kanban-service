@@ -4475,8 +4475,13 @@ class MainWindow(QMainWindow, Async):
             reference.setToolTip(f'Redmine #{current["issue_id"]}')
             reference.setTextInteractionFlags(Qt.TextSelectableByMouse)
             meta.addWidget(reference)
-            copy = button('Копировать', lambda: copy_reference(), meta, 'chip')
-            copy.setAccessibleName('Копировать номер ТИ')
+            source_url = None
+            if self.redmine_url:
+                source_url = QUrl(f'{self.redmine_url.rstrip("/")}/issues/{current["issue_id"]}')
+            source = button('Redmine', lambda: open_redmine(), meta, 'chip')
+            source.setAccessibleName('Открыть задачу ТИ в Redmine')
+            source.setEnabled(source_url is not None)
+            source.setToolTip('Открыть задачу в браузере' if source_url is not None else 'Адрес Redmine не настроен')
             status_combo = status_save = None
             can_edit_status = (self.board_id == current['board_id'] and not current['archived']
                                and self.permissions.get('edit_external', False) and self.columns_data)
@@ -4613,9 +4618,9 @@ class MainWindow(QMainWindow, Async):
             message.setTextFormat(Qt.PlainText)
             message.clear()
 
-            def copy_reference():
-                QApplication.clipboard().setText(label)
-                message.setText('Номер ТИ скопирован.')
+            def open_redmine():
+                if source_url is not None and not self.access_restricted and not QDesktopServices.openUrl(source_url):
+                    message.setText('Не удалось открыть задачу в браузере.')
 
             def update_status_button():
                 if status_combo is not None:
