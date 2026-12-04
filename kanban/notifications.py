@@ -251,6 +251,12 @@ class Notifications(QObject):
         self.read_button.setEnabled(False)
         self.read_button.setCursor(Qt.PointingHandCursor)
         self.read_button.clicked.connect(self.mark_selected_read)
+        self.read_all_button = buttons.addButton('Прочитать все', QDialogButtonBox.ActionRole)
+        self.read_all_button.setObjectName('MarkAllNotificationsRead')
+        self.read_all_button.setAutoDefault(False)
+        self.read_all_button.setEnabled(False)
+        self.read_all_button.setCursor(Qt.PointingHandCursor)
+        self.read_all_button.clicked.connect(self.mark_all_read)
         self.inbox.currentItemChanged.connect(self.update_read_button)
         buttons.button(QDialogButtonBox.Close).setText('Закрыть')
         buttons.rejected.connect(dialog.reject)
@@ -285,17 +291,26 @@ class Notifications(QObject):
         if self.inbox is not None:
             item = self.inbox.currentItem()
             self.read_button.setEnabled(not self.read_pending and item is not None)
+            self.read_all_button.setEnabled(not self.read_pending and self.inbox.count() > 0)
             source = item.data(Qt.UserRole + 1)[0] if item is not None else None
             self.open_ti_button.setVisible(source in ('ti', 'ti_mention'))
             self.open_ti_button.setText('Открыть обсуждение' if source == 'ti_mention' else 'Открыть карточку ТИ')
 
     def mark_selected_read(self):
-        inbox = self.inbox
-        item = inbox.currentItem()
-        if item is None or self.read_pending:
+        item = self.inbox.currentItem()
+        if item is None:
             return
         source, notification_id = item.data(Qt.UserRole + 1)
-        store = self.window.store
+        self.mark_read({(source, notification_id)}, lambda store: store.mark_notification_read(source, notification_id))
+
+    def mark_all_read(self):
+        keys = {self.inbox.item(row).data(Qt.UserRole + 1) for row in range(self.inbox.count())}
+        self.mark_read(keys, lambda store: store.mark_notifications_read(keys))
+
+    def mark_read(self, keys, apply):
+        store, inbox = self.window.store, self.inbox
+        if not keys or self.read_pending or store is None:
+            return
         self.read_pending = True
         self.read_error = ''
         self.inbox_status.setText('Сохраняем отметку о прочтении…')
@@ -303,25 +318,25 @@ class Notifications(QObject):
 
         def done(result, error):
             self.read_pending = False
+            if self.window.store is not store:
+                self.update_read_button()
+                return
             if error:
                 if self.inbox is inbox:
-                    self.read_error = 'Не удалось отметить уведомление прочитанным. Повторите попытку.'
+                    self.read_error = 'Не удалось отметить уведомления прочитанными. Повторите попытку.'
                     self.inbox_status.setText(self.read_error)
             else:
                 if self.inbox is not None:
-                    for row in range(self.inbox.count()):
-                        if self.inbox.item(row).data(Qt.UserRole + 1) == (source, notification_id):
+                    for row in reversed(range(self.inbox.count())):
+                        if self.inbox.item(row).data(Qt.UserRole + 1) in keys:
                             self.inbox.takeItem(row)
-                            break
-                if source == 'chat':
-                    self.pending = [m for m in self.pending if m['id'] != notification_id]
-                elif source == 'task':
-                    self.task_pending = [e for e in self.task_pending if e['id'] != notification_id]
+                self.pending = [m for m in self.pending if ('chat', m['id']) not in keys]
+                self.task_pending = [e for e in self.task_pending if ('task', e['id']) not in keys]
                 self.refresh_after_read()
             if self.inbox is not None:
                 self.update_read_button()
 
-        self.window.work(lambda: store.mark_notification_read(source, notification_id), done)
+        self.window.work(lambda: apply(store), done)
 
     def refresh_after_read(self):
         self.read_revision += 1
@@ -372,6 +387,7 @@ class Notifications(QObject):
                 self.inbox.setCurrentItem(item)
         if rows and self.inbox.currentRow() == -1:
             self.inbox.setCurrentRow(0)
+        self.update_read_button()
 
     def chat_active(self, board_id=None):
         w = self.window

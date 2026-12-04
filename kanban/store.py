@@ -1277,58 +1277,61 @@ class Store:
     def notification_snapshot(self, after):
         with self.connection() as c:
             c.execute('BEGIN')
-            actor = self.actor(c)
-            tasks = self.task_updates_in(c, actor, 0)
-            ti = [dict(row) for row in c.execute(
-                'SELECT n.id,n.board_id,n.issue_id AS ti_issue_id,n.label,n.created_at,b.name AS board_name'
-                ' FROM ti_open_notifications n JOIN boards b ON b.id=n.board_id'
-                ' WHERE n.user_id=:uid AND b.archived=0 AND (' + self.board_visibility() + ')'
-                " AND NOT EXISTS (SELECT 1 FROM settings WHERE key='notice_read:ti:' || :uid || ':' || n.id)"
-                ' ORDER BY n.id', {'uid': actor['id'], 'role': actor['role']})]
-            ti.extend(dict(row) for row in c.execute(
-                """SELECT n.id,m.board_id,m.issue_id AS ti_issue_id,m.created_at,
-                          b.name AS board_name,r.title AS label,u.display_name AS author,m.id AS comment_id,
-                          'ti_mention' AS source
-                   FROM ti_mention_notifications n JOIN ti_comments m ON m.id=n.comment_id
-                   JOIN users u ON u.id=m.user_id JOIN boards b ON b.id=m.board_id
-                   JOIN redmine_links r ON r.board_id=m.board_id AND r.issue_id=m.issue_id
-                   WHERE n.user_id=:uid AND b.archived=0 AND (""" + self.board_visibility() + ')'
-                ' AND NOT EXISTS (SELECT 1 FROM ti_comment_reads seen WHERE seen.comment_id=m.id AND seen.user_id=:uid)'
-                " AND NOT EXISTS (SELECT 1 FROM settings WHERE key='notice_read:ti_mention:' || :uid || ':' || n.id)"
-                ' ORDER BY n.id', {'uid': actor['id'], 'role': actor['role']}))
-            unread = ("m.user_id<>:uid AND m.id>COALESCE((SELECT CAST(value AS INTEGER) "
-                      "FROM settings WHERE key=:read_prefix || m.board_id || ']'),0)" + CHAT_NOTICE_UNREAD)
-            sql = ('SELECT m.*,u.login,u.display_name AS author,b.name AS board_name,('
-                   + unread + ') AS unread FROM team_messages m JOIN users u ON u.id=m.user_id'
-                   ' JOIN boards b ON b.id=m.board_id WHERE b.archived=0 AND ('
-                   + self.board_visibility() + ') AND (m.id>:after OR unread) ORDER BY m.id')
-            params = {'after': after, 'role': actor['role'], 'uid': actor['id'],
-                      'read_prefix': 'board_read:' + json.dumps([self.login])[:-1] + ', '}
-            chat, unread_chat = [], []
-            for row in c.execute(sql, params):
-                message = dict(row)
-                if message.pop('unread'):
-                    unread_chat.append(message)
-                if message['id'] > after:
-                    chat.append(message)
-            badges = {b['id']: {'chat': 0, 'tasks': 0, 'total': 0} for b in self.visible_boards(c, actor)}
-            for items, source in ((tasks['events'], 'tasks'), (ti, 'tasks'), (unread_chat, 'chat')):
-                for item in items:
-                    count = badges[item['board_id']]
-                    count[source] += 1
-                    count['total'] += 1
-            zone = c.execute("SELECT value FROM settings WHERE key='timezone'").fetchone()
-            joins = []
-            if actor['role'] == 'admin':
-                joins = [dict(row) for row in c.execute('''
-                    SELECT h.id,h.created_at,u.id AS joined_user_id,u.login,u.display_name,
-                           h.operation='user_access_requested' AS access_requested
-                    FROM access_history h JOIN users u ON u.id=CAST(h.payload AS INTEGER)
-                    WHERE h.operation IN ('user_joined','user_access_requested') AND u.id<>:uid AND NOT EXISTS (
-                        SELECT 1 FROM settings WHERE key='notice_read:join:' || :uid || ':' || h.id)
-                    ORDER BY h.id''', {'uid': actor['id']})]
-            return {'chat': chat, 'tasks': tasks, 'unread_chat': unread_chat,
-                    'joins': joins, 'ti': ti, 'badges': badges, 'timezone': zone[0] if zone else 'UTC'}
+            return self.notification_snapshot_in(c, after)
+
+    def notification_snapshot_in(self, c, after):
+        actor = self.actor(c)
+        tasks = self.task_updates_in(c, actor, 0)
+        ti = [dict(row) for row in c.execute(
+            'SELECT n.id,n.board_id,n.issue_id AS ti_issue_id,n.label,n.created_at,b.name AS board_name'
+            ' FROM ti_open_notifications n JOIN boards b ON b.id=n.board_id'
+            ' WHERE n.user_id=:uid AND b.archived=0 AND (' + self.board_visibility() + ')'
+            " AND NOT EXISTS (SELECT 1 FROM settings WHERE key='notice_read:ti:' || :uid || ':' || n.id)"
+            ' ORDER BY n.id', {'uid': actor['id'], 'role': actor['role']})]
+        ti.extend(dict(row) for row in c.execute(
+            """SELECT n.id,m.board_id,m.issue_id AS ti_issue_id,m.created_at,
+                      b.name AS board_name,r.title AS label,u.display_name AS author,m.id AS comment_id,
+                      'ti_mention' AS source
+               FROM ti_mention_notifications n JOIN ti_comments m ON m.id=n.comment_id
+               JOIN users u ON u.id=m.user_id JOIN boards b ON b.id=m.board_id
+               JOIN redmine_links r ON r.board_id=m.board_id AND r.issue_id=m.issue_id
+               WHERE n.user_id=:uid AND b.archived=0 AND (""" + self.board_visibility() + ')'
+            ' AND NOT EXISTS (SELECT 1 FROM ti_comment_reads seen WHERE seen.comment_id=m.id AND seen.user_id=:uid)'
+            " AND NOT EXISTS (SELECT 1 FROM settings WHERE key='notice_read:ti_mention:' || :uid || ':' || n.id)"
+            ' ORDER BY n.id', {'uid': actor['id'], 'role': actor['role']}))
+        unread = ("m.user_id<>:uid AND m.id>COALESCE((SELECT CAST(value AS INTEGER) "
+                  "FROM settings WHERE key=:read_prefix || m.board_id || ']'),0)" + CHAT_NOTICE_UNREAD)
+        sql = ('SELECT m.*,u.login,u.display_name AS author,b.name AS board_name,('
+               + unread + ') AS unread FROM team_messages m JOIN users u ON u.id=m.user_id'
+               ' JOIN boards b ON b.id=m.board_id WHERE b.archived=0 AND ('
+               + self.board_visibility() + ') AND (m.id>:after OR unread) ORDER BY m.id')
+        params = {'after': after, 'role': actor['role'], 'uid': actor['id'],
+                  'read_prefix': 'board_read:' + json.dumps([self.login])[:-1] + ', '}
+        chat, unread_chat = [], []
+        for row in c.execute(sql, params):
+            message = dict(row)
+            if message.pop('unread'):
+                unread_chat.append(message)
+            if message['id'] > after:
+                chat.append(message)
+        badges = {b['id']: {'chat': 0, 'tasks': 0, 'total': 0} for b in self.visible_boards(c, actor)}
+        for items, source in ((tasks['events'], 'tasks'), (ti, 'tasks'), (unread_chat, 'chat')):
+            for item in items:
+                count = badges[item['board_id']]
+                count[source] += 1
+                count['total'] += 1
+        zone = c.execute("SELECT value FROM settings WHERE key='timezone'").fetchone()
+        joins = []
+        if actor['role'] == 'admin':
+            joins = [dict(row) for row in c.execute('''
+                SELECT h.id,h.created_at,u.id AS joined_user_id,u.login,u.display_name,
+                       h.operation='user_access_requested' AS access_requested
+                FROM access_history h JOIN users u ON u.id=CAST(h.payload AS INTEGER)
+                WHERE h.operation IN ('user_joined','user_access_requested') AND u.id<>:uid AND NOT EXISTS (
+                    SELECT 1 FROM settings WHERE key='notice_read:join:' || :uid || ':' || h.id)
+                ORDER BY h.id''', {'uid': actor['id']})]
+        return {'chat': chat, 'tasks': tasks, 'unread_chat': unread_chat,
+                'joins': joins, 'ti': ti, 'badges': badges, 'timezone': zone[0] if zone else 'UTC'}
 
     def board_badges(self):
         return self.notification_snapshot(0)['badges']
@@ -1363,6 +1366,22 @@ class Store:
             c.execute('INSERT OR IGNORE INTO settings VALUES(?,?)', (key, '1'))
             return True
         return self.write('notice_read', [source, notification_id], apply)
+
+    def mark_notifications_read(self, notifications):
+        requested = {tuple(key) for key in notifications}
+
+        def apply(c, uid):
+            snapshot = self.notification_snapshot_in(c, 2**63 - 1)
+            eligible = {('task', event['id']) for event in snapshot['tasks']['events']}
+            eligible.update(('chat', event['id']) for event in snapshot['unread_chat'])
+            eligible.update(('join', event['id']) for event in snapshot['joins'])
+            eligible.update((event.get('source', 'ti'), event['id']) for event in snapshot['ti'])
+            keys = requested & eligible
+            c.executemany('INSERT OR IGNORE INTO settings VALUES(?,?)',
+                          ((f'notice_read:{source}:{uid}:{notice_id}', '1') for source, notice_id in keys))
+            return len(keys)
+
+        return self.write('notice_read_all', sorted(requested), apply)
 
     def mark_task_notifications_read(self, task_id, notification_id):
         def apply(c, uid):

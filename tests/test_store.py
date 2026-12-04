@@ -703,6 +703,17 @@ class StoreTest(unittest.TestCase):
         with self.assertRaises(AccessDenied):
             colleague.ti_comment_readers(board, 42, first)
 
+    def test_bulk_notification_read_respects_board_access_and_is_idempotent(self):
+        bob = Store(self.s.folder, 'bob')
+        hidden_board = self.s.board_action('Другая доска')
+        hidden_id = self.s.team_send('Недоступная доска', board_id=hidden_board)
+        visible_id = self.s.team_send('Доступная доска', board_id=self.bid)
+        keys = [('chat', hidden_id), ('chat', visible_id), ('chat', visible_id)]
+        self.assertEqual(bob.mark_notifications_read(keys), 1)
+        self.assertEqual(bob.mark_notifications_read(keys), 0)
+        self.s.set_board_access(hidden_board, [bob.profile()['id']], self.s.profile()['id'])
+        self.assertEqual([entry['id'] for entry in bob.notification_snapshot(0)['unread_chat']], [hidden_id])
+
     def test_ti_status_write_checks_board_rights_and_rejects_a_stale_status(self):
         url = 'https://redmine.example.test'
         self.s.set_redmine_settings(url, {'Утверждено': 'ТИ открыто'})

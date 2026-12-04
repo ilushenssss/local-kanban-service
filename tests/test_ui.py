@@ -920,6 +920,48 @@ app.processEvents()
         with patch.object(QDialog, 'exec_', new=inspect):
             w.open_notifications()
 
+    def test_read_all_in_inbox_clears_displayed_notifications_and_keeps_new_ones(self):
+        add_active_user(self.store, 'bulk-reader', 'Получатель')
+        self.grant_all(self.bid)
+        project = self.store.board_action('Разработка / Релиз', column_names=['Проект ТИ'])
+        self.grant_all(project)
+        self.store.link_redmine_issue(project, 42, 'Документ', 'Проект ТИ', 'Проект ТИ')
+        comment_id = self.store.add_ti_comment(project, 42, '@bulk-reader Обсуждение')
+        task = self.store.detail(self.result['id'])
+        task['assignees'].append('bulk-reader')
+        self.store.save_task(task)
+        self.store.team_send('Старое сообщение', board_id=self.bid)
+        with patch('kanban.ui.Store', side_effect=lambda folder: Store(folder, 'bulk-reader')):
+            window = MainWindow(str(self.store.folder))
+            self.windows.append(window)
+            window.show()
+            wait_for(lambda: not window.loading and not window.jobs)
+
+        def inspect(dialog):
+            notices = window.notifications
+            inbox, mark = notices.inbox, notices.read_all_button
+            wait_for(lambda: inbox.count() == 3 and mark.isEnabled())
+            with patch.object(window.store, 'mark_notifications_read', side_effect=OSError('SMB unavailable')):
+                mark.click()
+                wait_for(mark.isEnabled)
+            self.assertIn('Не удалось', notices.inbox_status.text())
+            self.assertEqual(inbox.count(), 3)
+            self.store.team_send('Новое сообщение', board_id=self.bid)
+            mark.click()
+            wait_for(lambda: inbox.count() == 1 and window.notification_button.text() == '1')
+            self.assertIn('Новое сообщение', inbox.item(0).text())
+            mark.click()
+            wait_for(lambda: not inbox.count() and not window.notification_button.text())
+            self.assertFalse(mark.isEnabled())
+            self.assertFalse(notices.read_button.isEnabled())
+            self.assertEqual(window.board_counts[self.bid]['total'], 0)
+            self.assertEqual(window.board_counts[project]['total'], 0)
+            self.assertEqual(self.store.ti_comment_readers(project, 42, comment_id), [])
+            return QDialog.Rejected
+
+        with patch.object(QDialog, 'exec_', new=inspect):
+            window.open_notifications()
+
     def test_ti_open_notification_in_bell_links_to_the_project_card(self):
         employee = Store(self.store.folder, 'colleague')
         self.store.set_role(employee.profile()['id'], 'employee')
