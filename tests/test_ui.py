@@ -4132,6 +4132,45 @@ app.processEvents()
             wait_for(lambda: not window.jobs)
         self.assertEqual(opened, [True])
 
+    def test_ti_colors_existing_uot_deadline_chips_by_status_and_date(self):
+        from datetime import date, timedelta
+        from unittest.mock import Mock
+        from PyQt5.QtGui import QImage, QPainter
+        from PyQt5.QtWidgets import QListWidgetItem
+        from kanban.cards import Cards, set_card_data
+        from kanban.theme import STICKERS, TOKENS
+
+        today = date.today()
+        cases = [('Выполнено', today - timedelta(days=2), STICKERS[2][1]),
+                 ('В работе', today - timedelta(days=1), STICKERS[0][1]),
+                 ('В работе', today, STICKERS[3][1]),
+                 ('В работе', today + timedelta(days=1), TOKENS['hover']),
+                 ('В работе', None, TOKENS['hover'])]
+        cards = Cards(1)
+        self.addCleanup(cards.close)
+        item = QListWidgetItem(cards)
+        set_card_data(item, {'redmine_id': 42, 'tracker_name': 'ТИ', 'title': 'Задача ТИ', 'status': 'Проект ТИ',
+                             'issue_references': {}, 'approvals': [], 'uot_tasks': [
+                                 {'status': status, 'due_date': due.isoformat() if due else ''}
+                                 for status, due, _ in cases]}, 0)
+        cards.show()
+        APP.processEvents()
+        option = cards.viewOptions()
+        option.rect = cards.visualItemRect(item)
+        image = QImage(option.rect.right() + 1, option.rect.bottom() + 1, QImage.Format_ARGB32)
+        painter = QPainter(image)
+        try:
+            traced = Mock(wraps=painter, Antialiasing=QPainter.Antialiasing)
+            cards.itemDelegate().paint(traced, option, cards.indexFromItem(item))
+        finally:
+            painter.end()
+        chips = [(rect, text) for rect, _, text in (call.args for call in traced.drawText.call_args_list)
+                 if text.startswith('УОТ • ')]
+        self.assertEqual(len(chips), len(cases))
+        for (rect, text), (_, due, color) in zip(chips, cases):
+            self.assertEqual(text, 'УОТ • ' + (due.strftime('%d.%m.%Y') if due else '—'))
+            self.assertEqual(image.pixelColor(rect.right() + 1, rect.center().y()).name().casefold(), color.casefold())
+
     def test_redmine_basis_chips_are_single_line_at_the_shared_chip_height(self):
         from unittest.mock import Mock
         from PyQt5.QtGui import QImage, QPainter

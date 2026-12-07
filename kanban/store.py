@@ -933,7 +933,7 @@ class Store:
                     keys.intersection_update((key,))
                 if not keys:
                     continue
-                entry = {field: card[field] for field in ('id', 'title', 'due_date')}
+                entry = {field: card[field] for field in ('id', 'title', 'due_date', 'status')}
                 for pair in keys:
                     index.setdefault(pair, []).append(entry)
         for tasks in index.values():
