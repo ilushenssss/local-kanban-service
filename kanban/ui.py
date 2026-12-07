@@ -1509,6 +1509,7 @@ class MainWindow(QMainWindow, Async):
         self.password_epochs = {'redmine': 0, 'bugzilla': 0}
         self.saved_bugzilla_login = ''
         self.bugzilla_cards = {}
+        self.bugzilla_counts = {}
         self.bugzilla_links = {}
         self.bugzilla_loading = False
         self.html_exporting = False
@@ -3197,7 +3198,10 @@ class MainWindow(QMainWindow, Async):
         return (number, password, remember_password) if accepted else None
 
     def apply_bugzilla_snapshot(self, board_id, snapshot):
+        if board_id == self.board_id:
+            self.generation += 1
         self.bugzilla_cards[board_id] = snapshot['cards']
+        self.bugzilla_counts[board_id] = len(snapshot['cards'])
         if snapshot.get('updated'):
             self.project_sync.setdefault(board_id, {})['bugs'] = snapshot['updated']
         self.render_project_sync()
@@ -3209,7 +3213,15 @@ class MainWindow(QMainWindow, Async):
         login = self.bugzilla_login_for(self.bugzilla_config)
         self.bugzilla_page.show_cards(cards.values(), self.bugzilla_links.get(board_id, ()), login,
                                       query=self.search.text() if self.project_sections.currentWidget() is self.bugzilla_page else '')
-        self.project_sections.setTabText(2, 'Баги · {}'.format(len(cards)) if cards else 'Баги')
+        self.render_bugzilla_count()
+
+    def render_bugzilla_count(self):
+        board_id = self.project_sections_board
+        count = self.bugzilla_counts.get(board_id)
+        if count is None:
+            count = len(self.load_bugzilla_cards(board_id))
+        index = self.project_sections.indexOf(self.bugzilla_page)
+        self.project_sections.setTabText(index, f'Баги · {count}' if count else 'Баги')
 
     def bugzilla_cache_path(self, board_id):
         local = QStandardPaths.writableLocation(QStandardPaths.GenericDataLocation)
@@ -3495,6 +3507,7 @@ class MainWindow(QMainWindow, Async):
             saved = self.saved_passwords.load('bugzilla', settings['url']) if settings['url'] else None
             self.saved_bugzilla_login = saved[0] if saved else ''
             self.bugzilla_cards.clear()
+            self.bugzilla_counts.clear()
             self.render_bugzilla_cards()
 
     def change_timezone(self):
@@ -3761,6 +3774,7 @@ class MainWindow(QMainWindow, Async):
             self.redmine_login = None
             self.reset_bugzilla_session()
             self.bugzilla_cards.clear()
+            self.bugzilla_counts.clear()
             self.render_bugzilla_cards()
             self.last_snapshot = None
             self.generation += 1
@@ -4008,6 +4022,8 @@ class MainWindow(QMainWindow, Async):
                 self.rebuild_board_tree(structure)
                 for stored_board in self.bugzilla_cards.keys() - self.board_items.keys():
                     del self.bugzilla_cards[stored_board]
+                for stored_board in self.bugzilla_counts.keys() - self.board_items.keys():
+                    del self.bugzilla_counts[stored_board]
                 for stored_board in self.bugzilla_links.keys() - self.board_items.keys():
                     del self.bugzilla_links[stored_board]
             self.create_project_item.setDisabled(not self.permissions.get('create_board', False))
@@ -4030,6 +4046,12 @@ class MainWindow(QMainWindow, Async):
             self.board_id = selected
             if 'project_sync' in catalogs:
                 self.project_sync[selected] = catalogs['project_sync']
+            if 'bugzilla_count' in catalogs:
+                count = catalogs['bugzilla_count']
+                if count is not None:
+                    self.bugzilla_counts[selected] = count
+                elif self.bugzilla_counts.pop(selected, None) is not None:
+                    self.bugzilla_cards.pop(selected, None)
             self.activate_board_chat(selected, next((b["name"] for b in boards if b["id"] == selected), ""))
             for chat_board_id, chat in self.board_chats.items():
                 if chat_board_id is not None and not any(b["id"] == chat_board_id for b in boards):
@@ -4055,6 +4077,7 @@ class MainWindow(QMainWindow, Async):
                 self.board_title.setText('Создайте первую доску')
             self.update_board_badges(self.board_counts)
             self.update_navigation()
+            self.render_bugzilla_count()
             self.columns_data = columns
             if view == 'identification':
                 self.identification_page.show_cards(selected, catalogs.get('identification_project'), tasks,

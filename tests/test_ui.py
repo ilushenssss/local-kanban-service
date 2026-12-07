@@ -1912,6 +1912,47 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
         self.assertNotIn('42', cards)
         self.assertEqual(cards['99']['assigned_to'], 'old@example.test')
 
+    def test_bugzilla_tab_count_refreshes_without_opening_the_bug_list(self):
+        board = self.store.board_action('Проект / Версия 1')
+        other = self.store.board_action('Проект / Версия 2')
+        self.grant_all(board)
+        self.grant_all(other)
+        config = {'url': 'https://bugs.example.test', 'domain': 'example.test'}
+        self.store.set_connection_settings(bugzilla_config=config)
+        self.store.save_bugzilla_cards(board, config, {'42': {'id': 42, 'status': 'Открыто'}})
+        self.store.save_bugzilla_cards(other, config, {'99': {'id': 99, 'status': 'Открыто'}})
+        viewer = Store(self.store.folder, 'colleague')
+        with patch('kanban.ui.Store', return_value=viewer):
+            window = MainWindow(str(self.store.folder))
+            self.windows.append(window)
+            window.show()
+            wait_for(lambda: not window.loading and board in window.board_items)
+        sections = window.project_sections
+        bugs = sections.indexOf(window.bugzilla_page)
+        window.select_tree_board(window.board_items[board], 0)
+        wait_for(lambda: not window.loading and sections.tabText(bugs) == 'Баги · 1')
+        self.assertEqual(sections.currentIndex(), 0)
+
+        self.store.save_bugzilla_cards(board, config, {'43': {'id': 43, 'status': 'Открыто'}})
+        window.refresh()
+        wait_for(lambda: not window.loading and sections.tabText(bugs) == 'Баги · 2')
+        self.assertEqual(sections.currentIndex(), 0)
+
+        sections.setCurrentWidget(window.identification_page)
+        wait_for(lambda: not window.loading and window.last_snapshot[0] == 'identification')
+        self.store.save_bugzilla_cards(board, config, {'42': {'id': 42, 'status': 'Закрыто'}, '43': None})
+        window.refresh()
+        wait_for(lambda: not window.loading and sections.tabText(bugs) == 'Баги')
+        self.assertIs(sections.currentWidget(), window.identification_page)
+        sections.setCurrentWidget(window.bugzilla_page)
+        wait_for(lambda: not window.loading and window.last_snapshot[0] == 'bugs')
+        self.assertEqual(window.bugzilla_page.snapshot, ())
+        self.assertEqual(sections.tabText(bugs), 'Баги')
+
+        window.select_tree_board(window.board_items[other], 0)
+        wait_for(lambda: not window.loading and window.project_sections_board == other
+                 and sections.tabText(bugs) == 'Баги · 1')
+
     def test_bugzilla_export_saves_the_json_response(self):
         from datetime import date, timedelta
         from PyQt5.QtCore import QTimeZone

@@ -2488,6 +2488,10 @@ class Store:
                 catalogs['project_sync'] = {key.split(':')[1]: stamp for key, stamp in c.execute(
                     'SELECT key,value FROM settings WHERE key IN (?,?,?)',
                     tuple(f'project_sync:{source}:{selected}' for source in ('ti', 'id', 'bugs')))}
+            bug_snapshot = None
+            if board and self.project_board(board) and view in ('board', 'bugs', 'identification', 'project_summary'):
+                bug_snapshot = self.bugzilla_cards_in(c, selected, catalogs['bugzilla'])
+                catalogs['bugzilla_count'] = len(bug_snapshot['cards']) if bug_snapshot is not None else None
             tasks, totals, personal = [], {}, []
             if view == 'personal':
                 personal = self.cards_in(c, None, {'assignee': self.login}, actor)
@@ -2504,7 +2508,7 @@ class Store:
                     catalogs['identification_project'] = self.redmine_basis_project_in(c, selected)
                     tasks = self.identification_in(c, board, actor)
             elif view == 'bugs' and selected is not None:
-                tasks = self.bugzilla_cards_in(c, selected, catalogs['bugzilla'])
+                tasks = bug_snapshot
                 if tasks is not None:
                     tasks['updated'] = catalogs.get('project_sync', {}).get('bugs')
                 catalogs['linked_bug_ids'] = self.linked_bug_ids(c.execute(
@@ -2524,7 +2528,6 @@ class Store:
                 if view in ('board', 'list') and self.project_board(board):
                     query = (filters.get('query') or '').casefold()
                     basis_project = self.redmine_basis_project_in(c, selected)
-                    bug_snapshot = self.bugzilla_cards_in(c, selected, catalogs['bugzilla']) if view == 'board' else None
                     bugs = bug_snapshot['cards'] if bug_snapshot else {}
                     column_names = {column['id']: column['name'] for column in columns}
                     today = dt.date.today()
