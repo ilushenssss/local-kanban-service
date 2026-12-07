@@ -62,9 +62,10 @@ class QuietStatus(QLabel):
 
 class KrisStatusCombo(FitComboBox):
     options_requested = pyqtSignal()
+    transition_context = None
 
     def showPopup(self):
-        if self.count() > 1:
+        if self.transition_context is not None:
             super().showPopup()
         else:
             self.options_requested.emit()
@@ -4627,6 +4628,8 @@ class MainWindow(QMainWindow, Async):
             parent_id = (progress or {}).get('parent_id')
             subtasks = (progress or {}).get('subtasks') or []
             table = None
+            kris_save = None
+            drafts = {}
             message = QuietStatus()
             message.setWordWrap(True)
             message.setTextFormat(Qt.PlainText)
@@ -4651,6 +4654,18 @@ class MainWindow(QMainWindow, Async):
                     enabled = bool(parent_id and subtask.get('id') and not busy)
                     table.cellWidget(row, 2).setEnabled(enabled)
                     table.cellWidget(row, 3).setEnabled(enabled)
+                if kris_save is not None:
+                    kris_save.setEnabled(bool(drafts) and not busy)
+
+            def stage(subtask_id, field, value):
+                draft = drafts.setdefault(subtask_id, {})
+                if value is None:
+                    draft.pop(field, None)
+                else:
+                    draft[field] = value
+                if not draft:
+                    drafts.pop(subtask_id)
+                finished('')
 
             def save_ti_status():
                 target = status_combo.currentData()
@@ -4734,12 +4749,18 @@ class MainWindow(QMainWindow, Async):
                         elif key == 'кодирование':
                             combo.setProperty('tone', 'yellow')
                         combo.addItem(status)
+                        draft = drafts.get(subtask.get('id'), {})
+                        if 'status' in draft:
+                            _, status_id, name = draft['status']
+                            combo.addItem(name, status_id)
+                            combo.setCurrentIndex(1)
                         combo.setToolTip(combo.currentText())
                         combo.setAccessibleName('Статус: {}'.format(subtask['title'] or subtask.get('id') or '—'))
                         combo.options_requested.connect(lambda widget=combo, entry=subtask: load_options(widget, entry))
-                        combo.activated[int].connect(lambda index, widget=combo, entry=subtask: save_status(widget, entry, index))
+                        combo.activated[int].connect(lambda index, widget=combo, entry=subtask: stage_status(widget, entry, index))
                         table.setCellWidget(row, 2, combo)
-                        due = date_text(subtask['due_date']) if subtask.get('due_date') else '—'
+                        due = draft['due'][1] if 'due' in draft else subtask.get('due_date')
+                        due = date_text(due) if due else '—'
                         deadline_item = QTableWidgetItem()
                         deadline_item.setData(Qt.AccessibleTextRole, due)
                         table.setItem(row, 3, deadline_item)
@@ -4748,22 +4769,16 @@ class MainWindow(QMainWindow, Async):
                         deadline.setAutoDefault(False)
                         deadline.setToolTip('Срок завершения · нажмите для изменения')
                         deadline.setAccessibleName(f'Срок завершения: {values[0]} · {due}')
-                        deadline.clicked.connect(lambda _, entry=subtask: edit_kris_due_date(entry))
+                        deadline.clicked.connect(lambda _, entry=subtask, widget=deadline: edit_kris_due_date(entry, widget))
                         table.setCellWidget(row, 3, deadline)
                 apply_active_filter()
                 set_busy(False)
 
-            def finished(updated, error, success='Статус обновлён.'):
-                nonlocal progress, subtasks
+            def finished(error):
                 if not dialog_open or self.access_restricted:
                     return
-                if updated is not None:
-                    progress, subtasks = updated, updated['subtasks']
-                    overview.set_progress(progress)
-                    render_subtasks()
-                else:
-                    set_busy(False)
-                message.setText(error or (success if updated is not None else ''))
+                set_busy(False)
+                message.setText(error or ('Есть несохранённые изменения подзадач.' if drafts else ''))
 
             def load_options(combo, subtask):
                 url = self.redmine_url
@@ -4774,38 +4789,53 @@ class MainWindow(QMainWindow, Async):
                     if not dialog_open or self.access_restricted:
                         return
                     if error:
-                        finished(None, error)
+                        finished(error)
                         return
                     expected, options, from_catalog = result
+                    pending = combo.currentData()
+                    combo.clear_transitions()
                     if not options:
-                        finished(None, 'Нет статусов, совпадающих с kris_statuses.json.' if from_catalog
+                        if pending is not None:
+                            stage(subtask['id'], 'status', None)
+                        combo.setToolTip(combo.currentText())
+                        finished('Нет статусов, совпадающих с kris_statuses.json.' if from_catalog
                                  else 'Для этой подзадачи нет доступных переходов.')
                         return
                     combo.transition_context = (url, expected)
                     hint = ('Статусы отфильтрованы по kris_statuses.json. Redmine проверит переход при сохранении.'
                             if from_catalog else 'Доступные статусы загружены. Выберите статус в списке.')
                     combo.set_transitions(options)
-                    finished(None, hint)
+                    if pending is not None:
+                        selection = combo.findData(pending)
+                        if selection >= 0:
+                            combo.setCurrentIndex(selection)
+                        else:
+                            stage(subtask['id'], 'status', None)
+                            hint = 'Выбранный статус больше недоступен. Выберите другой из списка.'
+                    combo.setToolTip(combo.currentText())
+                    finished(hint)
                     QTimer.singleShot(0, combo.open_transitions)
 
                 if not self.load_kris_status_options(dialog, current, parent_id, subtask['id'], loaded):
-                    finished(None, self.status.text())
+                    finished(self.status.text())
 
-            def save_status(combo, subtask, index):
+            def stage_status(combo, subtask, index):
                 status_id = combo.itemData(index)
                 if status_id is None:
+                    combo.setToolTip(combo.currentText())
+                    stage(subtask['id'], 'status', None)
                     return
-                combo.clear_transitions()
                 url, expected = combo.transition_context
                 if self.redmine_url != url:
-                    finished(None, 'Адрес Redmine изменился. Откройте список статусов заново.')
+                    combo.clear_transitions()
+                    combo.transition_context = None
+                    stage(subtask['id'], 'status', None)
+                    finished('Адрес Redmine изменился. Откройте список статусов заново.')
                     return
-                set_busy(True)
-                message.setText('Сохранение статуса…')
-                if not self.save_kris_status(dialog, current, parent_id, subtask['id'], expected, status_id, finished):
-                    finished(None, self.status.text())
+                combo.setToolTip(combo.currentText())
+                stage(subtask['id'], 'status', (expected, status_id, combo.currentText()))
 
-            def edit_kris_due_date(subtask):
+            def edit_kris_due_date(subtask, deadline):
                 subtask_id = subtask['id']
                 url = self.redmine_url
                 set_busy(True)
@@ -4819,16 +4849,17 @@ class MainWindow(QMainWindow, Async):
                     if not dialog_open or self.access_restricted:
                         return
                     if error:
-                        finished(None, error)
+                        finished(error)
                         return
                     picker = QDialog(dialog)
                     picker.setWindowTitle('Срок завершения КРИС_ТИ')
                     fields = QVBoxLayout(picker)
                     fields.addWidget(ti_text(subtask['title']))
-                    date_field = DateField(expected, 'Срок завершения', empty_text='Без срока')
+                    pending = drafts.get(subtask_id, {}).get('due')
+                    date_field = DateField(pending[1] if pending else expected, 'Срок завершения', empty_text='Без срока')
                     fields.addWidget(date_field)
                     actions = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
-                    actions.button(QDialogButtonBox.Save).setText('Сохранить')
+                    actions.button(QDialogButtonBox.Save).setText('Применить')
                     actions.button(QDialogButtonBox.Cancel).setText('Отмена')
                     actions.accepted.connect(picker.accept)
                     actions.rejected.connect(picker.reject)
@@ -4836,26 +4867,49 @@ class MainWindow(QMainWindow, Async):
                     accepted = picker.exec_() == QDialog.Accepted
                     due_date = date_field.value()
                     picker.deleteLater()
-                    if not accepted or due_date == expected:
-                        finished(None, '')
+                    if not accepted:
+                        finished('')
                         return
                     if self.store is not store or self.redmine_url != url:
-                        finished(None, 'Подключение к Redmine изменилось. Откройте карточку ТИ заново.')
+                        finished('Подключение к Redmine изменилось. Откройте карточку ТИ заново.')
                         return
-                    message.setText('Сохранение срока завершения…')
-
-                    def change(client, ti_id, issue_id, parent_id, role):
-                        redmine.change_kris_due_date(client, ti_id, issue_id, parent_id, role, expected, due_date)
-
-                    def saved(updated, error):
-                        finished(updated, error, 'Срок завершения обновлён.')
-
-                    if not self.save_kris_subtask(dialog, current, parent_id, subtask_id, change, 'Срок', saved):
-                        finished(None, self.status.text())
+                    text = date_text(due_date) if due_date else '—'
+                    deadline.setText(text)
+                    deadline.setAccessibleName(f'Срок завершения: {subtask["title"]} · {text}')
+                    stage(subtask_id, 'due', (expected, due_date) if due_date != expected else None)
 
                 if not self.redmine_operation(read_due_date, 'Срок КРИС_ТИ загружен', completed=loaded,
                                               owner=dialog, refresh_board=False, busy_message='Загрузка срока…'):
-                    finished(None, self.status.text())
+                    finished(self.status.text())
+
+            def save_subtasks():
+                if not kris_save.isEnabled():
+                    return
+                if self.store is not store or self.redmine_url != card_redmine_url:
+                    finished('Подключение к Redmine изменилось. Откройте карточку ТИ заново.')
+                    return
+                set_busy(True)
+                message.setText('Сохранение изменений подзадач…')
+
+                def saved(result, error):
+                    nonlocal progress, subtasks
+                    if not dialog_open or self.access_restricted:
+                        return
+                    if result is not None:
+                        progress, saved_ids = result
+                        for issue_id in saved_ids:
+                            drafts.pop(issue_id, None)
+                        subtasks = progress['subtasks']
+                        overview.set_progress(progress)
+                        render_subtasks()
+                    elif error:
+                        for row, subtask in enumerate(subtasks):
+                            if subtask.get('id') in drafts:
+                                table.cellWidget(row, 2).transition_context = None
+                    finished(error or ('Изменения подзадач сохранены.' if result is not None else ''))
+
+                if not self.save_kris_changes(dialog, current, parent_id, drafts, saved):
+                    finished(self.status.text())
 
             subtask_page = QWidget()
             subtask_layout = QVBoxLayout(subtask_page)
@@ -4863,7 +4917,11 @@ class MainWindow(QMainWindow, Async):
             subtask_layout.setAlignment(Qt.AlignTop)
             subtask_scroll = ti_page(tabs, 'Подзадачи', subtask_page)
             subtask_panel = ti_panel(subtask_layout, 'Подзадачи КРИС_ТИ')
+            card_redmine_url = self.redmine_url
             if subtasks:
+                kris_save = QPushButton('Сохранить изменения')
+                kris_save.setAutoDefault(False)
+                kris_save.clicked.connect(save_subtasks)
                 table = KrisApprovalTable(len(subtasks))
                 table.setMaximumWidth(680)
                 active_only = QCheckBox('Только активные')
@@ -4949,6 +5007,10 @@ class MainWindow(QMainWindow, Async):
             footer.setSpacing(8)
             footer.addWidget(message, 1)
             footer.addStretch(1)
+            if kris_save is not None:
+                footer.addWidget(kris_save)
+                tabs.currentChanged.connect(lambda index: kris_save.setVisible(index == 1))
+                kris_save.setVisible(tabs.currentIndex() == 1)
             if status_save is not None:
                 footer.addWidget(status_save)
             button('Закрыть', dialog.accept, footer)
@@ -5012,31 +5074,49 @@ class MainWindow(QMainWindow, Async):
         return self.redmine_operation(read_options, 'Доступные статусы КРИС_ТИ загружены', completed=completed,
                                       busy_message='Загрузка доступных статусов…', owner=dialog, refresh_board=False)
 
-    def save_kris_status(self, dialog, task, parent_id, subtask_id, expected, status_id, completed):
-        base = self.redmine_config_base()
-
-        def change(client, ti_id, issue_id, parent_id, role):
-            redmine.change_kris_status(client, ti_id, issue_id, parent_id, role, expected, status_id,
-                                       keywords=installation.load_kris_status_keywords(base))
-
-        return self.save_kris_subtask(dialog, task, parent_id, subtask_id, change, 'Статус', completed)
-
-    def save_kris_subtask(self, dialog, task, parent_id, subtask_id, change, field, completed):
+    def save_kris_changes(self, dialog, task, parent_id, drafts, completed):
         board_id, ti_id = task['board_id'], task['issue_id']
-        store = self.store
+        store, base = self.store, self.redmine_config_base()
+        changes = {issue_id: dict(fields) for issue_id, fields in drafts.items()}
 
         def apply(client, rid, _statuses):
-            role, revision = store.kris_status_context(board_id, ti_id, subtask_id, parent_id)
-            change(client, ti_id, subtask_id, parent_id, role)
+            role, revision = store.kris_edit_context(board_id, ti_id, changes, parent_id)
+            keywords = (installation.load_kris_status_keywords(base)
+                        if any('status' in fields for fields in changes.values()) else None)
+            saved, errors = [], []
+            for issue_id, fields in changes.items():
+                status = fields.get('status')
+                try:
+                    redmine.change_kris_fields(client, ti_id, issue_id, parent_id, role,
+                                               status=status[:2] if status else None, due=fields.get('due'),
+                                               keywords=keywords)
+                except redmine.RedmineAuthError:
+                    detail = (' Уже подтверждены: ' + ', '.join(f'#{number}' for number in saved) + '.') if saved else ''
+                    raise redmine.RedmineAuthError('Сеанс Redmine недействителен. Войдите заново и проверьте изменения.'
+                                                  + detail) from None
+                except redmine.RedmineError as error:
+                    errors.append(f'#{issue_id} · {error}')
+                else:
+                    saved.append(issue_id)
+            if not saved:
+                return None, errors
             try:
                 progress = redmine.read_kris_children(client, parent_id, {})
-                if store.save_kris_progress(board_id, ti_id, revision, progress, rid):
-                    return progress, []
-                return progress, [f'{field} изменён в Redmine. Данные на доске изменились, обновите карточку ТИ.']
             except Exception:
-                return None, [f'{field} изменён в Redmine. Не удалось обновить данные на доске. Обновите карточку ТИ.']
+                errors.append('Не удалось перечитать подзадачи из Redmine. Обновите карточку ТИ.')
+                errors.insert(0, 'Сохранены подзадачи: ' + ', '.join(f'#{number}' for number in saved) + '.')
+                return None, errors
+            try:
+                if not store.save_kris_progress(board_id, ti_id, revision, progress, rid):
+                    errors.append('Данные на доске изменились. Обновите карточку ТИ.')
+            except (ValueError, OSError, sqlite3.Error, Busy):
+                errors.append('Не удалось обновить данные на доске. Обновите карточку ТИ.')
+            if errors:
+                errors.insert(0, 'Сохранены подзадачи: ' + ', '.join(f'#{number}' for number in saved) + '.')
+            return (progress, saved), errors
 
-        return self.redmine_operation(apply, f'{field} КРИС_ТИ обновлён', completed=completed, owner=dialog)
+        return self.redmine_operation(apply, 'Изменения подзадач сохранены', completed=completed, owner=dialog,
+                                      busy_message='Сохранение изменений подзадач…')
 
     def can_unlink_redmine_task(self, task):
         return (not self.access_restricted and task['board_id'] == self.board_id

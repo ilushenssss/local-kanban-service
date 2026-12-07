@@ -638,30 +638,24 @@ def kris_due_date(client, issue_id, parent_id, role):
 
 
 def change_kris_due_date(client, ti_id, issue_id, parent_id, role, expected, due_date):
-    from redminelib.exceptions import AuthError, ForbiddenError, ResourceNotFoundError, ValidationError
+    change_kris_fields(client, ti_id, issue_id, parent_id, role, due=(expected, due_date))
 
-    due_date = date.fromisoformat(due_date).isoformat() if due_date else None
-    current = kris_due_date(client, issue_id, parent_id, role)
-    if current == due_date:
-        return
-    if current != expected:
-        raise RedmineError('Срок изменился в Redmine. Откройте календарь заново.')
-    try:
-        parent = client.issue.get(parent_id).raw()
-        if str(ti_id) not in kris_ti_ids(parent):
-            raise RedmineError('Связь КРИС_ТИ с этой ТИ изменилась. Обновите карточку ТИ.')
-        if not client.issue.update(issue_id, due_date=due_date or ''):
-            raise RedmineError('Redmine не подтвердил изменение срока.')
-        if (client.issue.get(issue_id).raw().get('due_date') or None) != due_date:
-            raise RedmineError('Redmine не применил выбранный срок. Проверьте права на изменение поля.')
-    except AuthError:
-        raise RedmineAuthError('Сеанс Redmine недействителен. Войдите заново и проверьте срок.') from None
-    except (ForbiddenError, ResourceNotFoundError, ValidationError):
-        raise RedmineError('Redmine отклонил изменение срока. Проверьте права и выбранную дату.') from None
-    except RedmineError:
-        raise
-    except Exception:
-        raise RedmineError('Не удалось подтвердить новый срок. Откройте календарь для проверки.') from None
+
+def kris_transitions(client, data, keywords):
+    current_id = (data.get('status') or {}).get('id')
+    if not current_id:
+        raise RedmineError('Redmine не вернул ID текущего статуса подзадачи КРИС_ТИ.')
+    statuses = data.get('allowed_statuses')
+    from_catalog = statuses is None
+    if from_catalog:
+        if keywords is None:
+            raise RedmineError('Redmine не вернул разрешённые переходы. Добавьте kris_statuses.json рядом с main.pyw.')
+        statuses = (status.raw() for status in client.issue_status.all())
+    fragments = tuple(status_key(keyword) for keyword in keywords or ())
+    options = {status['id']: status['name'] for status in statuses
+               if status['id'] != current_id and (
+                   not fragments or any(fragment in status_key(status['name']) for fragment in fragments))}
+    return current_id, options, from_catalog
 
 
 def kris_status_options(client, issue_id, parent_id, role, *, keywords=None):
@@ -670,20 +664,7 @@ def kris_status_options(client, issue_id, parent_id, role, *, keywords=None):
     try:
         data = client.issue.get(issue_id, include='allowed_statuses').raw()
         require_kris_subtask(client, data, issue_id, parent_id, role, 'Статус')
-        current_id = (data.get('status') or {}).get('id')
-        if not current_id:
-            raise RedmineError('Redmine не вернул ID текущего статуса подзадачи КРИС_ТИ.')
-        statuses = data.get('allowed_statuses')
-        from_catalog = statuses is None
-        if from_catalog:
-            if keywords is None:
-                raise RedmineError('Redmine не вернул разрешённые переходы. Добавьте kris_statuses.json рядом с main.pyw.')
-            statuses = (status.raw() for status in client.issue_status.all())
-        fragments = tuple(status_key(keyword) for keyword in keywords or ())
-        options = {status['id']: status['name'] for status in statuses
-                   if status['id'] != current_id and (
-                       not fragments or any(fragment in status_key(status['name']) for fragment in fragments))}
-        return current_id, options, from_catalog
+        return kris_transitions(client, data, keywords)
     except AuthError:
         raise RedmineAuthError('Сеанс Redmine недействителен. Войдите заново.') from None
     except (ForbiddenError, ResourceNotFoundError):
@@ -695,37 +676,52 @@ def kris_status_options(client, issue_id, parent_id, role, *, keywords=None):
 
 
 def change_kris_status(client, ti_id, issue_id, parent_id, role, expected_status, status_id, *, keywords=None):
+    change_kris_fields(client, ti_id, issue_id, parent_id, role, status=(expected_status, status_id), keywords=keywords)
+
+
+def change_kris_fields(client, ti_id, issue_id, parent_id, role, *, status=None, due=None, keywords=None):
     from redminelib.exceptions import AuthError, ForbiddenError, ResourceNotFoundError, ValidationError
 
-    current, options, from_catalog = kris_status_options(client, issue_id, parent_id, role, keywords=keywords)
-    if current != expected_status or status_id not in options:
-        raise RedmineError('Статус или допустимые переходы изменились. Выберите статус заново.')
     try:
+        issue = client.issue.get(issue_id, include='allowed_statuses') if status else client.issue.get(issue_id)
+        data = issue.raw()
+        require_kris_subtask(client, data, issue_id, parent_id, role, 'Статус и срок' if status else 'Срок')
+        changes = {}
+        if status:
+            expected, desired_status = status
+            if (data.get('status') or {}).get('id') != desired_status:
+                current, options, _ = kris_transitions(client, data, keywords)
+                if current != expected or desired_status not in options:
+                    raise RedmineError('Статус или допустимые переходы изменились. Выберите статус заново.')
+                changes['status_id'] = desired_status
+        if due:
+            expected, desired_due = due
+            desired_due = date.fromisoformat(desired_due).isoformat() if desired_due else None
+            current = data.get('due_date') or None
+            if current != desired_due:
+                if current != expected:
+                    raise RedmineError('Срок изменился в Redmine. Откройте календарь заново.')
+                changes['due_date'] = desired_due or ''
         parent = client.issue.get(parent_id).raw()
         if str(ti_id) not in kris_ti_ids(parent):
             raise RedmineError('Связь КРИС_ТИ с этой ТИ изменилась. Обновите карточку ТИ.')
-        if not client.issue.update(issue_id, status_id=status_id):
-            raise RedmineError('Redmine не подтвердил изменение статуса.')
+        if not changes:
+            return
+        if not client.issue.update(issue_id, **changes):
+            raise RedmineError('Redmine не подтвердил изменение подзадачи.')
+        saved = client.issue.get(issue_id).raw()
+        if status and (saved.get('status') or {}).get('id') != desired_status:
+            raise RedmineError('Redmine не применил выбранный статус.')
+        if due and (saved.get('due_date') or None) != desired_due:
+            raise RedmineError('Redmine не применил выбранный срок. Проверьте права на изменение поля.')
     except AuthError:
-        raise RedmineAuthError('Сеанс Redmine недействителен. Войдите заново.') from None
+        raise RedmineAuthError('Сеанс Redmine недействителен. Войдите заново и проверьте изменения.') from None
     except (ForbiddenError, ResourceNotFoundError, ValidationError):
-        raise RedmineError('Redmine отклонил смену статуса. Проверьте права и обязательные поля перехода.') from None
+        raise RedmineError('Redmine отклонил изменения. Проверьте права и обязательные поля.') from None
     except RedmineError:
         raise
     except Exception:
-        raise RedmineError('Redmine не подтвердил смену статуса. Проверьте текущий статус перед повтором.') from None
-    if from_catalog:
-        try:
-            actual = client.issue.get(issue_id).raw().get('status') or {}
-        except AuthError:
-            raise RedmineAuthError('Сеанс Redmine недействителен. Войдите заново и проверьте статус.') from None
-        except Exception:
-            raise RedmineError('Не удалось проверить сохранённый статус. Обновите карточку ТИ перед повтором.') from None
-        if not actual.get('id'):
-            raise RedmineError('Redmine не вернул сохранённый статус. Обновите карточку ТИ перед повтором.')
-        if actual['id'] != status_id:
-            raise RedmineError('Redmine не применил выбранный статус. Текущий статус: {}.'.format(
-                actual.get('name') or actual['id']))
+        raise RedmineError('Redmine не подтвердил изменения. Проверьте подзадачу перед повтором.') from None
 
 
 def change_ti_status(client, issue_id, expected, column, mapping, *, columns=()):

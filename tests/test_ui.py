@@ -2618,10 +2618,13 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
         client.user.get.return_value.raw.return_value = {'lastname': 'Петров', 'firstname': 'Иван'}
 
         def update(issue_id, **fields):
+            if issue_id == 102 and not other.get('allow_update'):
+                return False
+            data = child if issue_id == 101 else other
             if 'status_id' in fields:
-                child['status'] = statuses[fields['status_id'] - 1]
+                data['status'] = statuses[fields['status_id'] - 1]
             if 'due_date' in fields:
-                child['due_date'] = fields['due_date']
+                data['due_date'] = fields['due_date']
             return True
 
         client.issue.update.side_effect = update
@@ -2631,11 +2634,14 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
             if dialog.windowTitle() == 'Срок завершения КРИС_ТИ':
                 date_field = dialog.findChild(DateField)
                 self.assertIsNone(date_field.value())
-                date_field.set_value('2026-12-18')
+                label = dialog.findChild(QLabel)
+                date_field.set_value('2026-12-18' if label.text() == 'Приложение 1' else '2026-12-19')
                 return QDialog.Accepted
             dialog.show()
             dialog.findChild(QTabWidget, "TiDetailTabs").setCurrentIndex(1)
             table = dialog.findChild(QTableWidget)
+            save = next(button for button in dialog.findChildren(QPushButton) if button.text() == 'Сохранить изменения')
+            self.assertFalse(save.isEnabled())
             other_combo = table.cellWidget(1, 2)
             QTest.mouseClick(other_combo, Qt.LeftButton)
             try:
@@ -2666,11 +2672,26 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
             client.issue.update.assert_not_called()
             choose_option(combo, 2)
             wait_for(lambda: table.cellWidget(0, 2).currentText() == 'Выполнено')
-            observed.append(any(label.text().startswith('50% (1/2)') for label in dialog.findChildren(QLabel)))
             table.cellWidget(0, 3).click()
             self.assertTrue(overlay.isVisible())
             self.assertIn('Загрузка срока', overlay.accessibleName())
             wait_for(lambda: table.cellWidget(0, 3).text() == '18.12.2026')
+            other['assigned_to']['id'] = 9
+            table.cellWidget(1, 3).click()
+            wait_for(lambda: table.cellWidget(1, 3).text() == '19.12.2026')
+            client.issue.update.assert_not_called()
+            self.assertEqual(self.store.redmine_tasks(board)[0]['kris_progress']['done'], 0)
+            save.click()
+            wait_for(lambda: save.isEnabled() and any('#102' in label.text() for label in dialog.findChildren(QLabel)))
+            self.assertIsNone(other['due_date'])
+            self.assertEqual(table.cellWidget(1, 3).text(), '19.12.2026')
+            self.assertEqual(len(client.issue.update.call_args_list), 2)
+            self.assertEqual(child['due_date'], '2026-12-18')
+            other['allow_update'] = True
+            save.click()
+            wait_for(lambda: other['due_date'] == '2026-12-19' and not window.mutating)
+            self.assertFalse(save.isEnabled())
+            observed.append(any(label.text().startswith('50% (1/2)') for label in dialog.findChildren(QLabel)))
             self.assertFalse(overlay.isVisible())
             dialog.hide()
             return QDialog.Accepted
@@ -2680,7 +2701,9 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
             wait_for(lambda: observed and not window.loading and not window.mutating)
         self.assertEqual(observed, [True])
         from unittest.mock import call
-        self.assertEqual(client.issue.update.call_args_list, [call(101, status_id=2), call(101, due_date='2026-12-18')])
+        self.assertEqual(client.issue.update.call_args_list, [call(101, status_id=2, due_date='2026-12-18'),
+                                                              call(102, due_date='2026-12-19'),
+                                                              call(102, due_date='2026-12-19')])
         current = self.store.redmine_tasks(board)[0]
         self.assertEqual(current['kris_progress']['done'], 1)
         self.assertEqual(current['kris_progress']['subtasks'][0]['due_date'], '2026-12-18')

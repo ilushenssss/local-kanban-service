@@ -427,8 +427,10 @@ class RedmineTest(unittest.TestCase):
         with self.assertRaisesRegex(redmine.RedmineError, 'не относится'):
             redmine.change_kris_status(client, 42, 72, 72, 'admin', 1, 2)
         client.issue.update.assert_not_called()
+        client.issue.update.side_effect = lambda _issue_id, status_id: issue['status'].update(id=status_id) or True
         for role in ('admin', 'manager'):
             with self.subTest(role=role):
+                issue['status']['id'] = 1
                 client.issue.update.reset_mock()
                 redmine.change_kris_status(client, 42, 101, 72, role, 1, 2)
                 client.issue.update.assert_called_once_with(101, status_id=2)
@@ -462,6 +464,17 @@ class RedmineTest(unittest.TestCase):
         redmine.change_kris_due_date(client, 42, 101, 72, 'manager', new, None)
         self.assertEqual(client.issue.update.call_args_list, [call(101, due_date=new), call(101, due_date='')])
         self.assertIsNone(child['due_date'])
+
+    @unittest.skipUnless(find_spec('redminelib'), 'python-redmine is optional')
+    def test_kris_combined_edit_does_not_change_status_if_due_date_conflicts(self):
+        client = Mock()
+        child = {'parent': {'id': 72}, 'assigned_to': {'id': 9}, 'due_date': '2026-12-10',
+                 'status': {'id': 1}, 'allowed_statuses': [{'id': 2, 'name': 'Выполнено'}]}
+        parent = {'custom_fields': [{'name': 'Расположение ТИ', 'value': '#42'}]}
+        client.issue.get.side_effect = lambda issue_id, **_: Mock(raw=Mock(return_value={101: child, 72: parent}[issue_id]))
+        with self.assertRaisesRegex(redmine.RedmineError, 'Срок изменился'):
+            redmine.change_kris_fields(client, 42, 101, 72, 'manager', status=(1, 2), due=('2026-12-09', None))
+        client.issue.update.assert_not_called()
 
     @unittest.skipUnless(find_spec('redminelib'), 'python-redmine is optional')
     def test_kris_status_uses_catalog_and_verifies_legacy_server_writes(self):
