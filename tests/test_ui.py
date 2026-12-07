@@ -219,7 +219,8 @@ def create_window(*args, **kwargs):
     return window
 
 with patch.object(startup_module, 'QApplication', return_value=app), patch.object(
-        startup_module, 'MainWindow', side_effect=create_window), patch.object(QApplication, 'exec_', return_value=0):
+        startup_module, 'MainWindow', side_effect=create_window), patch.object(QApplication, 'exec_', return_value=0), patch.object(
+        startup_module.QStandardPaths, 'writableLocation', return_value=sys.argv[1]):
     try:
         run_path('main.pyw', run_name='__main__')
     except SystemExit as result:
@@ -240,8 +241,55 @@ assert QThreadPool.globalInstance().waitForDone(5000)
 app.processEvents()
 """
         root = Path(__file__).resolve().parent.parent
-        result = subprocess.run([sys.executable, '-c', startup], cwd=root, capture_output=True, text=True, timeout=20)
+        result = subprocess.run([sys.executable, '-c', startup, self.tmp.name], cwd=root, capture_output=True,
+                                text=True, timeout=20)
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_second_launch_warns_and_relaunch_works_after_a_crash(self):
+        import subprocess
+        import sys
+
+        startup = """
+from pathlib import Path
+from runpy import run_path
+import sys
+from unittest.mock import patch
+from kanban import __main__ as startup
+
+folder = Path(sys.argv[1])
+
+def event_loop():
+    (folder / 'ready').touch()
+    print('window opened')
+    if sys.argv[2] == 'hold':
+        sys.stdin.read()
+    return 0
+
+with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(folder)), patch.object(
+        startup, 'MainWindow'), patch.object(startup.QApplication, 'exec_', side_effect=event_loop), patch.object(
+        startup.QMessageBox, 'information', side_effect=lambda _, title, message: print(message)):
+    run_path('main.pyw', run_name='__main__')
+"""
+        folder = Path(self.tmp.name) / 'local-app-data'
+        lock = folder / 'instance.lock'
+        root = Path(__file__).resolve().parent.parent
+        command = [sys.executable, '-X', 'utf8', '-c', startup, str(folder)]
+        first = subprocess.Popen([*command, 'hold'], cwd=root, stdin=subprocess.PIPE, stderr=subprocess.PIPE)
+        try:
+            wait_for(lambda: (folder / 'ready').exists() or first.poll() is not None, timeout=15)
+            self.assertIsNone(first.poll())
+            self.assertTrue(lock.exists())
+            second = subprocess.run([*command, 'exit'], cwd=root, capture_output=True, encoding='utf-8', timeout=20)
+            self.assertEqual(second.returncode, 0, second.stderr)
+            self.assertEqual(second.stdout.strip(), 'TeamSync уже запущен.')
+        finally:
+            first.kill()
+            first.communicate(timeout=10)
+        self.assertTrue(lock.exists())
+        restarted = subprocess.run([*command, 'exit'], cwd=root, capture_output=True, encoding='utf-8', timeout=20)
+        self.assertEqual(restarted.returncode, 0, restarted.stderr)
+        self.assertEqual(restarted.stdout.strip(), 'window opened')
+        self.assertFalse(lock.exists())
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

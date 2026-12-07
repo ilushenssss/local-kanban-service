@@ -2,8 +2,8 @@ import logging
 from pathlib import Path
 import sys
 import tempfile
-from PyQt5.QtWidgets import QApplication
-from PyQt5.QtCore import QLocale, QTranslator, QLibraryInfo
+from PyQt5.QtWidgets import QApplication, QMessageBox
+from PyQt5.QtCore import QLocale, QTranslator, QLibraryInfo, QLockFile, QStandardPaths
 from .ui import MainWindow
 from .theme import apply_theme, theme_settings
 
@@ -22,11 +22,33 @@ def main():
         app.installTranslator(translator)
     app.setApplicationName('TeamSync')
     app.setOrganizationName('TeamSync')
-    app.setStyle('Fusion')
-    apply_theme(app, theme_settings().value('dark', False, type=bool))
-    window = MainWindow(None, installation_base=base)
-    window.showMaximized()
-    return app.exec_()
+    local_data = QStandardPaths.writableLocation(QStandardPaths.AppLocalDataLocation)
+    try:
+        if not local_data:
+            raise OSError('Qt did not return a local application data directory')
+        folder = Path(local_data)
+        folder.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        logging.exception('Could not access the local TeamSync data directory')
+        QMessageBox.critical(None, 'TeamSync', 'Не удалось открыть локальную папку данных TeamSync.')
+        return 1
+    instance = QLockFile(str(folder / 'instance.lock'))
+    instance.setStaleLockTime(0)
+    if not instance.tryLock(0):
+        if instance.error() == QLockFile.LockFailedError:
+            QMessageBox.information(None, 'TeamSync', 'TeamSync уже запущен.')
+            return 0
+        logging.error('Could not lock the local TeamSync instance: %s', instance.error())
+        QMessageBox.critical(None, 'TeamSync', 'Не удалось проверить, запущен ли TeamSync.')
+        return 1
+    try:
+        app.setStyle('Fusion')
+        apply_theme(app, theme_settings().value('dark', False, type=bool))
+        window = MainWindow(None, installation_base=base)
+        window.showMaximized()
+        return app.exec_()
+    finally:
+        instance.unlock()
 
 
 if __name__ == '__main__':
