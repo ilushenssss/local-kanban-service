@@ -1108,8 +1108,8 @@ class Store:
             kris_number = TI_NUMBER.search(progress.get('subject') or '')
             tracker_number = TI_NUMBER.search(entry['tracker_name'])
             ti = kris_number or tracker_number
-            if (kris_number and tracker_number and kris_number[1] == tracker_number[1]
-                    and not kris_number[2] and tracker_number[2]):
+            if (kris_number and tracker_number and kris_number['number'] == tracker_number['number']
+                    and not kris_number['revision'] and tracker_number['revision']):
                 ti = tracker_number
             for number in matching_bases:
                 targets[number][issue_id] = entry['board_id']
@@ -2025,10 +2025,13 @@ class Store:
                      if include_archived or row['issue_id'] not in archived]
             if tasks and include_bug_deadline:
                 snapshot = self.bugzilla_cards_in(c, board_id, self.bugzilla_settings_in(c))
+                bugs = snapshot['cards'] if snapshot else {}
+                unlinked = self.unlinked_ti_bug_index(bugs, c.execute(
+                    'SELECT issue_references FROM redmine_links WHERE board_id=?', (board_id,))) if bugs else {}
                 column_names = {column['id']: column['name'] for column in self.columns_in(c, board_id)}
                 today = dt.date.today()
                 for task in tasks:
-                    self.ti_bug_info_in(task, snapshot, column_names, today)
+                    self.ti_bug_info_in(task, snapshot, column_names, today, unlinked)
             if include_uot and issue_id is not None and tasks:
                 if key := self.ti_uot_key(tasks[0]):
                     tasks[0]['uot_tasks'] = self.ti_uot_index(c, actor, key=key).get(key, [])
@@ -2103,14 +2106,20 @@ class Store:
         return self.write('ti_comment', [board_id, issue_id, text], apply, request_id)
 
     @staticmethod
-    def ti_bug_info_in(task, snapshot, column_names, today):
+    def ti_bug_info_in(task, snapshot, column_names, today, unlinked):
         deadline = bugzilla.latest_linked_deadline(task['issue_references'], snapshot)
+        column = column_names.get(task['column_id'], '')
         task['bug_deadline'] = deadline
-        task['bug_deadline_tone'] = ti_bug_deadline_tone(deadline, column_names.get(task['column_id'], ''), today)
-        if snapshot and task['issue_references'].get('bugs'):
+        task['bug_deadline_tone'] = ti_bug_deadline_tone(deadline, column, today)
+        has_linked_bugs = snapshot and task['issue_references'].get('bugs')
+        show_unlinked = unlinked and status_key(column) != 'ти открыто'
+        if has_linked_bugs or show_unlinked:
             missing, number, revision, *_ = ti_sort_key(task)
-            if not missing:
+            if not missing and has_linked_bugs:
                 task['mismatched_bugs'] = bugzilla.mismatched_ti_bugs(task['issue_references'], snapshot, number, revision)
+            if not missing and show_unlinked:
+                matches = unlinked.get((number, None), set()) | unlinked.get((number, revision), set())
+                task['unlinked_bugs'] = sorted(matches, key=int)
 
     def kris_status_context(self, board_id, ti_id, kris_id, parent_id):
         with self.connection() as c:
@@ -2442,6 +2451,13 @@ class Store:
                 for value in bug_reference_values(json.loads(entry['issue_references']).get('bugs'))
                 for number in bugzilla.reference_ids(value)}
 
+    def unlinked_ti_bug_index(self, bugs, entries):
+        index = {}
+        for number in bugs.keys() - self.linked_bug_ids(entries):
+            for key in bugzilla.release_ti_keys(bugs[number]):
+                index.setdefault(key, set()).add(number)
+        return index
+
     def board_linked_bug_ids(self, board_id):
         with self.connection() as c:
             c.execute('BEGIN')
@@ -2514,12 +2530,7 @@ class Store:
                     archived_ti = self.archived_ti_in(c, selected)
                     archive_view = bool(filters.get('archived'))
                     hidden_details = {column['id'] for column in columns if not column.get('show_ti_details', True)}
-                    unlinked_by_ti = {}
-                    if bugs:
-                        for number in bugs.keys() - self.linked_bug_ids(entries):
-                            for key in bugzilla.release_ti_keys(bugs[number]):
-                                unlinked_by_ti.setdefault(key, set()).add(number)
-                    opened = {column['id'] for column in columns if status_key(column['name']) == 'ти открыто'}
+                    unlinked = self.unlinked_ti_bug_index(bugs, entries) if bugs else {}
                     redmine_cards = []
                     uot_index = self.ti_uot_index(c, actor) if entries and view == 'board' else {}
                     ti_people, ti_departments = set(), set()
@@ -2548,15 +2559,9 @@ class Store:
                         card['linked_bugs'] = [value for value in card['issue_references'].get('bugs', [])
                                                if bugs and bugzilla.reference_ids(value) & bugs.keys()]
                         if view == 'board':
-                            self.ti_bug_info_in(card, bug_snapshot, column_names, today)
+                            self.ti_bug_info_in(card, bug_snapshot, column_names, today, unlinked)
                             if uot_index:
                                 card['uot_tasks'] = uot_index.get(self.ti_uot_key(card), [])
-                        if unlinked_by_ti and col not in opened:
-                            missing, number, revision, *_ = ti_sort_key(card)
-                            if not missing:
-                                unlinked = (unlinked_by_ti.get((number, None), set())
-                                            | unlinked_by_ti.get((number, revision), set()))
-                                card['unlinked_bugs'] = sorted(unlinked, key=int)
                         redmine_cards.append(dict(card, id=-entry['issue_id'], redmine_id=entry['issue_id'],
                                                   number=entry['issue_id'], version=entry['revision'], archived=archive_view,
                                                   show_ti_details=col not in hidden_details,

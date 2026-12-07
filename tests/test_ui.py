@@ -3004,6 +3004,42 @@ app.processEvents()
         for entry in ('КРИС подзадачи #120', 'КРИС ТИ: 50% (1/2)', 'Основание: СП-120', 'Баги: 120', 'ОСЗ: Да'):
             self.assertIn(entry, child_card)
 
+    def test_ti_card_and_details_show_matching_unlinked_release_bugs(self):
+        board = self.store.board_action('Т-5 / Релиз', column_names=['Проект ТИ'])
+        config = {'url': 'https://bugs.example.test', 'domain': 'example.test'}
+        self.store.set_connection_settings(bugzilla_config=config)
+        self.store.link_redmine_issue(board, 101, 'ТИ(Т-5)-0056 р.9', 'Проект ТИ', 'Проект ТИ')
+        self.store.save_bugzilla_cards(board, config, {'42': {
+            'id': 42, 'cf_cr_num': '-0056р9', 'cf_event_1': 'Выпуск редакции ТИ', 'status': 'Открыто',
+        }})
+        with patch('kanban.ui.Store', return_value=self.store):
+            window = MainWindow(str(self.store.folder))
+            self.windows.append(window)
+            window.show()
+            wait_for(lambda: not window.loading and board in window.board_items)
+        window.select_tree_board(window.board_items[board], 0)
+        wait_for(lambda: not window.loading and window.project_sections_board == board)
+        item = window.card_lists[0].item(0)
+        self.assertIn('Непривязанные баги: 42', item.toolTip())
+        opened = []
+
+        def inspect(dialog):
+            chip = next(button for button in dialog.findChildren(QPushButton) if button.text() == '#42')
+            self.assertTrue(chip.property('bugAlert'))
+            self.assertIsNotNone(next(label for label in chip.parentWidget().findChildren(QLabel)
+                                      if label.text() == 'Непривязанные баги'))
+            self.assertFalse(any(button.text() == 'Изменить все баги ТИ…'
+                                 for button in dialog.findChildren(QPushButton)))
+            with patch.object(window, 'follow_ti_relation') as follow:
+                chip.click()
+                self.assertEqual(follow.call_args.args[:2], ('bug', '42'))
+            opened.append(True)
+            return dialog.result()
+
+        with patch.object(QDialog, 'exec_', new=inspect):
+            window.open_task(item.data(Qt.UserRole))
+            wait_for(lambda: opened)
+
     def test_project_column_details_and_ti_archive(self):
         from kanban.ui import ColumnsDialog
         board = self.store.board_action('Проект / ТИ', column_names=['Проект ТИ', 'ТИ открыто'])

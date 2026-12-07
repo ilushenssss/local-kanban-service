@@ -4577,12 +4577,17 @@ class MainWindow(QMainWindow, Async):
             numbers = dict.fromkeys(number for raw in references.get('bugs', ()) for number in bugzilla.reference_ids(raw))
             mismatches = current.get('mismatched_bugs', {})
             alert_buttons = []
-            for number in numbers:
-                def open_bug(_=False, entry=number):
+
+            def bug_chip(panel, number):
+                def open_bug():
                     dialog.accept()
-                    self.follow_ti_relation('bug', entry, current)
-                chip = button('#' + number, open_bug, bug_panel, 'chip')
-                bug_panel.setAlignment(chip, Qt.AlignLeft)
+                    self.follow_ti_relation('bug', number, current)
+                chip = button('#' + number, open_bug, panel, 'chip')
+                panel.setAlignment(chip, Qt.AlignLeft)
+                return chip
+
+            for number in numbers:
+                chip = bug_chip(bug_panel, number)
                 if number in mismatches:
                     warning = bug_mismatch_text(number, mismatches[number])
                     chip.setToolTip(warning)
@@ -4610,6 +4615,13 @@ class MainWindow(QMainWindow, Async):
             elif (self.can_comment_bug() and self.board_id == current['board_id'] and not current['archived']
                   and all(self.bugzilla_config.get(key) for key in ('url', 'domain'))):
                 button('Изменить все баги ТИ…', lambda: self.edit_ti_bugs(current, dialog), bug_panel, 'chip')
+
+            if current.get('unlinked_bugs'):
+                unlinked_panel = ti_panel(overview.records, 'Непривязанные баги')
+                for number in current['unlinked_bugs']:
+                    chip = bug_chip(unlinked_panel, number)
+                    chip.setToolTip(f'Баг #{number} · Найден по номеру ТИ в Bugzilla')
+                    chip.setProperty('bugAlert', True)
 
             dialog_open = True
             parent_id = (progress or {}).get('parent_id')

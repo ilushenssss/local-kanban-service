@@ -528,8 +528,31 @@ class StoreTest(unittest.TestCase):
         cards = self.s.board_snapshot(board, {'query': '1156-26'}, 'board')[3]
         self.assertEqual({card['issue_id']: card.get('unlinked_bugs', []) for card in cards},
                          {601: ['41', '42', '43'], 602: ['43'], 603: []})
+        self.assertEqual(self.s.redmine_tasks(board, issue_id=601, include_bug_deadline=True)[0]['unlinked_bugs'],
+                         ['41', '42', '43'])
         self.s.save_bugzilla_cards(board, config, {'41': dict(bugs['41'], status=' Закрыто ')})
         self.assertNotIn('41', self.s.bugzilla_board_snapshot(board)['cards'])
+
+    def test_unlinked_release_bugs_match_ti_with_a_system_designation_on_the_current_board(self):
+        board = self.s.board_action('Проект Т-5 / Релиз', column_names=['Проект ТИ'])
+        other = self.s.board_action('Другой проект / Релиз', column_names=['Проект ТИ'])
+        config = {'url': 'https://bugs.example.test', 'domain': 'example.test'}
+        self.s.set_connection_settings(bugzilla_config=config)
+        for issue, title in ((601, 'ТИ(Т-5)-0056-26 р.9'), (602, 'ТИ(Т-5)-0056-26 р.8'), (603, 'ТИ-5')):
+            self.s.link_redmine_issue(board, issue, title, 'Проект ТИ', 'Проект ТИ')
+        self.s.link_redmine_issue(other, 604, 'ТИ-0056р9', 'Проект ТИ', 'Проект ТИ')
+        for target, items in (
+            (board, {41: '-0056р9', 42: 'ТИ(Т-5)-0056р9', 43: 'ТИ-0056р7'}),
+            (other, {44: '-0056р9'}),
+        ):
+            self.s.save_bugzilla_cards(target, config, {
+                str(number): {'id': number, 'cf_cr_num': value, 'cf_event_1': 'Выпуск редакции ТИ', 'status': 'Открыто'}
+                for number, value in items.items()
+            })
+        cards = self.s.board_snapshot(board, {}, 'board')[3]
+        self.assertEqual({card['issue_id']: card.get('unlinked_bugs', []) for card in cards},
+                         {601: ['41', '42'], 602: [], 603: []})
+        self.assertEqual(self.s.board_snapshot(other, {}, 'board')[3][0]['unlinked_bugs'], ['44'])
 
     def test_shared_redmine_cards_and_status_updates(self):
         board = self.s.board_action('Проект / ТИ', column_names=['Проект ТИ', 'ТИ открыто'])

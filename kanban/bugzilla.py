@@ -121,13 +121,19 @@ def ti_reference_keys(value):
     return {key for raw in values for part in re.split(r'[,;\n]+', str(raw or '')) for key in ti_keys_in(part)}
 
 
+TI_PREFIX = r'\bти\s*(?:\((?P<designation>[^()\r\n]+)\)\s*)?'
+TI_DASH = r'[-‑–—−]'
+TI_NUMBER_SUFFIX = (TI_DASH + r'\s*(?P<number>[0-9]+)(?:' + TI_DASH
+                    + r'[0-9]{2}(?![0-9]))?(?:\s*[рp]\.?\s*(?P<revision>[0-9]+))?')
+TI_REFERENCE = re.compile(r'(?:' + TI_PREFIX + r'|(?<!\w))' + TI_NUMBER_SUFFIX + r'(?!\w)', re.IGNORECASE)
+
+
 def ti_keys_in(value):
     value = value.strip()
     if value.isascii() and value.isdecimal():
         return {(int(value), None)} if int(value) else set()
-    return {(int(match[1]), int(match[2]) if match[2] else None) for match in re.finditer(
-        r'(?:\bти\s*|(?<!\w))[-‑–—]\s*([0-9]+)(?:[-‑–—][0-9]{2}(?![0-9]))?(?:\s*[рp]\.?\s*([0-9]+))?(?!\w)',
-        value, re.IGNORECASE) if int(match[1])}
+    return {(int(match['number']), int(match['revision']) if match['revision'] else None)
+            for match in TI_REFERENCE.finditer(value) if int(match['number'])}
 
 
 def mismatched_ti_bugs(references, snapshot, number, revision):

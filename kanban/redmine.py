@@ -4,7 +4,7 @@ from html import unescape
 import re
 from urllib.parse import urlsplit
 
-from .bugzilla import reference_numbers
+from .bugzilla import TI_NUMBER_SUFFIX, TI_PREFIX, reference_numbers
 
 
 class RedmineError(ValueError):
@@ -983,14 +983,12 @@ def issue_label(tracker_name, issue_id, kris_progress=None):
     return (kris_progress or {}).get('subject') or tracker_name or 'ТИ-{}'.format(issue_id)
 
 
-TI_NUMBER_SUFFIX = r'[-‑–—]\s*([0-9]+)(?:[-‑–—][0-9]{2}(?![0-9]))?(?:\s*[рp]\.?\s*([0-9]+))?'
-TI_NUMBER = re.compile(r'\bти\s*' + TI_NUMBER_SUFFIX, re.IGNORECASE)
-UOT_TI_NUMBER = re.compile(r'\bти\s*(?:\(([^()\r\n]+)\)\s*)?' + TI_NUMBER_SUFFIX, re.IGNORECASE)
+TI_NUMBER = re.compile(TI_PREFIX + TI_NUMBER_SUFFIX, re.IGNORECASE)
 
 
 def ti_numbers(title):
     keys = set()
-    for designation, number, revision in UOT_TI_NUMBER.findall(title or ''):
+    for designation, number, revision in TI_NUMBER.findall(title or ''):
         key = int(number), int(revision or 0)
         if designation:
             designation = re.sub(r'\s+', '', designation.casefold()).translate(str.maketrans('‑–—', '---'))
@@ -1047,7 +1045,7 @@ def ti_sort_key(task):
     tracker = task['tracker_name']
     progress = task['kris_progress'] or {}
     labels = (progress.get('subject') or '', tracker, task['title'])
-    numbers = [(int(match[1]), int(match[2] or 0))
+    numbers = [(int(match['number']), int(match['revision'] or 0))
                for label in labels if (match := TI_NUMBER.search(label))]
     label = status_key(issue_label(tracker, task['issue_id'], progress))
     if numbers:

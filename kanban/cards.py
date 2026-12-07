@@ -744,6 +744,8 @@ def set_card_data(item, task, count):
                 continue
             values = task['issue_references'].get(key, [])
             summary += '\n{}: {}'.format(label, ', '.join(values)) if values else '\n' + label + ' —'
+        if task.get('show_ti_details', True) and task.get('unlinked_bugs'):
+            summary += '\nНепривязанные баги: ' + ', '.join(task['unlinked_bugs'])
         for number, status in task['issue_references'].get('basis_statuses', {}).items():
             summary += '\n{}: {}'.format(number, status or 'Задача не найдена')
         summary += '\n' + bug_deadline_text(task)
