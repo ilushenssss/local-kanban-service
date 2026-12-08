@@ -25,8 +25,9 @@ def target_version(client, project_id, priority, board_name):
         return bool(short and re.search(r'(?<!\d)' + re.escape(short) + r'(?!\d)', long))
 
     sources = {version_key(client.version.get(version_id).name) for version_id in redmine.resource_ids(priority)}
-    versions = {version.id: version_key(version.name) for version in client.version.filter(project_id=project_id)}
-    matches = {version_id: key for version_id, key in versions.items()
+    versions = {version.id: version.name for version in client.version.filter(project_id=project_id)}
+    keys = {version_id: version_key(name) for version_id, name in versions.items()}
+    matches = {version_id: key for version_id, key in keys.items()
                if key and any(contains(source, key) or contains(key, source) for source in sources)}
     board_key = version_key(board_name)
     matches = {version_id: key for version_id, key in matches.items() if contains(board_key, key)} or matches
@@ -34,7 +35,7 @@ def target_version(client, project_id, priority, board_name):
     candidates = exact or list(matches)
     if len(candidates) != 1:
         raise redmine.RedmineError('Не найдена однозначная версия КРИС_ТИ для приоритета реализации этой ТИ.')
-    return candidates[0]
+    return candidates[0], versions[candidates[0]]
 
 
 def field_ids(client, project_id, names, project_fields, samples):
@@ -169,124 +170,163 @@ def confirm_custom_fields(client, issue_id, data, expected, *, existing=False):
     return data
 
 
-def create_plan(client, project_id, board_name, issue_id, url, rows, points):
+def _prepare_plan(client, project_id, board_name, issue_id, url, rows, points):
+    from redminelib.exceptions import ForbiddenError, ResourceNotFoundError, ValidationError
+
+    if not rows:
+        raise redmine.RedmineError('В плане нет подзадач с выбранными исполнителями.')
+    source = client.issue.get(issue_id).raw()
+    if redmine.kris_change_points(redmine.kris_change_content(source)) != points:
+        raise redmine.RedmineError('Содержание изменения в Redmine обновилось. Откройте план заново.')
+
+    current_user = client.user.get('current').id
+    subject, edition, today, priority, root_values = source_fields(client, source, current_user, url)
+    version_id, version_name = target_version(client, project_id, priority, board_name)
+    trackers = defaultdict(set)
+    for tracker in client.tracker.all():
+        trackers[tracker.name].add(tracker.id)
+    required = {ROOT_TRACKER, *(row['tracker'] for row in rows)}
+    missing = sorted(name for name in required if len(trackers[name]) != 1)
+    if missing:
+        raise redmine.RedmineError('Redmine не вернул однозначные трекеры: ' + ', '.join(missing) + '.')
+    tracker_ids = {name: next(iter(trackers[name])) for name in required}
+    people = list(dict.fromkeys((row['name'], row['login']) for row in rows))
+    assignees = assignee_ids(client, project_id, people)
+
+    # A related root from an earlier attempt is reusable only for this version and tracker.
+    candidates, samples = [], []
+    namesakes = False
+    for resource in client.issue.filter(project_id=project_id, status_id='*', parent_id='!*', subproject_id='!*'):
+        issue = resource.raw()
+        if issue.get('parent') or (issue.get('project') or {}).get('id', project_id) != project_id:
+            continue
+        samples.extend(issue.get('custom_fields') or ())
+        links = redmine.kris_ti_ids(issue)
+        if str(issue_id) in links:
+            candidates.append(issue)
+        elif (not links and issue.get('subject') == subject
+              and (issue.get('fixed_version') or {}).get('id') == version_id
+              and (issue.get('tracker') or {}).get('id') == tracker_ids[ROOT_TRACKER]):
+            namesakes = True
+    matching = [issue for issue in candidates if (issue.get('fixed_version') or {}).get('id') == version_id
+                and (issue.get('tracker') or {}).get('id') == tracker_ids[ROOT_TRACKER]]
+    if len(matching) > 1 or (not matching and candidates):
+        raise redmine.RedmineError('Для этой ТИ уже есть КРИС_ТИ. Проверьте её версию, трекер и связь в Redmine.')
+    if not matching and namesakes:
+        raise redmine.RedmineError('Найдена КРИС_ТИ с тем же названием. Проверьте поле «Расположение ТИ».')
+    root = matching[0] if matching else None
+    root_id = root['id'] if root else None
+    if root:
+        subject = root.get('subject') or subject
+
+    try:
+        project = client.project.get(project_id, include='issue_custom_fields,trackers').raw()
+    except (ForbiddenError, ResourceNotFoundError, ValidationError):
+        project = {}
+    if project.get('trackers'):
+        available = {tracker.get('id') for tracker in project['trackers']}
+        unavailable = sorted(name for name, uid in tracker_ids.items() if uid not in available)
+        if unavailable:
+            raise redmine.RedmineError('В проекте КРИС_ТИ недоступны трекеры: ' + ', '.join(unavailable) + '.')
+    special = any(row['component'] != 'Приложение' for row in rows)
+    names = CHILD_FIELDS if root else ROOT_FIELDS + CHILD_FIELDS
+    if special:
+        names += ('Компонент ТИ',)
+    ids = field_ids(client, project_id, names, project.get('issue_custom_fields') or (), samples)
+    tasks = []
+    for row in rows:
+        tracker, point = row['tracker'], row['point']
+        title = f'{subject} п.{point} {TITLE_ENDINGS[tracker]}'
+        values = {'Приложение': point, 'Редакция ТИ': edition}
+        if row['component'] != 'Приложение':
+            values['Компонент ТИ'] = row['component']
+        if len(title) > redmine.KRIS_TITLE_LIMIT:
+            raise redmine.RedmineError('Название подзадачи КРИС_ТИ превышает 255 символов.')
+        tasks.append((point, tracker, dict(project_id=project_id, subject=title, tracker_id=tracker_ids[tracker],
+                     fixed_version_id=version_id, assigned_to_id=assignees[row['name'], row['login']],
+                     due_date=today if tracker == 'КРИС_ДОК_Р' else None,
+                     custom_fields=[{'id': ids[name], 'value': value} for name, value in values.items()])))
+
+    parent = None
+    if not root:
+        fields = [{'id': ids[name], 'value': value} for name, value in root_values.items()]
+        fields.append({'id': 43, 'value': '+'})
+        parent = dict(project_id=project_id, subject=subject, tracker_id=tracker_ids[ROOT_TRACKER],
+                      assigned_to_id=current_user, fixed_version_id=version_id, custom_fields=fields)
+
+    existing = defaultdict(list)
+    if root:
+        for resource in client.issue.filter(project_id=project_id, parent_id=root_id, status_id='*'):
+            data = resource.raw()
+            if (data.get('parent') or {}).get('id') == root_id:
+                existing[(data.get('subject'), (data.get('tracker') or {}).get('id'))].append(data['id'])
+    planned = []
+    for (point, tracker, payload), row in zip(tasks, rows):
+        matches = existing[payload['subject'], payload['tracker_id']]
+        if len(matches) > 1:
+            raise redmine.RedmineError(f'Найдено несколько подзадач «{payload["subject"]}».')
+        planned.append(dict(point=point, tracker=tracker, payload=payload, assignee=row['name'],
+                            existing_id=matches[0] if matches else None))
+    return dict(project_id=project_id, project_name=project.get('name') or '', version_id=version_id, version_name=version_name,
+                root_id=root_id, root_subject=subject, parent=parent, tasks=planned)
+
+
+def review_plan(client, project_id, board_name, issue_id, url, rows, points):
+    from redminelib.exceptions import AuthError, ForbiddenError, ResourceNotFoundError, ValidationError
+
+    try:
+        return _prepare_plan(client, project_id, board_name, issue_id, url, rows, points)
+    except AuthError:
+        raise redmine.RedmineAuthError('Сеанс Redmine недействителен. Войдите заново.') from None
+    except (ValidationError, redmine.RedmineError) as error:
+        raise redmine.RedmineError(str(error)) from None
+    except (ForbiddenError, ResourceNotFoundError):
+        raise redmine.RedmineError('Redmine не предоставил данные проекта для предварительной проверки.') from None
+    except Exception:
+        raise redmine.RedmineError('Не удалось получить план задач из Redmine.') from None
+
+
+def create_plan(client, project_id, board_name, issue_id, url, rows, points, *, reviewed):
     from redminelib.exceptions import AuthError, ForbiddenError, ResourceNotFoundError, ValidationError
 
     root_id = None
     created = 0
     stage = 'подготовка плана'
     try:
-        if not rows:
-            raise redmine.RedmineError('В плане нет подзадач с выбранными исполнителями.')
-        source = client.issue.get(issue_id).raw()
-        if redmine.kris_change_points(redmine.kris_change_content(source)) != points:
-            raise redmine.RedmineError('Содержание изменения в Redmine обновилось. Откройте план заново.')
-
-        current_user = client.user.get('current').id
-        subject, edition, today, priority, root_values = source_fields(client, source, current_user, url)
-        version_id = target_version(client, project_id, priority, board_name)
-        trackers = defaultdict(set)
-        for tracker in client.tracker.all():
-            trackers[tracker.name].add(tracker.id)
-        required = {ROOT_TRACKER, *(row['tracker'] for row in rows)}
-        missing = sorted(name for name in required if len(trackers[name]) != 1)
-        if missing:
-            raise redmine.RedmineError('Redmine не вернул однозначные трекеры: ' + ', '.join(missing) + '.')
-        tracker_ids = {name: next(iter(trackers[name])) for name in required}
-        people = list(dict.fromkeys((row['name'], row['login']) for row in rows))
-        assignees = assignee_ids(client, project_id, people)
-
-        # A related root from an earlier attempt is reusable only for this version and tracker.
-        candidates, samples = [], []
-        namesakes = False
-        for resource in client.issue.filter(project_id=project_id, status_id='*', parent_id='!*', subproject_id='!*'):
-            issue = resource.raw()
-            if issue.get('parent') or (issue.get('project') or {}).get('id', project_id) != project_id:
-                continue
-            samples.extend(issue.get('custom_fields') or ())
-            links = redmine.kris_ti_ids(issue)
-            if str(issue_id) in links:
-                candidates.append(issue)
-            elif (not links and issue.get('subject') == subject
-                  and (issue.get('fixed_version') or {}).get('id') == version_id
-                  and (issue.get('tracker') or {}).get('id') == tracker_ids[ROOT_TRACKER]):
-                namesakes = True
-        matching = [issue for issue in candidates if (issue.get('fixed_version') or {}).get('id') == version_id
-                    and (issue.get('tracker') or {}).get('id') == tracker_ids[ROOT_TRACKER]]
-        if len(matching) > 1 or (not matching and candidates):
-            raise redmine.RedmineError('Для этой ТИ уже есть КРИС_ТИ. Проверьте её версию, трекер и связь в Redmine.')
-        if not matching and namesakes:
-            raise redmine.RedmineError('Найдена КРИС_ТИ с тем же названием. Проверьте поле «Расположение ТИ».')
-        root = matching[0] if matching else None
-        root_id = root['id'] if root else None
-        if root:
-            subject = root.get('subject') or subject
-
-        try:
-            project = client.project.get(project_id, include='issue_custom_fields,trackers').raw()
-        except (ForbiddenError, ResourceNotFoundError, ValidationError):
-            project = {}
-        if project.get('trackers'):
-            available = {tracker.get('id') for tracker in project['trackers']}
-            unavailable = sorted(name for name, uid in tracker_ids.items() if uid not in available)
-            if unavailable:
-                raise redmine.RedmineError('В проекте КРИС_ТИ недоступны трекеры: ' + ', '.join(unavailable) + '.')
-        special = any(row['component'] != 'Приложение' for row in rows)
-        names = CHILD_FIELDS if root else ROOT_FIELDS + CHILD_FIELDS
-        if special:
-            names += ('Компонент ТИ',)
-        ids = field_ids(client, project_id, names, project.get('issue_custom_fields') or (), samples)
-        tasks = []
-        for row in rows:
-            tracker, point = row['tracker'], row['point']
-            title = f'{subject} п.{point} {TITLE_ENDINGS[tracker]}'
-            values = {'Приложение': point, 'Редакция ТИ': edition}
-            if row['component'] != 'Приложение':
-                values['Компонент ТИ'] = row['component']
-            if len(title) > redmine.KRIS_TITLE_LIMIT:
-                raise redmine.RedmineError('Название подзадачи КРИС_ТИ превышает 255 символов.')
-            tasks.append((point, tracker, dict(project_id=project_id, subject=title, tracker_id=tracker_ids[tracker],
-                         fixed_version_id=version_id, assigned_to_id=assignees[row['name'], row['login']],
-                         due_date=today if tracker == 'КРИС_ДОК_Р' else None,
-                         custom_fields=[{'id': ids[name], 'value': value} for name, value in values.items()])))
-
-        if not root:
+        if reviewed is None:
+            raise redmine.RedmineError('Сначала подтвердите список задач.')
+        current = review_plan(client, project_id, board_name, issue_id, url, rows, points)
+        if current != reviewed:
+            raise redmine.RedmineError('План изменился в Redmine. Проверьте обновлённый список и подтвердите его заново.')
+        root_id = current['root_id']
+        existing_root = bool(root_id)
+        version_id = current['version_id']
+        if payload := current['parent']:
             stage = 'создание родительской задачи'
-            fields = [{'id': ids[name], 'value': value} for name, value in root_values.items()]
-            fields.append({'id': 43, 'value': '+'})
-            parent = client.issue.create(project_id=project_id, subject=subject, tracker_id=tracker_ids[ROOT_TRACKER],
-                                         assigned_to_id=current_user, fixed_version_id=version_id, custom_fields=fields)
+            parent = client.issue.create(**payload)
             root_id = parent.id
             stage = 'проверка родительской задачи'
-            confirmed = confirm_custom_fields(client, root_id, parent.raw(), fields[:-1])
+            confirmed = confirm_custom_fields(client, root_id, parent.raw(), payload['custom_fields'][:-1])
             if not confirmed.get('tracker') or not confirmed.get('fixed_version'):
                 confirmed = client.issue.get(root_id).raw()
-            if ((confirmed.get('tracker') or {}).get('id') != tracker_ids[ROOT_TRACKER]
+            if ((confirmed.get('tracker') or {}).get('id') != payload['tracker_id']
                     or (confirmed.get('fixed_version') or {}).get('id') != version_id
                     or str(issue_id) not in redmine.kris_ti_ids(confirmed)):
                 raise redmine.RedmineError('Redmine не подтвердил трекер, версию или поле «Расположение ТИ».')
 
-        stage = 'проверка существующих подзадач'
-        existing = defaultdict(list)
-        if root:
-            for resource in client.issue.filter(project_id=project_id, parent_id=root_id, status_id='*'):
-                data = resource.raw()
-                if (data.get('parent') or {}).get('id') == root_id:
-                    existing[(data.get('subject'), (data.get('tracker') or {}).get('id'))].append(data)
         children = defaultdict(dict)
-        for point, tracker, payload in tasks:
+        for task in current['tasks']:
+            point, tracker, payload = task['point'], task['tracker'], task['payload']
             stage = f'пункт {point}, трекер {tracker}'
-            matches = existing[payload['subject'], payload['tracker_id']]
-            if len(matches) > 1:
-                raise redmine.RedmineError(f'Найдено несколько подзадач «{payload["subject"]}».')
-            if matches:
-                child = matches[0]
-                child_id = child['id']
+            existing_id = task['existing_id']
+            if existing_id:
+                child_id = existing_id
+                child = client.issue.get(child_id).raw()
             else:
                 resource = client.issue.create(parent_issue_id=root_id, **payload)
                 child_id, child = resource.id, resource.raw()
                 created += 1
-            confirmed = confirm_custom_fields(client, child_id, child, payload['custom_fields'], existing=bool(matches))
+            confirmed = confirm_custom_fields(client, child_id, child, payload['custom_fields'], existing=bool(existing_id))
             if ((confirmed.get('assigned_to') or {}).get('id') != payload['assigned_to_id']
                     or (confirmed.get('fixed_version') or {}).get('id') != version_id):
                 confirmed = client.issue.get(child_id).raw()
@@ -303,7 +343,7 @@ def create_plan(client, project_id, board_name, issue_id, url, rows, points):
                 if follower not in group or predecessor not in group:
                     continue
                 after, before = group[follower], group[predecessor]
-                if root:
+                if existing_root:
                     relations = (relation.raw() for relation in client.issue_relation.filter(issue_id=after))
                     if any((entry.get('issue_id'), entry.get('issue_to_id'), entry.get('relation_type')) in
                            ((after, before, 'follows'), (before, after, 'precedes')) for entry in relations):

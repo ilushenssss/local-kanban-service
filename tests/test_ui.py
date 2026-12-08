@@ -2868,28 +2868,47 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
                   'assignees': {}, 'assignee_notes': [], 'has_content': True,
                   'people': [{'id': 42, 'login': 'petrov', 'display_name': 'Пётр Петров'}]}
 
-        def submit_plan(owner, rows, points, completed):
+        def load_plan(owner, rows, points, completed):
+            tasks = [dict(tracker=row['tracker'], assignee=row['name'], existing_id=None,
+                          payload={'subject': 'ТИ-0028 п.1 Код', 'assigned_to_id': 421}) for row in rows]
+            completed(dict(project_name='Разработка', version_id=87, version_name='2.0-218',
+                           root_id=None, root_subject='ТИ-0028', parent={'assigned_to_id': 21}, tasks=tasks), '')
+
+        def submit_plan(owner, rows, points, reviewed, completed):
             self.assertIsInstance(owner, QDialog)
             self.assertEqual(points, result['points'])
+            self.assertEqual(len(reviewed['tasks']), len(rows))
             selected.append(rows)
             completed('Redmine не подтвердил запрос.' if len(selected) == 1 else '')
 
         def inspect(dialog):
             table = dialog.findChild(QTableWidget, 'KrisPlanTable')
-            submit = next(button for button in dialog.findChildren(QPushButton) if button.text() == 'Создать в Redmine')
+            submit = next(button for button in dialog.findChildren(QPushButton) if button.text() == 'Проверить задачи')
             self.assertFalse(submit.isEnabled())
             combo = table.cellWidget(0, 2)
             combo.setCurrentIndex(combo.findText('Пётр Петров'))
             self.assertTrue(submit.isEnabled())
             submit.click()
+            self.assertEqual(submit.text(), 'Подтвердить создание')
+            details = dialog.findChild(QPlainTextEdit)
+            self.assertTrue(details.isReadOnly())
+            self.assertIn('ТИ-0028 п.1 Код', details.toPlainText())
+            self.assertIn('Пётр Петров (#421)', details.toPlainText())
+            self.assertEqual(selected, [])
+            next(button for button in dialog.findChildren(QPushButton) if button.text() == 'К исполнителям').click()
+            self.assertEqual(submit.text(), 'Проверить задачи')
+            self.assertEqual(selected, [])
+            submit.click()
+            submit.click()
             self.assertTrue(submit.isEnabled())
             self.assertIn('Redmine не подтвердил запрос.', [label.text() for label in dialog.findChildren(QLabel)])
+            submit.click()
             submit.click()
             return dialog.result()
 
         parent = QWidget()
         with patch.object(QDialog, 'exec_', new=inspect):
-            MainWindow.show_kris_creation_preview(None, parent, 85, result, submit_plan)
+            MainWindow.show_kris_creation_preview(None, parent, 85, result, load_plan, submit_plan)
         self.assertEqual(selected[0], selected[1])
         self.assertEqual([(row['tracker'], row['employee_id'], row['login']) for row in selected[1]],
                          [('КРИС_КОД_Р', 42, 'petrov'), ('КРИС_КОД_В', 42, 'petrov')])
@@ -2919,13 +2938,19 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
                                 'assigned_to': None, 'due_date': None}]}
         client.issue.get.side_effect = lambda number, **_: SimpleNamespace(raw=lambda: source if number == 42 else parent)
         shown = []
+        reviewed = {'project_name': 'Разработка', 'version_id': 87, 'version_name': '2.0-218',
+                    'root_id': 72, 'root_subject': 'ТИ-0028', 'tasks': []}
 
         def inspect(dialog):
             if dialog.windowTitle() == 'Анализ ТИ #42':
                 plan = dialog.findChild(QTableWidget, 'KrisPlanTable')
                 combo = plan.cellWidget(0, 2)
                 combo.setCurrentIndex(combo.findText('designer'))
-                next(button for button in dialog.findChildren(QPushButton) if button.text() == 'Создать в Redmine').click()
+                submit = next(button for button in dialog.findChildren(QPushButton) if button.text() == 'Проверить задачи')
+                submit.click()
+                wait_for(lambda: submit.text() == 'Подтвердить создание')
+                create_plan.assert_not_called()
+                submit.click()
                 wait_for(lambda: dialog.result() == QDialog.Accepted)
                 return dialog.result()
             dialog.show()
@@ -2940,11 +2965,13 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
             return QDialog.Accepted
 
         with patch.object(window, 'redmine_project_id', return_value=49), \
+                patch('kanban.kris_creation.review_plan', return_value=reviewed), \
                 patch('kanban.kris_creation.create_plan', return_value=(72, 1, '')) as create_plan, \
                 patch.object(QDialog, 'exec_', new=inspect):
             window.show_redmine_task({'board_id': board, 'redmine_id': 42})
             wait_for(lambda: shown and not window.loading and not window.mutating)
         self.assertEqual(create_plan.call_args.args[1:4], (49, '2.0-218', 42))
+        self.assertEqual(create_plan.call_args.kwargs['reviewed'], reviewed)
         rows = create_plan.call_args.args[5]
         self.assertEqual([(row['tracker'], row['login']) for row in rows],
                          [('КРИС_КОД_Р', 'designer'), ('КРИС_КОД_В', 'designer')])

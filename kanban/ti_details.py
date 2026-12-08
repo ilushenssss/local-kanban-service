@@ -153,6 +153,24 @@ class KrisPlanTable(QTableWidget):
                     combo.style().polish(combo)
 
 
+def kris_plan_text(plan):
+    project = plan['project_name'] or f'#{plan["project_id"]}'
+    lines = [f'Проект Redmine: {project}', f'Версия: {plan["version_name"]} (#{plan["version_id"]})', '']
+    if plan['root_id']:
+        lines.append(f'Родительская задача уже существует: #{plan["root_id"]} · {plan["root_subject"]}')
+    else:
+        assigned = plan['parent']['assigned_to_id']
+        lines.extend([f'Создать родительскую задачу: {plan["root_subject"]}',
+                      f'Трекер КРИС_ТИ · Исполнитель: текущий пользователь Redmine (#{assigned})'])
+    lines.append('')
+    for task in plan['tasks']:
+        payload = task['payload']
+        state = f'Уже существует #{task["existing_id"]}' if task['existing_id'] else 'Создать'
+        assignee = f'{task["assignee"]} (#{payload["assigned_to_id"]})'
+        lines.extend([f'{state} · {payload["subject"]}', f'{task["tracker"]} · Исполнитель: {assignee}', ''])
+    return '\n'.join(lines).rstrip()
+
+
 def ti_page(tabs, title, content):
     scroll = QScrollArea()
     scroll.setWidgetResizable(True)

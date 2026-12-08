@@ -70,9 +70,27 @@ class KrisCreationTest(unittest.TestCase):
         self.records[issue_id] = data
         return SimpleNamespace(id=issue_id, raw=lambda: data)
 
-    def create(self):
-        return kris_creation.create_plan(self.client, 49, '2.0-218', 42, 'https://redmine.test/redmine',
+    def review(self):
+        return kris_creation.review_plan(self.client, 49, '2.0-218', 42, 'https://redmine.test/redmine',
                                          self.rows, self.points)
+
+    def create(self, **options):
+        if 'reviewed' not in options:
+            options['reviewed'] = self.review()
+        return kris_creation.create_plan(self.client, 49, '2.0-218', 42, 'https://redmine.test/redmine',
+                                         self.rows, self.points, **options)
+
+    def test_requires_confirmation_and_rejects_a_changed_plan_before_writing(self):
+        reviewed = self.review()
+        self.assertEqual(len(reviewed['tasks']), 6)
+        self.assertEqual(reviewed['version_name'], '2.0-218 И01')
+        self.assertIsNone(reviewed['root_id'])
+        self.assertIn('подтвердите', self.create(reviewed=None)[2])
+        self.client.user.get.side_effect = lambda _: SimpleNamespace(id=29)
+        self.assertIn('План изменился', self.create(reviewed=reviewed)[2])
+        self.client.issue.create.assert_not_called()
+        self.client.issue.update.assert_not_called()
+        self.client.issue_relation.create.assert_not_called()
 
     def test_creates_revision_then_its_children_with_project_assignees_and_dependencies(self):
         self.rows[1] = dict(self.rows[1], name='Анна Орлова', login='orlova')
@@ -106,7 +124,10 @@ class KrisCreationTest(unittest.TestCase):
                                                     {'id': self.fields['Редакция ТИ'], 'value': 4},
                                                     {'id': self.fields['Компонент ТИ'], 'value': 'БД ПИВ'}])
         self.assertEqual(len(self.relations), 4)
-        self.assertEqual(self.create(), (root, 0, ''))
+        repeated = self.review()
+        self.assertEqual(repeated['root_id'], root)
+        self.assertTrue(all(task['existing_id'] for task in repeated['tasks']))
+        self.assertEqual(self.create(reviewed=repeated), (root, 0, ''))
         self.assertEqual(self.client.issue.create.call_count, 7)
         self.assertEqual(len(self.relations), 4)
 
@@ -128,9 +149,8 @@ class KrisCreationTest(unittest.TestCase):
 
     def test_preflight_leaves_redmine_unchanged_when_assignee_is_unknown(self):
         self.rows[0] = dict(self.rows[0], name='Неизвестный сотрудник', login='unknown')
-        root, count, error = self.create()
-        self.assertEqual((root, count), (None, 0))
-        self.assertIn('не удалось однозначно определить исполнителя', error)
+        with self.assertRaisesRegex(redmine.RedmineError, 'не удалось однозначно определить исполнителя'):
+            self.review()
         self.client.issue.create.assert_not_called()
 
     def test_saves_fields_after_creation_when_redmine_ignores_them_in_post(self):

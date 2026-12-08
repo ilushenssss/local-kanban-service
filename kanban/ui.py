@@ -34,7 +34,7 @@ from .html_export import export_work_boards, shared_html_path
 from .statistics import StatisticsPage
 from .project_summary import ProjectSummaryPage, creation_day, summarize_project
 from .uot import KINDS, UotBoard, UotTaskDialog, UotTimeline, uot_kind, uot_overdue
-from .ti_details import KrisPlanTable, TiDiscussion, TiOverview, ti_page, ti_panel, ti_text
+from .ti_details import KrisPlanTable, TiDiscussion, TiOverview, kris_plan_text, ti_page, ti_panel, ti_text
 from .my_tasks import MyTasksPage
 from .board_views import BoardView, ProjectList, display_switch
 from .messenger import Messenger
@@ -5172,9 +5172,24 @@ class MainWindow(QMainWindow, Async):
                         return
                     finished(error)
                     if result is not None:
-                        self.show_kris_creation_preview(dialog, current['issue_id'], result, submit_plan)
+                        self.show_kris_creation_preview(dialog, current['issue_id'], result, load_plan, submit_plan)
 
-                def submit_plan(owner, rows, points, completed):
+                def load_plan(owner, rows, points, completed):
+                    if not dialog_open or self.access_restricted or self.store is not store or self.redmine_url != card_redmine_url:
+                        completed(None, 'Подключение или доступ изменились. Откройте карточку ТИ заново.')
+                        return
+
+                    def read_plan(client, _rid, _statuses):
+                        context = self.kris_plan_context(store, current['board_id'], current['issue_id'], rows)
+                        project_id = self.redmine_project_id(context['project'])
+                        return kris_creation.review_plan(client, project_id, context['board_name'], current['issue_id'],
+                                                         card_redmine_url, rows, points), []
+
+                    if not self.redmine_operation(read_plan, 'Список задач подготовлен', completed=completed, owner=owner,
+                                                  refresh_board=False, busy_message='Подготовка списка задач КРИС_ТИ…'):
+                        completed(None, self.status.text() or 'Подготовка списка отменена.')
+
+                def submit_plan(owner, rows, points, reviewed, completed):
                     if not dialog_open or self.access_restricted or self.store is not store or self.redmine_url != card_redmine_url:
                         completed('Подключение или доступ изменились. Откройте карточку ТИ заново.')
                         return
@@ -5190,8 +5205,8 @@ class MainWindow(QMainWindow, Async):
                                 finished(error)
                         completed(error)
 
-                    if not self.create_ti_kris(owner, current, parent_id, '', created, plan=(rows, points)):
-                        created(None, self.status.text())
+                    if not self.create_ti_kris(owner, current, parent_id, '', created, plan=(rows, points, reviewed)):
+                        created(None, self.status.text() or 'Создание задач отменено.')
 
                 if not self.redmine_operation(read, 'Анализ ТИ выполнен', completed=loaded, owner=dialog,
                                               refresh_board=False, busy_message='Анализ ТИ…'):
@@ -5365,7 +5380,7 @@ class MainWindow(QMainWindow, Async):
         return self.redmine_operation(apply, 'Согласование ЦЗ сохранено', completed=completed,
                                       busy_message='Сохранение согласования ЦЗ…', owner=dialog)
 
-    def show_kris_creation_preview(self, parent, issue_id, result, submit_plan):
+    def show_kris_creation_preview(self, parent, issue_id, result, load_plan, submit_plan):
         dialog = QDialog(parent)
         dialog.setWindowTitle(f'Анализ ТИ #{issue_id}')
         screen = parent.screen().availableGeometry()
@@ -5386,47 +5401,86 @@ class MainWindow(QMainWindow, Async):
             lines.extend(('', *result['assignee_notes']))
         if not result['has_content']:
             lines.extend(('', 'Поле «Содержание изменения» пустое или недоступно.'))
-        layout.addWidget(ti_text('\n'.join(lines)))
+        analysis = ti_text('\n'.join(lines))
+        layout.addWidget(analysis)
         layout.addWidget(table, 1)
         if not table.rowCount():
             table.hide()
-            layout.addStretch()
+            layout.addStretch(1)
+        details = QPlainTextEdit()
+        details.setReadOnly(True)
+        details.setAccessibleName('Задачи, запланированные к созданию в Redmine')
+        details.hide()
+        layout.addWidget(details, 1)
         notice = ti_text('', 'Muted')
         layout.addWidget(notice)
         actions = QHBoxLayout()
         actions.addStretch()
-        submit = button('Создать в Redmine', lambda: create(), actions, 'primary')
-        submit.setAutoDefault(False)
+        submit = button('Проверить задачи', lambda: advance(), actions, 'primary')
+        back = button('К исполнителям', lambda: edit_assignments(), actions)
+        back.hide()
         close = button('Закрыть', dialog.reject, actions)
         layout.addLayout(actions)
         opened = True
+        reviewed = None
+        reviewed_rows = []
 
         def update_submit():
             ready = bool(table.selected_plan())
             submit.setEnabled(ready)
             submit.setToolTip('' if ready else 'Выберите исполнителей для всех подзадач.')
 
-        def create():
-            rows = table.selected_plan()
-            if not rows:
+        def set_waiting(waiting, text):
+            submit.setEnabled(not waiting)
+            back.setEnabled(not waiting)
+            close.setEnabled(not waiting)
+            table.setEnabled(not waiting)
+            notice.setText(text)
+
+        def edit_assignments(error=''):
+            nonlocal reviewed
+            reviewed = None
+            details.hide()
+            back.hide()
+            analysis.show()
+            table.show()
+            submit.setText('Проверить задачи')
+            set_waiting(False, error)
+            update_submit()
+
+        def loaded(plan, error):
+            nonlocal reviewed
+            if not opened:
                 return
-            submit.setEnabled(False)
-            close.setEnabled(False)
-            table.setEnabled(False)
-            notice.setText('Сохранение плана в Redmine…')
+            if error or plan is None:
+                edit_assignments(error)
+                return
+            reviewed = plan
+            table.hide()
+            analysis.hide()
+            details.setPlainText(kris_plan_text(plan))
+            details.show()
+            back.show()
+            submit.setText('Подтвердить создание')
+            set_waiting(False, 'Проверьте список задач перед отправкой в Redmine.')
 
-            def completed(error):
-                if not opened:
-                    return
-                if not error:
+        def completed(error):
+            if opened:
+                if error:
+                    edit_assignments(error)
+                else:
                     dialog.accept()
-                    return
-                table.setEnabled(True)
-                close.setEnabled(True)
-                update_submit()
-                notice.setText(error)
 
-            submit_plan(dialog, rows, points, completed)
+        def advance():
+            nonlocal reviewed_rows
+            if reviewed is not None:
+                set_waiting(True, 'Сохранение плана в Redmine…')
+                submit_plan(dialog, reviewed_rows, points, reviewed, completed)
+                return
+            reviewed_rows = table.selected_plan()
+            if reviewed_rows:
+                set_waiting(True, 'Подготовка списка задач…')
+                load_plan(dialog, reviewed_rows, points, loaded)
 
         table.assignments_changed.connect(update_submit)
         update_submit()
@@ -5434,13 +5488,22 @@ class MainWindow(QMainWindow, Async):
         opened = False
         dialog.deleteLater()
 
+    @staticmethod
+    def kris_plan_context(store, board_id, ti_id, rows):
+        context = store.kris_creation_context(board_id, ti_id, include_people=True)
+        active = {person['id']: person['login'] for person in context['people']}
+        if any(row['employee_id'] is not None and active.get(row['employee_id']) != row['login'] for row in rows):
+            raise ValueError('Список сотрудников изменился. Откройте план заново.')
+        return context
+
     def create_ti_kris(self, dialog, task, parent_id, title, completed, *, plan=None):
         store = self.store
         board_id, ti_id = task['board_id'], task['issue_id']
         url = self.redmine_url
 
         def create(client, rid, _statuses):
-            context = store.kris_creation_context(board_id, ti_id, include_people=plan is not None)
+            context = (self.kris_plan_context(store, board_id, ti_id, plan[0]) if plan is not None
+                       else store.kris_creation_context(board_id, ti_id))
             known_parent = context['parent_id']
             if plan is None and parent_id and known_parent not in (None, parent_id):
                 raise ValueError('Связь с КРИС_ТИ изменилась. Откройте карточку ТИ заново.')
@@ -5454,15 +5517,9 @@ class MainWindow(QMainWindow, Async):
                                                                add_child=bool(parent_id))
                     reference = f'Задача #{value} создана.' if value else f'Найдена КРИС_ТИ #{root_id}.'
                 else:
-                    rows, points = plan
-                    active = {person['id']: person for person in context['people']}
-                    for row in rows:
-                        employee_id = row['employee_id']
-                        if employee_id is not None and (employee_id not in active
-                                                        or active[employee_id]['login'] != row['login']):
-                            raise ValueError('Список сотрудников изменился. Откройте план заново.')
+                    rows, points, reviewed = plan
                     root_id, value, error = kris_creation.create_plan(client, project_id, context['board_name'],
-                                                                       ti_id, url, rows, points)
+                                                                       ti_id, url, rows, points, reviewed=reviewed)
                     if error:
                         errors.append(error)
                     if root_id is None:
