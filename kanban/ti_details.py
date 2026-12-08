@@ -47,21 +47,22 @@ class KrisPlanTable(QTableWidget):
     assignments_changed = pyqtSignal()
 
     def __init__(self, points, assignees, people):
-        count = sum(len(installation.KRIS_COMPONENT_TASKS[point['component']]) for point in points)
-        super().__init__(count, 3)
+        super().__init__(0, 3)
         self.setObjectName('KrisPlanTable')
         self.setAccessibleName('План подзадач КРИС_ТИ')
         self.setHorizontalHeaderLabels(['Пункт изменения', 'Задача', 'Исполнитель'])
         self.verticalHeader().hide()
         self.verticalHeader().setDefaultSectionSize(38)
         self.setEditTriggers(self.NoEditTriggers)
+        self.setSelectionBehavior(self.SelectRows)
+        self.setSelectionMode(self.SingleSelection)
         self.setWordWrap(True)
         self.setAlternatingRowColors(True)
         self.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
         self.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeToContents)
         self.setColumnWidth(2, 240)
 
-        model = QStandardItemModel(self)
+        model = self.assignee_model = QStandardItemModel(self)
         model.appendRow(QStandardItem('Исполнитель не задан'))
         names, logins, configured = defaultdict(set), {}, {}
         name_counts = Counter(redmine.status_key(person['display_name']) for person in people)
@@ -92,33 +93,77 @@ class KrisPlanTable(QTableWidget):
                 model.appendRow(item)
             return configured[key]
 
-        defaults = {component: tuple(find_assignee(person) for person in values) for component, values in assignees.items()}
+        self.assignee_indexes = {}
+        for component, values in assignees.items():
+            for kind, person in zip(installation.KRIS_COMPONENT_TASKS[component], values):
+                self.assignee_indexes[self.assignment_key(component, kind)] = find_assignee(person)
+        self.points = {number: dict(text=point['text'], component=point['component'],
+                                   kinds=list(installation.KRIS_COMPONENT_TASKS[point['component']]), manual=False)
+                       for number, point in enumerate(points, 1)}
+        self.next_point = len(self.points) + 1
+        self.render_points()
+
+    @staticmethod
+    def assignment_key(component, kind):
+        return component, kind if component == 'Приложение' else None
+
+    def render_points(self):
+        self.clearSpans()
+        self.setRowCount(0)
+        self.setRowCount(sum(len(point['kinds']) for point in self.points.values()))
         self.assignments = defaultdict(list)
         self.plan = []
         row = 0
-        for number, point in enumerate(points, 1):
+        for number, point in self.points.items():
             component = point['component']
-            kinds = installation.KRIS_COMPONENT_TASKS[component]
-            self.setSpan(row, 0, len(kinds), 1)
-            caption = point['text'] if component == 'Приложение' else f'{component} · {point["text"]}'
+            kinds = point['kinds']
+            if len(kinds) > 1:
+                self.setSpan(row, 0, len(kinds), 1)
+            prefix = '' if component == 'Приложение' else f'{component} · '
+            caption = f'п.{number} · {prefix}{point["text"]}'
             item = QTableWidgetItem(caption)
             item.setToolTip(caption)
             self.setItem(row, 0, item)
-            for position, kind in enumerate(kinds):
+            for kind in kinds:
                 self.setItem(row, 1, QTableWidgetItem(kind))
                 combo = KrisPlanAssignee()
                 combo.setObjectName('KrisPlanAssignee')
                 combo.setAccessibleName(f'{kind} · {point["text"]}')
                 combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
-                combo.setModel(model)
-                combo.setCurrentIndex(defaults[component][position] if component in defaults else 0)
-                key = (component, kind if component == 'Приложение' else None)
+                combo.setModel(self.assignee_model)
+                key = self.assignment_key(component, kind)
+                combo.setCurrentIndex(self.assignee_indexes.get(key, 0))
                 self.assignments[key].append(combo)
                 combo.currentIndexChanged[int].connect(partial(self.set_assignment, key))
                 self.setCellWidget(row, 2, combo)
                 self.plan.append((number, component, kind, combo))
                 row += 1
         self.update_duplicates()
+
+    def add_point(self, text):
+        self.points[self.next_point] = dict(text=text, component='Приложение',
+                                           kinds=list(installation.KRIS_COMPONENT_TASKS['Приложение']), manual=True)
+        self.next_point += 1
+        first_row = self.rowCount()
+        self.render_points()
+        self.setCurrentCell(first_row, 1)
+        self.scrollToItem(self.item(first_row, 1))
+        self.assignments_changed.emit()
+
+    def remove_selected(self, *, entire_point=False):
+        row = self.currentRow()
+        if row < 0:
+            return
+        number, _, kind, _ = self.plan[row]
+        kinds = self.points[number]['kinds']
+        if entire_point or len(kinds) == 1:
+            del self.points[number]
+        else:
+            kinds.remove(kind)
+        self.render_points()
+        if self.rowCount():
+            self.setCurrentCell(min(row, self.rowCount() - 1), 1)
+        self.assignments_changed.emit()
 
     def selected_plan(self):
         rows = []
@@ -127,11 +172,15 @@ class KrisPlanTable(QTableWidget):
             if selected is None:
                 return []
             name, login = selected
-            rows.append(dict(point=point, component=component, tracker=tracker, name=name, login=login,
-                             employee_id=combo.currentData()))
+            row = dict(point=point, component=component, tracker=tracker, name=name, login=login,
+                       employee_id=combo.currentData())
+            if self.points[point]['manual']:
+                row['description'] = self.points[point]['text']
+            rows.append(row)
         return rows
 
     def set_assignment(self, key, index):
+        self.assignee_indexes[key] = index
         for combo in self.assignments[key]:
             with QSignalBlocker(combo):
                 combo.setCurrentIndex(index)
@@ -167,7 +216,10 @@ def kris_plan_text(plan):
         payload = task['payload']
         state = f'Уже существует #{task["existing_id"]}' if task['existing_id'] else 'Создать'
         assignee = f'{task["assignee"]} (#{payload["assigned_to_id"]})'
-        lines.extend([f'{state} · {payload["subject"]}', f'{task["tracker"]} · Исполнитель: {assignee}', ''])
+        lines.extend([f'{state} · {payload["subject"]}', f'{task["tracker"]} · Исполнитель: {assignee}'])
+        if description := payload.get('description'):
+            lines.append(description)
+        lines.append('')
     return '\n'.join(lines).rstrip()
 
 

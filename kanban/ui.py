@@ -5262,7 +5262,9 @@ class MainWindow(QMainWindow, Async):
                     result['people'] = context['people']
                     result['assignees'], result['assignee_notes'] = {}, []
                     components = {point['component'] for point in result['points'] if point['component']}
-                    if not result['fpo']:
+                    if result['fpo']:
+                        components.add('Приложение')
+                    else:
                         components.discard('Приложение')
                     if components:
                         try:
@@ -5530,18 +5532,24 @@ class MainWindow(QMainWindow, Async):
                  f'ФПО: {result["fpo"] or "не найдено"}',
                  f'Пунктов в содержании изменения: {len(points)}',
                  f'Пунктов с приложениями: {attachments}',
-                 f'Пунктов с БД ПИВ: {databases}',
-                 f'Расчётное количество подзадач КРИС_ТИ: {table.rowCount()}']
+                 f'Пунктов с БД ПИВ: {databases}']
+        notes = []
         if result['assignee_notes']:
-            lines.extend(('', *result['assignee_notes']))
+            notes.extend(('', *result['assignee_notes']))
         if not result['has_content']:
-            lines.extend(('', 'Поле «Содержание изменения» пустое или недоступно.'))
-        analysis = ti_text('\n'.join(lines))
+            notes.extend(('', 'Поле «Содержание изменения» пустое или недоступно.'))
+        analysis = ti_text('')
         layout.addWidget(analysis)
+        editor_actions = QWidget()
+        edit_buttons = QHBoxLayout(editor_actions)
+        edit_buttons.setContentsMargins(0, 0, 0, 0)
+        add_point = button('Добавить пункт…', lambda: prompt_point(), edit_buttons)
+        add_point.setToolTip('Добавить четыре подзадачи КРИС_ТИ')
+        remove_task = button('Убрать подзадачу', lambda: table.remove_selected(), edit_buttons)
+        remove_point = button('Убрать весь пункт', lambda: table.remove_selected(entire_point=True), edit_buttons)
+        edit_buttons.addStretch()
+        layout.addWidget(editor_actions)
         layout.addWidget(table, 1)
-        if not table.rowCount():
-            table.hide()
-            layout.addStretch(1)
         details = QPlainTextEdit()
         details.setReadOnly(True)
         details.setAccessibleName('Задачи, запланированные к созданию в Redmine')
@@ -5560,6 +5568,16 @@ class MainWindow(QMainWindow, Async):
         opened = True
         reviewed = None
         reviewed_rows = []
+
+        def prompt_point():
+            description, accepted = QInputDialog.getText(dialog, 'Добавить пункт КРИС_ТИ', 'Описание работ')
+            if not accepted:
+                return
+            if description := description.strip():
+                table.add_point(description)
+                notice.clear()
+            else:
+                notice.setText('Введите описание работ для нового пункта.')
 
         def show_report(report):
             report_dialog = QDialog(dialog)
@@ -5590,13 +5608,21 @@ class MainWindow(QMainWindow, Async):
         def update_submit():
             ready = bool(table.selected_plan())
             submit.setEnabled(ready)
-            submit.setToolTip('' if ready else 'Выберите исполнителей для всех подзадач.')
+            submit.setToolTip('' if ready else 'Выберите исполнителей для всех подзадач.' if table.rowCount()
+                              else 'Добавьте пункт КРИС_ТИ.')
+            analysis.setText('\n'.join([*lines, f'Расчётное количество подзадач КРИС_ТИ: {table.rowCount()}', *notes]))
+
+        def update_removals():
+            selected = table.currentRow() >= 0
+            remove_task.setEnabled(selected)
+            remove_point.setEnabled(selected)
 
         def set_waiting(waiting, text):
             submit.setEnabled(not waiting)
             back.setEnabled(not waiting)
             close.setEnabled(not waiting)
             table.setEnabled(not waiting)
+            editor_actions.setEnabled(not waiting)
             if diagnostics is not None:
                 diagnostics.setEnabled(not waiting)
             notice.setText(text)
@@ -5608,6 +5634,7 @@ class MainWindow(QMainWindow, Async):
             back.hide()
             analysis.show()
             table.show()
+            editor_actions.show()
             if diagnostics is not None:
                 diagnostics.show()
             submit.setText('Проверить задачи')
@@ -5626,6 +5653,7 @@ class MainWindow(QMainWindow, Async):
             reviewed = plan
             table.hide()
             analysis.hide()
+            editor_actions.hide()
             details.setPlainText(kris_plan_text(plan))
             details.show()
             back.show()
@@ -5653,6 +5681,8 @@ class MainWindow(QMainWindow, Async):
                 load_plan(dialog, reviewed_rows, points, loaded)
 
         table.assignments_changed.connect(update_submit)
+        table.currentCellChanged.connect(update_removals)
+        update_removals()
         update_submit()
         dialog.exec_()
         opened = False

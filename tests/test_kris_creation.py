@@ -63,6 +63,7 @@ class KrisCreationTest(unittest.TestCase):
         data = dict(id=issue_id, project={'id': fields['project_id']}, tracker={'id': fields['tracker_id']},
                     fixed_version={'id': fields['fixed_version_id']}, subject=fields['subject'],
                     assigned_to={'id': fields['assigned_to_id']},
+                    description=fields.get('description'),
                     custom_fields=[dict(field, name=by_id.get(field['id'], 'Флаг'))
                                    for field in fields['custom_fields']])
         if parent := fields.get('parent_issue_id'):
@@ -91,6 +92,23 @@ class KrisCreationTest(unittest.TestCase):
         self.client.issue.create.assert_not_called()
         self.client.issue.update.assert_not_called()
         self.client.issue_relation.create.assert_not_called()
+
+    def test_creates_only_selected_tasks_and_numbers_new_manual_points_after_existing_ones(self):
+        manual = [dict(row, point=3, description='Проверить интеграцию') for row in self.rows[:4]]
+        self.rows = self.rows[:3] + manual
+        reviewed = self.review()
+        self.assertEqual([task['point'] for task in reviewed['tasks']], [1] * 3 + [3] * 4)
+        root, count, error = self.create(reviewed=reviewed)
+        self.assertEqual((count, error), (7, ''))
+        self.assertEqual([record['description'] for record in self.records.values()
+                          if record.get('parent', {}).get('id') == root and ' п.3 ' in record['subject']],
+                         ['Проверить интеграцию'] * 4)
+        self.assertEqual(self.create(), (root, 0, ''))
+        self.rows = [dict(row, description='Проверить совместимость') for row in manual]
+        reviewed = self.review()
+        self.assertEqual([task['point'] for task in reviewed['tasks']], [4] * 4)
+        self.assertEqual(self.create(reviewed=reviewed), (root, 4, ''))
+        self.assertEqual(self.create(), (root, 0, ''))
 
     def test_creates_revision_then_its_children_with_project_assignees_and_dependencies(self):
         self.rows[1] = dict(self.rows[1], name='Анна Орлова', login='orlova')

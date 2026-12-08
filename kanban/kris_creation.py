@@ -228,6 +228,35 @@ def confirm_custom_fields(client, issue_id, data, expected, *, existing=False):
     return data
 
 
+def manual_point_numbers(rows, children, subject):
+    manual = {row['point']: row['description'] for row in rows if row.get('description')}
+    if not manual:
+        return {}
+    pattern = re.compile(re.escape(subject) + r' п\.([0-9]+) (?:Док|Код)(?: Вер)?$')
+    occupied = defaultdict(set)
+    for child in children:
+        if match := pattern.fullmatch(child.get('subject') or ''):
+            occupied[int(match[1])].add((child.get('description') or '').strip())
+    used = {row['point'] for row in rows if row['point'] not in manual}
+    last = max(used | occupied.keys() | manual.keys())
+    resolved = {}
+    for point, description in manual.items():
+        matching = [number for number, descriptions in occupied.items()
+                    if descriptions == {description} and number not in used]
+        if point in matching:
+            number = point
+        elif matching:
+            number = min(matching)
+        elif point not in occupied and point not in used:
+            number = point
+        else:
+            last += 1
+            number = last
+        resolved[point] = number
+        used.add(number)
+    return resolved
+
+
 def _prepare_plan(client, project_id, board_name, issue_id, url, rows, points):
     from redminelib.exceptions import ForbiddenError, ResourceNotFoundError, ValidationError
 
@@ -291,19 +320,32 @@ def _prepare_plan(client, project_id, board_name, issue_id, url, rows, points):
     if special:
         names += ('Компонент ТИ',)
     ids = field_ids(client, project_id, names, project.get('issue_custom_fields') or (), samples)
+    children = []
+    existing = defaultdict(list)
+    if root:
+        for resource in client.issue.filter(project_id=project_id, parent_id=root_id, status_id='*'):
+            data = resource.raw()
+            if (data.get('parent') or {}).get('id') == root_id:
+                children.append(data)
+                existing[(data.get('subject'), (data.get('tracker') or {}).get('id'))].append(data['id'])
+    manual_numbers = manual_point_numbers(rows, children, subject)
     tasks = []
     for row in rows:
         tracker, point = row['tracker'], row['point']
+        point = manual_numbers.get(point, point)
         title = f'{subject} п.{point} {TITLE_ENDINGS[tracker]}'
         values = {'Приложение': point, 'Редакция ТИ': edition}
         if row['component'] != 'Приложение':
             values['Компонент ТИ'] = row['component']
         if len(title) > redmine.KRIS_TITLE_LIMIT:
             raise redmine.RedmineError('Название подзадачи КРИС_ТИ превышает 255 символов.')
-        tasks.append((point, tracker, dict(project_id=project_id, subject=title, tracker_id=tracker_ids[tracker],
-                     fixed_version_id=version_id, assigned_to_id=assignees[row['name'], row['login']],
-                     due_date=today if tracker == 'КРИС_ДОК_Р' else None,
-                     custom_fields=[{'id': ids[name], 'value': value} for name, value in values.items()])))
+        payload = dict(project_id=project_id, subject=title, tracker_id=tracker_ids[tracker],
+                       fixed_version_id=version_id, assigned_to_id=assignees[row['name'], row['login']],
+                       due_date=today if tracker == 'КРИС_ДОК_Р' else None,
+                       custom_fields=[{'id': ids[name], 'value': value} for name, value in values.items()])
+        if description := row.get('description'):
+            payload['description'] = description
+        tasks.append((point, tracker, payload))
 
     parent = None
     if not root:
@@ -312,12 +354,6 @@ def _prepare_plan(client, project_id, board_name, issue_id, url, rows, points):
         parent = dict(project_id=project_id, subject=subject, tracker_id=tracker_ids[ROOT_TRACKER],
                       assigned_to_id=current_user, fixed_version_id=version_id, custom_fields=fields)
 
-    existing = defaultdict(list)
-    if root:
-        for resource in client.issue.filter(project_id=project_id, parent_id=root_id, status_id='*'):
-            data = resource.raw()
-            if (data.get('parent') or {}).get('id') == root_id:
-                existing[(data.get('subject'), (data.get('tracker') or {}).get('id'))].append(data['id'])
     planned = []
     for (point, tracker, payload), row in zip(tasks, rows):
         matches = existing[payload['subject'], payload['tracker_id']]

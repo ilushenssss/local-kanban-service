@@ -2934,6 +2934,63 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
         self.assertEqual([(row['tracker'], row['employee_id'], row['login']) for row in selected[1]],
                          [('КРИС_КОД_Р', 42, 'petrov'), ('КРИС_КОД_В', 42, 'petrov')])
 
+    def test_kris_plan_adds_four_tasks_and_removes_selected_work_before_review(self):
+        from PyQt5.QtWidgets import QWidget
+        from kanban.installation import KRIS_TASK_TYPES
+
+        source = [{'component': 'Приложение', 'text': '1. Приложение', 'attachment': True, 'bd_piv': False},
+                  {'component': 'БД ПИВ', 'text': '2. БД ПИВ', 'attachment': False, 'bd_piv': True}]
+        result = {'title': 'Корректировка ФПО', 'project': 'Разработка', 'fpo': 'ФПО',
+                  'points': source, 'assignees': {}, 'assignee_notes': [], 'has_content': True,
+                  'people': [{'id': 42, 'login': 'petrov', 'display_name': 'Пётр Петров'}]}
+        submissions = []
+
+        def load_plan(owner, rows, points, completed):
+            self.assertEqual(points, source)
+            tasks = [dict(tracker=row['tracker'], assignee=row['name'], existing_id=None,
+                          payload={'subject': f'п.{row["point"]}', 'assigned_to_id': 421,
+                                   'description': row.get('description')}) for row in rows]
+            completed(dict(project_name='Разработка', version_id=87, version_name='2.0-218',
+                           root_id=72, root_subject='ТИ-0028', tasks=tasks), '')
+
+        def submit(owner, rows, points, reviewed, completed):
+            submissions.extend(rows)
+            completed('')
+
+        def inspect(dialog):
+            table = dialog.findChild(QTableWidget, 'KrisPlanTable')
+            buttons = {button.text(): button for button in dialog.findChildren(QPushButton)}
+            self.assertEqual(table.rowCount(), 6)
+            for row in (0, 2, 3):
+                table.cellWidget(row, 2).setCurrentIndex(1)
+            table.setCurrentCell(5, 1)
+            buttons['Убрать весь пункт'].click()
+            self.assertEqual(table.rowCount(), 4)
+            table.setCurrentCell(1, 1)
+            buttons['Убрать подзадачу'].click()
+            self.assertEqual(table.rowCount(), 3)
+            with patch.object(QInputDialog, 'getText', return_value=('Проверить интеграцию', True)):
+                buttons['Добавить пункт…'].click()
+            self.assertEqual(table.rowCount(), 7)
+            self.assertEqual([table.item(row, 1).text() for row in range(3, 7)], list(KRIS_TASK_TYPES))
+            self.assertEqual(table.cellWidget(3, 2).currentData(), 42)
+            self.assertFalse(buttons['Проверить задачи'].isEnabled())
+            table.cellWidget(4, 2).setCurrentIndex(1)
+            confirm = buttons['Проверить задачи']
+            self.assertTrue(confirm.isEnabled())
+            confirm.click()
+            self.assertIn('Проверить интеграцию', dialog.findChild(QPlainTextEdit).toPlainText())
+            self.assertEqual(submissions, [])
+            confirm.click()
+            return dialog.result()
+
+        with patch.object(QDialog, 'exec_', new=inspect):
+            MainWindow.show_kris_creation_preview(None, QWidget(), 85, result, load_plan, submit)
+        self.assertEqual([(row['point'], row['tracker']) for row in submissions],
+                         [(1, tracker) for tracker in (KRIS_TASK_TYPES[0], *KRIS_TASK_TYPES[2:])]
+                         + [(3, tracker) for tracker in KRIS_TASK_TYPES])
+        self.assertTrue(all(row['description'] == 'Проверить интеграцию' for row in submissions[3:]))
+
     def test_project_context_menu_edits_fpo_using_the_projects_redmine_members(self):
         from importlib.util import find_spec
         import json
