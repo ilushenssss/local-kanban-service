@@ -691,7 +691,9 @@ def change_kris_fields(client, ti_id, issue_id, parent_id, role, *, status=None,
             expected, desired_status = status
             if (data.get('status') or {}).get('id') != desired_status:
                 current, options, _ = kris_transitions(client, data, keywords)
-                if current != expected or desired_status not in options:
+                actual = status_key(data['status'].get('name') or '') if isinstance(expected, str) else current
+                baseline = status_key(expected) if isinstance(expected, str) else expected
+                if actual != baseline or desired_status not in options:
                     raise RedmineError('Статус или допустимые переходы изменились. Выберите статус заново.')
                 changes['status_id'] = desired_status
         if due:

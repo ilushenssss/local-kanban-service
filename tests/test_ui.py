@@ -2680,6 +2680,96 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
         self.assertEqual(saved['issue_references']['check_sheet'], 'Да')
         self.assertEqual(saved['issue_references']['summary']['updated_at'], '2026-11-30T10:00:00Z')
 
+    def test_checked_kris_subtasks_receive_shared_status_and_date(self):
+        from importlib.util import find_spec
+        from types import SimpleNamespace
+        from unittest.mock import Mock, call
+        from PyQt5.QtWidgets import QCalendarWidget, QMenu
+
+        if not find_spec('redminelib'):
+            self.skipTest('python-redmine is optional')
+        board = self.store.board_action('Разработка / ТИ', column_names=['Проект ТИ'])
+        url = 'https://redmine.example.test'
+        self.store.set_redmine_settings(url, {})
+        member = Store(self.store.folder, 'colleague')
+        self.store.set_role(member.profile()['id'], 'employee')
+        self.grant_all(board)
+        target = {'id': 3, 'name': 'Выполнено'}
+        records = {number: {'id': number, 'subject': f'Приложение {number}', 'parent': {'id': 72},
+                            'status': {'id': status_id, 'name': status_name}, 'due_date': due,
+                            'assigned_to': {'id': assignee, 'name': 'Петров Иван'}, 'allowed_statuses': [target]}
+                   for number, status_id, status_name, due, assignee in (
+                       (101, 1, 'Кодирование', None, 9), (102, 2, 'Проверка', '2026-12-10', 9),
+                       (103, 1, 'Кодирование', None, 10), (104, 1, 'Кодирование', None, 9))}
+        parent = {'children': list(records.values()), 'custom_fields': [{'name': 'Расположение ТИ', 'value': '#42'}]}
+        subtasks = [dict(id=entry['id'], title=entry['subject'], status=entry['status']['name'],
+                         assignee=entry['assigned_to']['name'], due_date=entry['due_date']) for entry in records.values()]
+        self.store.link_redmine_issue(board, 42, 'Карточка ТИ', 'Проект ТИ', 'Проект ТИ',
+                                      kris_progress={'parent_id': 72, 'done': 0, 'total': 4, 'subtasks': subtasks})
+        with patch('kanban.ui.Store', return_value=member):
+            window = MainWindow(str(self.store.folder))
+            self.windows.append(window)
+            window.show()
+            wait_for(lambda: not window.loading and board in window.board_items)
+        window.select_tree_board(window.board_items[board], 0)
+        wait_for(lambda: not window.loading and window.board_id == board)
+        client = window.redmine_client = Mock()
+        client.user.get.return_value.id = 9
+        client.user.get.return_value.raw.return_value = {'lastname': 'Петров', 'firstname': 'Иван'}
+        client.issue.get.side_effect = lambda number, **_: SimpleNamespace(raw=lambda: parent if number == 72 else records[number])
+
+        def update(number, *, status_id, due_date):
+            records[number].update(status=target, due_date=due_date)
+            self.assertEqual(status_id, target['id'])
+            return True
+
+        client.issue.update.side_effect = update
+        inspected = []
+
+        def inspect(dialog):
+            dialog.show()
+            dialog.findChild(QTabWidget, 'TiDetailTabs').setCurrentIndex(1)
+            table = dialog.findChild(QTableWidget, 'KrisApprovalTable')
+            save = next(button for button in dialog.findChildren(QPushButton) if button.text() == 'Сохранить изменения')
+            table.setCurrentCell(0, 0)
+            QTest.keyClick(table, Qt.Key_Space)
+            self.assertEqual(table.item(0, 0).checkState(), Qt.Checked)
+            for row in (1, 2, 3):
+                table.item(row, 0).setCheckState(Qt.Checked)
+            self.assertFalse(save.isEnabled())
+            combo = table.cellWidget(0, 2)
+            with patch.object(type(combo), 'open_transitions'):
+                combo.showPopup()
+                wait_for(lambda: combo.count() == 2 and combo.isEnabled())
+            choose_option(combo, 3)
+            table.cellWidget(0, 3).click()
+            wait_for(lambda: isinstance(APP.activePopupWidget(), QMenu))
+            calendar = APP.activePopupWidget().findChild(QCalendarWidget)
+            calendar.setSelectedDate(QDate(2026, 12, 20))
+            QTest.keyClick(calendar.focusWidget(), Qt.Key_Return)
+            table.item(3, 0).setCheckState(Qt.Unchecked)
+            self.assertTrue(any(label.text() == 'Выбрано: 3 · Статус: Выполнено · Срок: 20.12.2026'
+                                for label in dialog.findChildren(QLabel)))
+            client.issue.update.assert_not_called()
+            save.click()
+            wait_for(lambda: any('#103' in label.text() and 'назначенный исполнитель' in label.text()
+                                 for label in dialog.findChildren(QLabel)))
+            self.assertEqual(client.issue.update.call_args_list, [call(101, status_id=3, due_date='2026-12-20'),
+                                                                  call(102, status_id=3, due_date='2026-12-20')])
+            self.assertEqual(records[103]['status']['id'], 1)
+            self.assertIsNone(records[104]['due_date'])
+            self.assertTrue(save.isEnabled())
+            self.assertEqual([table.item(row, 0).checkState() for row in range(4)],
+                             [Qt.Unchecked, Qt.Unchecked, Qt.Checked, Qt.Unchecked])
+            table.item(2, 0).setCheckState(Qt.Unchecked)
+            self.assertFalse(save.isEnabled())
+            inspected.append(True)
+            return QDialog.Accepted
+
+        with patch.object(QDialog, 'exec_', new=inspect):
+            window.show_redmine_task({'board_id': board, 'redmine_id': 42})
+            wait_for(lambda: inspected and not window.loading and not window.mutating)
+
     def test_assigned_employee_changes_kris_status_and_due_date_from_table(self):
         from importlib.util import find_spec
         from threading import Event

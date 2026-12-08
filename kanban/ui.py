@@ -4697,6 +4697,8 @@ class MainWindow(QMainWindow, Async):
             table = None
             kris_save = None
             drafts = {}
+            checked = set()
+            shared = {}
             message = QuietStatus()
             message.setWordWrap(True)
             message.setTextFormat(Qt.PlainText)
@@ -4722,7 +4724,38 @@ class MainWindow(QMainWindow, Async):
                     table.cellWidget(row, 2).setEnabled(enabled)
                     table.cellWidget(row, 3).setEnabled(enabled)
                 if kris_save is not None:
-                    kris_save.setEnabled(bool(drafts) and not busy)
+                    table.setEnabled(not busy)
+                    update_kris_selection()
+
+            def update_kris_selection():
+                kris_save.setEnabled(table.isEnabled() and bool(drafts or (checked and shared)))
+                if not checked:
+                    selection_info.setText('Отметьте нужные строки и измените статус или срок в одной из них.')
+                    return
+                hidden = sum(table.isRowHidden(row) for row, subtask in enumerate(subtasks)
+                             if subtask.get('id') in checked)
+                parts = [f'Выбрано: {len(checked)}']
+                if hidden:
+                    parts.append(f'Скрыто фильтром: {hidden}')
+                if 'status' in shared:
+                    _, (_, name) = shared['status']
+                    parts.append(f'Статус: {name}')
+                if 'due' in shared:
+                    _, (due,) = shared['due']
+                    parts.append(f'Срок: {date_text(due) if due else "без срока"}')
+                selection_info.setText(' · '.join(parts))
+
+            def check_subtask(item):
+                if item.column() != 0 or not item.flags() & Qt.ItemIsUserCheckable:
+                    return
+                issue_id = subtasks[item.row()]['id']
+                if item.checkState() == Qt.Checked:
+                    checked.add(issue_id)
+                else:
+                    checked.discard(issue_id)
+                    if not checked:
+                        shared.clear()
+                update_kris_selection()
 
             def stage(subtask_id, field, value):
                 draft = drafts.setdefault(subtask_id, {})
@@ -4732,6 +4765,19 @@ class MainWindow(QMainWindow, Async):
                     draft[field] = value
                 if not draft:
                     drafts.pop(subtask_id)
+                finished('')
+
+            def stage_change(subtask_id, field, value):
+                if subtask_id not in checked:
+                    stage(subtask_id, field, value)
+                    return
+                if value is None:
+                    shared.pop(field, None)
+                else:
+                    key = 'status' if field == 'status' else 'due_date'
+                    baselines = {subtask.get('id'): subtask.get(key) for subtask in subtasks}
+                    baselines[subtask_id] = value[0]
+                    shared[field] = (baselines, value[1:])
                 finished('')
 
             def save_ti_status():
@@ -4788,6 +4834,7 @@ class MainWindow(QMainWindow, Async):
                     table.setRowHidden(row, active_only.isChecked() and done)
                 table.fit_height()
                 tabs.setTabText(1, f'Подзадачи ({len(subtasks)})')
+                update_kris_selection()
 
             def render_subtasks():
                 if table is None:
@@ -4803,6 +4850,10 @@ class MainWindow(QMainWindow, Async):
                                 font = table.font()
                                 font.setWeight(font.DemiBold)
                                 item.setFont(font)
+                                if parent_id and subtask.get('id'):
+                                    item.setCheckState(Qt.Checked if subtask['id'] in checked else Qt.Unchecked)
+                                else:
+                                    item.setFlags(item.flags() & ~Qt.ItemIsUserCheckable)
                             table.setItem(row, column, item)
                         status_item = QTableWidgetItem()
                         status_item.setData(Qt.AccessibleTextRole, values[2])
@@ -4845,7 +4896,7 @@ class MainWindow(QMainWindow, Async):
                 if not dialog_open or self.access_restricted:
                     return
                 set_busy(False)
-                message.setText(error or ('Есть несохранённые изменения подзадач.' if drafts else ''))
+                message.setText(error or ('Есть несохранённые изменения подзадач.' if drafts or shared else ''))
 
             def load_options(combo, subtask):
                 url = self.redmine_url
@@ -4887,10 +4938,15 @@ class MainWindow(QMainWindow, Async):
                     finished(self.status.text())
 
             def stage_status(combo, subtask, index):
+                subtask_id = subtask['id']
                 status_id = combo.itemData(index)
+                name = combo.itemText(index)
+                if subtask_id in checked:
+                    previous = drafts.get(subtask_id, {}).get('status')
+                    combo.setCurrentIndex(max(0, combo.findData(previous[1])) if previous else 0)
+                combo.setToolTip(combo.currentText())
                 if status_id is None:
-                    combo.setToolTip(combo.currentText())
-                    stage(subtask['id'], 'status', None)
+                    stage_change(subtask_id, 'status', None)
                     return
                 url, expected = combo.transition_context
                 if self.redmine_url != url:
@@ -4899,8 +4955,7 @@ class MainWindow(QMainWindow, Async):
                     stage(subtask['id'], 'status', None)
                     finished('Адрес Redmine изменился. Откройте список статусов заново.')
                     return
-                combo.setToolTip(combo.currentText())
-                stage(subtask['id'], 'status', (expected, status_id, combo.currentText()))
+                stage_change(subtask_id, 'status', (expected, status_id, name))
 
             def edit_kris_due_date(subtask, deadline):
                 subtask_id = subtask['id']
@@ -4924,6 +4979,8 @@ class MainWindow(QMainWindow, Async):
                     calendar.setAccessibleName('Календарь срока завершения')
                     pending = drafts.get(subtask_id, {}).get('due')
                     value = pending[1] if pending else expected
+                    if subtask_id in checked and 'due' in shared:
+                        _, (value,) = shared['due']
                     date = QDate.fromString(value or '', Qt.ISODate)
                     calendar.setSelectedDate(date if date.isValid() else QDate.currentDate())
                     calendar_action = QWidgetAction(menu)
@@ -4934,6 +4991,9 @@ class MainWindow(QMainWindow, Async):
                         menu.close()
                         if self.store is not store or self.redmine_url != url:
                             finished('Подключение к Redmine изменилось. Откройте карточку ТИ заново.')
+                            return
+                        if subtask_id in checked:
+                            stage_change(subtask_id, 'due', (expected, due_date))
                             return
                         text = date_text(due_date) if due_date else '—'
                         deadline.setText(text)
@@ -4961,6 +5021,15 @@ class MainWindow(QMainWindow, Async):
                 if self.store is not store or self.redmine_url != card_redmine_url:
                     finished('Подключение к Redmine изменилось. Откройте карточку ТИ заново.')
                     return
+                pending = {issue_id: dict(fields) for issue_id, fields in drafts.items()}
+                for subtask in subtasks:
+                    issue_id = subtask.get('id')
+                    if issue_id not in checked:
+                        continue
+                    for field, (baselines, value) in shared.items():
+                        key = 'status' if field == 'status' else 'due_date'
+                        expected = baselines.get(issue_id, subtask.get(key))
+                        pending.setdefault(issue_id, {})[field] = (expected, *value)
                 set_busy(True)
                 message.setText('Сохранение изменений подзадач…')
 
@@ -4972,16 +5041,20 @@ class MainWindow(QMainWindow, Async):
                         progress, saved_ids = result
                         for issue_id in saved_ids:
                             drafts.pop(issue_id, None)
+                        checked.difference_update(saved_ids)
                         subtasks = progress['subtasks']
+                        checked.intersection_update(subtask.get('id') for subtask in subtasks)
+                        if not checked:
+                            shared.clear()
                         overview.set_progress(progress)
                         render_subtasks()
                     elif error:
                         for row, subtask in enumerate(subtasks):
-                            if subtask.get('id') in drafts:
+                            if subtask.get('id') in pending:
                                 table.cellWidget(row, 2).transition_context = None
                     finished(error or ('Изменения подзадач сохранены.' if result is not None else ''))
 
-                if not self.save_kris_changes(dialog, current, parent_id, drafts, saved):
+                if not self.save_kris_changes(dialog, current, parent_id, pending, saved):
                     finished(self.status.text())
 
             subtask_page = QWidget()
@@ -5000,6 +5073,8 @@ class MainWindow(QMainWindow, Async):
                 table.setMaximumWidth(680)
                 active_only = QCheckBox('Только активные')
                 subtask_panel.addWidget(active_only)
+                selection_info = ti_text('', 'Muted')
+                subtask_panel.addWidget(selection_info)
                 centered = QHBoxLayout()
                 centered.addStretch()
                 centered.addWidget(table, 1)
@@ -5012,6 +5087,7 @@ class MainWindow(QMainWindow, Async):
                         subtask_scroll.ensureVisible(subtask_scroll.horizontalScrollBar().value(), y, 0, rect.height() // 2)
 
                 table.currentItemChanged.connect(scroll_to_subtask)
+                table.itemChanged.connect(check_subtask)
                 active_only.toggled.connect(apply_active_filter)
                 if not parent_id:
                     message.setText('Обновите карточку ТИ, чтобы получить идентификаторы подзадач.')
