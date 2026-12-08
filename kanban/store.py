@@ -3,6 +3,7 @@ import datetime as dt
 import getpass
 import hashlib
 import json
+import logging
 import os
 import re
 from pathlib import Path
@@ -2142,11 +2143,42 @@ class Store:
         board = c.execute('SELECT name,personal,archived FROM boards WHERE id=?', (board_id,)).fetchone()
         if not board or not self.project_board(board) or issue_id in self.archived_ti_in(c, board_id):
             raise ValueError('Изменение ТИ доступно на активной доске вне архива.')
-        row = c.execute('''SELECT status,column_id,revision,issue_references,approvals FROM redmine_links
+        row = c.execute('''SELECT status,column_id,revision,issue_references,approvals,kris_progress FROM redmine_links
                            WHERE board_id=? AND issue_id=?''', (board_id, issue_id)).fetchone()
         if not row:
             raise ValueError('Карточка ТИ изменилась. Откройте её заново.')
         return row
+
+    def kris_creation_context(self, board_id, issue_id):
+        with self.connection() as c:
+            c.execute('BEGIN')
+            self.require(c, 'sync_integrations', board_id)
+            row = self.ti_editable_link_in(c, board_id, issue_id)
+            name = c.execute('SELECT name FROM boards WHERE id=?', (board_id,)).fetchone()[0]
+            parent_id = (json.loads(row['kris_progress']) or {}).get('parent_id')
+            return name.partition(' / ')[0], row['revision'], parent_id
+
+    @contextlib.contextmanager
+    def reserve_kris_parent(self, project_id, issue_id):
+        key = f'kris_parent_create:{project_id}:{issue_id}'
+        token = uuid.uuid4().hex
+        with self.exclusive(), self.connection() as c:
+            c.execute('BEGIN IMMEDIATE')
+            row = c.execute('SELECT value FROM settings WHERE key=?', (key,)).fetchone()
+            if row and json.loads(row[0])['until'] > time.time():
+                raise ValueError('Другой участник уже создаёт КРИС_ТИ для этой задачи.')
+            value = json.dumps({'token': token, 'until': time.time() + 600})
+            c.execute('INSERT OR REPLACE INTO settings VALUES(?,?)', (key, value))
+            c.commit()
+        try:
+            yield
+        finally:
+            try:
+                with self.exclusive(), self.connection() as c:
+                    c.execute('DELETE FROM settings WHERE key=? AND value=?', (key, value))
+                    c.commit()
+            except (OSError, sqlite3.Error, Busy):
+                logging.exception('Could not release the KRIS TI creation reservation')
 
     def ti_status_target_in(self, c, board_id, issue_id, expected, column_id, column):
         row = self.ti_editable_link_in(c, board_id, issue_id)

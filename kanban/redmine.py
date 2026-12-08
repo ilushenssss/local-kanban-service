@@ -546,6 +546,60 @@ def find_kris_issues(client, issue_ids, project_id, *, cache=None):
     return matches
 
 
+def create_kris_issue(client, project_id, ti_id, title, *, parent_id=None, add_child=False):
+    from redminelib.exceptions import AuthError, ForbiddenError, ResourceNotFoundError, ValidationError
+
+    def location_ids(fields):
+        return {field_id for field in fields or () if status_key(field.get('name') or '') == TI_LOCATION_FIELD
+                for field_id in resource_ids(field.get('id'))}
+
+    try:
+        if parent_id:
+            parent = client.issue.get(parent_id).raw()
+            if ((parent.get('project') or {}).get('id') != project_id or parent.get('parent')
+                    or str(ti_id) not in kris_ti_ids(parent)):
+                raise RedmineError('Родительская задача КРИС_ТИ больше не связана с этой ТИ. Обновите карточку.')
+            if not add_child:
+                return parent_id, None
+            child = client.issue.create(project_id=project_id, parent_issue_id=parent_id,
+                                        subject=f'Подзадача КРИС_ТИ · {title}'[:255])
+            return parent_id, child.id
+
+        matches, sampled_fields = set(), set()
+        for issue in client.issue.filter(project_id=project_id, status_id='*', parent_id='!*', subproject_id='!*'):
+            data = issue.raw()
+            if data.get('parent') or (data.get('project') or {}).get('id', project_id) != project_id:
+                continue
+            sampled_fields.update(location_ids(data.get('custom_fields')))
+            if str(ti_id) in kris_ti_ids(data):
+                matches.add(issue.id)
+        if len(matches) > 1:
+            raise RedmineError('В Redmine найдено несколько КРИС_ТИ для этой ТИ. Проверьте связи задач.')
+        if matches:
+            return matches.pop(), None
+
+        try:
+            project = client.project.get(project_id, include='issue_custom_fields').raw()
+            fields = location_ids(project.get('issue_custom_fields')) or sampled_fields
+        except (ForbiddenError, ResourceNotFoundError, ValidationError):
+            fields = sampled_fields
+        if len(fields) != 1:
+            raise RedmineError('Redmine не вернул однозначный ID поля «Расположение ТИ» для проекта КРИС_ТИ.')
+        parent = client.issue.create(project_id=project_id, subject=f'КРИС_ТИ · {title}'[:255],
+                                     custom_fields=[{'id': fields.pop(), 'value': str(ti_id)}])
+        return parent.id, parent.id
+    except AuthError:
+        raise RedmineAuthError('Сеанс Redmine недействителен. Войдите заново.') from None
+    except (ForbiddenError, ResourceNotFoundError):
+        raise RedmineError('Redmine не разрешил создание КРИС_ТИ. Проверьте доступ к проекту.') from None
+    except ValidationError as error:
+        raise RedmineError(f'Redmine отклонил создание КРИС_ТИ. {error}') from None
+    except RedmineError:
+        raise
+    except Exception:
+        raise RedmineError('Не удалось подтвердить создание в Redmine. Проверьте задачи перед повтором.') from None
+
+
 def coding_deadline(issue):
     try:
         due = date.fromisoformat(issue.get('due_date')).isoformat()

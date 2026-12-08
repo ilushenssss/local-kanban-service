@@ -409,6 +409,20 @@ class RedmineTest(unittest.TestCase):
         self.assertIsNone(progress[43])
 
     @unittest.skipUnless(find_spec('redminelib'), 'python-redmine is optional')
+    def test_kris_creation_reuses_existing_root_and_validates_parents(self):
+        client = Mock()
+        root = {'project': {'id': 49}, 'status': {'name': 'Закрыто'},
+                'custom_fields': [{'id': 12, 'name': 'Расположение ТИ', 'value': 'https://redmine.test/issues/42'}]}
+        client.issue.filter.return_value = [Mock(id=72, raw=Mock(return_value=root))]
+        self.assertEqual(redmine.create_kris_issue(client, 49, 42, 'ТИ'), (72, None))
+        client.issue.filter.assert_called_once_with(project_id=49, status_id='*', parent_id='!*', subproject_id='!*')
+        client.issue.create.assert_not_called()
+        client.issue.get.return_value.raw.return_value = root
+        with self.assertRaisesRegex(redmine.RedmineError, 'больше не связана'):
+            redmine.create_kris_issue(client, 50, 42, 'ТИ', parent_id=72, add_child=True)
+        client.issue.create.assert_not_called()
+
+    @unittest.skipUnless(find_spec('redminelib'), 'python-redmine is optional')
     def test_kris_status_checks_live_assignee_and_workflow_before_writing(self):
         client = Mock()
         issue = {'parent': {'id': 72}, 'assigned_to': {'id': 9}, 'status': {'id': 1},

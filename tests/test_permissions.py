@@ -24,6 +24,21 @@ class PermissionsTest(unittest.TestCase):
         self.manager.set_board_access(self.bid, [self.eid], self.mid)
         self.task = self.manager.save_task({'board_id': self.bid, 'column_id': self.manager.columns(self.bid)[0]['id'], 'title': 'Задача'})
 
+    def test_kris_creation_requires_management_role_and_serializes_initial_creation(self):
+        board = self.manager.board_action('Проект / Версия', column_names=['Проект ТИ'])
+        self.admin.set_board_access(board, [self.eid], self.mid, task_editors=[self.eid])
+        self.admin.link_redmine_issue(board, 42, 'ТИ', 'Проект ТИ', 'Проект ТИ')
+        with self.assertRaises(AccessDenied):
+            self.employee.kris_creation_context(board, 42)
+        self.assertEqual(self.manager.kris_creation_context(board, 42), ('Проект', 1, None))
+        self.assertEqual(self.admin.kris_creation_context(board, 42), ('Проект', 1, None))
+        with self.manager.reserve_kris_parent(49, 42):
+            with self.assertRaisesRegex(ValueError, 'уже создаёт'):
+                with self.admin.reserve_kris_parent(49, 42):
+                    self.fail('Duplicate KRIS TI creation was allowed')
+        with self.admin.reserve_kris_parent(49, 42):
+            self.assertEqual(self.admin.kris_creation_context(board, 42), ('Проект', 1, None))
+
     def test_ti_approval_requires_external_edit_rights_and_an_active_card(self):
         board = self.manager.board_action('Проект / Версия', column_names=['ТИ открыто'])
         self.admin.set_board_access(board, [self.eid], self.mid, task_editors=[self.eid])

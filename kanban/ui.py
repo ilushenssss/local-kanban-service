@@ -1,4 +1,5 @@
 import copy
+from contextlib import nullcontext
 import csv
 import datetime as dt
 import getpass
@@ -4694,8 +4695,7 @@ class MainWindow(QMainWindow, Async):
             dialog_open = True
             parent_id = (progress or {}).get('parent_id')
             subtasks = (progress or {}).get('subtasks') or []
-            table = None
-            kris_save = None
+            kris_create = None
             drafts = {}
             checked = set()
             shared = {}
@@ -4723,9 +4723,10 @@ class MainWindow(QMainWindow, Async):
                     enabled = bool(parent_id and subtask.get('id') and not busy)
                     table.cellWidget(row, 2).setEnabled(enabled)
                     table.cellWidget(row, 3).setEnabled(enabled)
-                if kris_save is not None:
-                    table.setEnabled(not busy)
-                    update_kris_selection()
+                table.setEnabled(not busy)
+                update_kris_selection()
+                if kris_create is not None:
+                    kris_create.setEnabled(not busy and bool(card_redmine_url))
 
             def update_kris_selection():
                 kris_save.setEnabled(table.isEnabled() and bool(drafts or (checked and shared)))
@@ -4837,8 +4838,19 @@ class MainWindow(QMainWindow, Async):
                 update_kris_selection()
 
             def render_subtasks():
-                if table is None:
-                    return
+                has_rows = bool(subtasks)
+                table.setVisible(has_rows)
+                active_only.setVisible(has_rows)
+                selection_info.setVisible(has_rows)
+                kris_save.setVisible(has_rows and tabs.currentIndex() == 1)
+                empty_notice.setText('Обновите ТИ, чтобы загрузить подзадачи.' if progress and 'subtasks' not in progress
+                                     else 'Нет подзадач')
+                empty_notice.setVisible(not has_rows)
+                root_name = (progress or {}).get('subject')
+                root_label.setText(f'#{parent_id} · {root_name}' if root_name else f'КРИС_ТИ #{parent_id}')
+                root_label.setVisible(bool(parent_id))
+                if kris_create is not None:
+                    kris_create.setText('Добавить подзадачу' if parent_id else 'Создать КРИС_ТИ')
                 with QSignalBlocker(table):
                     table.setRowCount(len(subtasks))
                     for row, subtask in enumerate(subtasks):
@@ -5057,6 +5069,30 @@ class MainWindow(QMainWindow, Async):
                 if not self.save_kris_changes(dialog, current, parent_id, pending, saved):
                     finished(self.status.text())
 
+            def create_kris():
+                if self.store is not store or self.redmine_url != card_redmine_url:
+                    finished('Подключение к Redmine изменилось. Откройте карточку ТИ заново.')
+                    return
+                set_busy(True)
+                message.setText('Создание задачи КРИС_ТИ…')
+
+                def created(result, error):
+                    nonlocal parent_id, progress, subtasks
+                    if not dialog_open or self.access_restricted:
+                        return
+                    notice = ''
+                    if result is not None:
+                        progress, new_id = result
+                        parent_id = progress['parent_id']
+                        subtasks = progress['subtasks']
+                        overview.set_progress(progress)
+                        render_subtasks()
+                        notice = f'Создана задача #{new_id}.' if new_id else f'Найдена КРИС_ТИ #{parent_id}.'
+                    finished('\n'.join(filter(None, (notice, error))))
+
+                if not self.create_ti_kris(dialog, current, parent_id, created):
+                    finished(self.status.text())
+
             subtask_page = QWidget()
             subtask_layout = QVBoxLayout(subtask_page)
             subtask_layout.setContentsMargins(2, 12, 2, 12)
@@ -5065,36 +5101,44 @@ class MainWindow(QMainWindow, Async):
             subtask_panel = ti_panel(subtask_layout, 'Подзадачи КРИС_ТИ')
             subtask_panel.setContentsMargins(10, 12, 10, 12)
             card_redmine_url = self.redmine_url
-            if subtasks:
-                kris_save = QPushButton('Сохранить изменения')
-                kris_save.setAutoDefault(False)
-                kris_save.clicked.connect(save_subtasks)
-                table = KrisApprovalTable(len(subtasks))
-                table.setMaximumWidth(680)
-                active_only = QCheckBox('Только активные')
-                subtask_panel.addWidget(active_only)
-                selection_info = ti_text('', 'Muted')
-                subtask_panel.addWidget(selection_info)
-                centered = QHBoxLayout()
-                centered.addStretch()
-                centered.addWidget(table, 1)
-                centered.addStretch()
-                subtask_panel.addLayout(centered)
-                def scroll_to_subtask(item, _previous):
-                    if item is not None:
-                        rect = table.visualItemRect(item)
-                        y = table.viewport().mapTo(subtask_page, rect.center()).y()
-                        subtask_scroll.ensureVisible(subtask_scroll.horizontalScrollBar().value(), y, 0, rect.height() // 2)
+            root_label = ti_text('', 'Muted')
+            subtask_panel.addWidget(root_label)
+            toolbar = QHBoxLayout()
+            active_only = QCheckBox('Только активные')
+            toolbar.addWidget(active_only)
+            toolbar.addStretch()
+            if self.permissions.get('sync_integrations', False) and not current['archived']:
+                kris_create = button('Создать КРИС_ТИ', create_kris, toolbar, 'primary')
+                if not card_redmine_url:
+                    kris_create.setToolTip('Адрес Redmine не настроен')
+            subtask_panel.addLayout(toolbar)
+            empty_notice = ti_text('', 'Muted')
+            subtask_panel.addWidget(empty_notice)
+            kris_save = QPushButton('Сохранить изменения')
+            kris_save.setAutoDefault(False)
+            kris_save.clicked.connect(save_subtasks)
+            table = KrisApprovalTable(len(subtasks))
+            table.setMaximumWidth(680)
+            selection_info = ti_text('', 'Muted')
+            subtask_panel.addWidget(selection_info)
+            centered = QHBoxLayout()
+            centered.addStretch()
+            centered.addWidget(table, 1)
+            centered.addStretch()
+            subtask_panel.addLayout(centered)
 
-                table.currentItemChanged.connect(scroll_to_subtask)
-                table.itemChanged.connect(check_subtask)
-                active_only.toggled.connect(apply_active_filter)
-                if not parent_id:
-                    message.setText('Обновите карточку ТИ, чтобы получить идентификаторы подзадач.')
-                render_subtasks()
-            else:
-                empty = 'Обновите ТИ, чтобы загрузить подзадачи.' if progress and 'subtasks' not in progress else 'Нет подзадач'
-                subtask_panel.addWidget(ti_text(empty, 'Muted'))
+            def scroll_to_subtask(item, _previous):
+                if item is not None:
+                    rect = table.visualItemRect(item)
+                    y = table.viewport().mapTo(subtask_page, rect.center()).y()
+                    subtask_scroll.ensureVisible(subtask_scroll.horizontalScrollBar().value(), y, 0, rect.height() // 2)
+
+            table.currentItemChanged.connect(scroll_to_subtask)
+            table.itemChanged.connect(check_subtask)
+            active_only.toggled.connect(apply_active_filter)
+            if subtasks and not parent_id:
+                message.setText('Обновите карточку ТИ, чтобы получить идентификаторы подзадач.')
+            render_subtasks()
             if references.get('children'):
                 children_panel = ti_panel(subtask_layout, 'Подзадачи Redmine')
                 for child in references['children']:
@@ -5157,10 +5201,9 @@ class MainWindow(QMainWindow, Async):
             footer.setSpacing(8)
             footer.addWidget(message, 1)
             footer.addStretch(1)
-            if kris_save is not None:
-                footer.addWidget(kris_save)
-                tabs.currentChanged.connect(lambda index: kris_save.setVisible(index == 1))
-                kris_save.setVisible(tabs.currentIndex() == 1)
+            footer.addWidget(kris_save)
+            tabs.currentChanged.connect(lambda index: kris_save.setVisible(index == 1 and bool(subtasks)))
+            kris_save.setVisible(tabs.currentIndex() == 1 and bool(subtasks))
             if status_save is not None:
                 footer.addWidget(status_save)
             button('Закрыть', dialog.accept, footer)
@@ -5210,6 +5253,40 @@ class MainWindow(QMainWindow, Async):
 
         return self.redmine_operation(apply, 'Согласование ЦЗ сохранено', completed=completed,
                                       busy_message='Сохранение согласования ЦЗ…', owner=dialog)
+
+    def create_ti_kris(self, dialog, task, parent_id, completed):
+        store = self.store
+        board_id, ti_id = task['board_id'], task['issue_id']
+
+        def create(client, rid, _statuses):
+            project, revision, known_parent = store.kris_creation_context(board_id, ti_id)
+            if parent_id and known_parent not in (None, parent_id):
+                raise ValueError('Связь с КРИС_ТИ изменилась. Откройте карточку ТИ заново.')
+            project_id = self.redmine_project_id(project)
+            reservation = nullcontext() if parent_id else store.reserve_kris_parent(project_id, ti_id)
+            with reservation:
+                root_id, created_id = redmine.create_kris_issue(client, project_id, ti_id, task['title'],
+                                                                parent_id=parent_id or known_parent,
+                                                                add_child=bool(parent_id))
+                reference = f'Задача #{created_id} создана.' if created_id else f'Найдена КРИС_ТИ #{root_id}.'
+                try:
+                    parent = client.issue.get(root_id, include='children').raw()
+                    if str(ti_id) not in redmine.kris_ti_ids(parent):
+                        return None, [f'{reference} Проверьте поле «Расположение ТИ» в Redmine.']
+                    if parent_id and not any(child.get('id') == created_id for child in parent.get('children', ())):
+                        return None, [f'{reference} Redmine ещё не вернул её в подзадачах. Обновите карточку ТИ.']
+                    progress = redmine.read_kris_children(client, root_id, {}, parent=parent)
+                except Exception:
+                    return None, [f'{reference} Не удалось перечитать КРИС_ТИ. Обновите карточку ТИ.']
+                try:
+                    if store.save_kris_progress(board_id, ti_id, revision, progress, rid):
+                        return (progress, created_id), []
+                except (OSError, sqlite3.Error, ValueError, Busy):
+                    pass
+                return (progress, created_id), ['Не удалось сохранить обновление на доске. Обновите карточку ТИ.']
+
+        return self.redmine_operation(create, 'КРИС_ТИ обновлена', completed=completed, owner=dialog,
+                                      busy_message='Создание задачи КРИС_ТИ…')
 
     def load_kris_status_options(self, dialog, task, parent_id, subtask_id, completed):
         board_id, ti_id = task['board_id'], task['issue_id']

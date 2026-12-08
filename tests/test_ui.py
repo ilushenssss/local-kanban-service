@@ -2680,6 +2680,97 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
         self.assertEqual(saved['issue_references']['check_sheet'], 'Да')
         self.assertEqual(saved['issue_references']['summary']['updated_at'], '2026-11-30T10:00:00Z')
 
+    def test_manager_creates_kris_parent_and_then_adds_subtasks(self):
+        from importlib.util import find_spec
+        from types import SimpleNamespace
+        from unittest.mock import Mock, call
+
+        if not find_spec('redminelib'):
+            self.skipTest('python-redmine is optional')
+        board = self.store.board_action('Разработка / ТИ', column_names=['Проект ТИ'])
+        self.grant_all(board)
+        self.store.set_redmine_settings('https://redmine.example.test', {})
+        self.store.link_redmine_issue(board, 42, 'Новая ТИ', 'Проект ТИ', 'Проект ТИ')
+        manager = Store(self.store.folder, 'colleague')
+        self.store.set_role(manager.profile()['id'], 'manager')
+
+        def open_workspace(store):
+            with patch('kanban.ui.Store', return_value=store):
+                window = MainWindow(str(self.store.folder))
+                self.windows.append(window)
+                window.show()
+                wait_for(lambda: not window.loading and board in window.board_items)
+            window.select_tree_board(window.board_items[board], 0)
+            wait_for(lambda: not window.loading and window.project_sections_board == board)
+            return window
+
+        window = open_workspace(manager)
+        client = window.redmine_client = Mock()
+        records = {}
+        client.issue.filter.return_value = []
+        client.project.get.return_value.raw.return_value = {'issue_custom_fields': [{'id': 12, 'name': 'Расположение ТИ'}]}
+        client.issue.get.side_effect = lambda number, **_: SimpleNamespace(raw=lambda: records[number])
+
+        def add_issue(**fields):
+            number = 72 + len(records)
+            issue = {'id': number, 'subject': fields['subject'], 'project': {'id': fields['project_id']},
+                     'status': {'name': 'Новая'}, 'due_date': None, 'assigned_to': None}
+            if parent := fields.get('parent_issue_id'):
+                issue['parent'] = {'id': parent}
+                records[parent]['children'].append(issue)
+            else:
+                issue['children'] = []
+                issue['custom_fields'] = [dict(fields['custom_fields'][0], name='Расположение ТИ')]
+            records[number] = issue
+            return SimpleNamespace(id=number)
+
+        client.issue.create.side_effect = add_issue
+        inspected = []
+
+        def inspect(dialog):
+            dialog.show()
+            tabs = dialog.findChild(QTabWidget, 'TiDetailTabs')
+            tabs.setCurrentIndex(1)
+            create = next(button for button in tabs.widget(1).findChildren(QPushButton) if button.text() == 'Создать КРИС_ТИ')
+            table = tabs.widget(1).findChild(QTableWidget, 'KrisApprovalTable')
+            self.assertTrue(table.isHidden())
+            create.click()
+            wait_for(lambda: create.text() == 'Добавить подзадачу' and create.isEnabled())
+            self.assertEqual(self.store.redmine_tasks(board)[0]['kris_progress']['parent_id'], 72)
+            for count in (1, 2):
+                create.click()
+                wait_for(lambda: table.rowCount() == count and create.isEnabled())
+                self.assertTrue(table.isVisible())
+                self.assertEqual(table.item(count - 1, 0).text(), 'Подзадача')
+            inspected.append(True)
+            return QDialog.Accepted
+
+        task = {'board_id': board, 'redmine_id': 42}
+        with patch.object(window, 'redmine_project_id', return_value=49) as project_id, patch.object(QDialog, 'exec_', new=inspect):
+            window.show_redmine_task(task)
+            wait_for(lambda: inspected and not window.loading and not window.mutating)
+        self.assertEqual(project_id.call_args_list, [call('Разработка')] * 3)
+        child = call(project_id=49, parent_issue_id=72, subject='Подзадача КРИС_ТИ · Новая ТИ')
+        self.assertEqual(client.issue.create.call_args_list,
+                         [call(project_id=49, subject='КРИС_ТИ · Новая ТИ', custom_fields=[{'id': 12, 'value': '42'}]),
+                          child, child])
+        self.assertEqual([entry['id'] for entry in self.store.redmine_tasks(board)[0]['kris_progress']['subtasks']], [73, 74])
+
+        employee_store = Store(self.store.folder, 'designer')
+        self.store.set_role(employee_store.profile()['id'], 'employee')
+        employee = open_workspace(employee_store)
+
+        def inspect_employee(dialog):
+            page = dialog.findChild(QTabWidget, 'TiDetailTabs').widget(1)
+            self.assertFalse(any(button.text() in ('Создать КРИС_ТИ', 'Добавить подзадачу')
+                                 for button in page.findChildren(QPushButton)))
+            inspected.append(True)
+            return QDialog.Accepted
+
+        with patch.object(QDialog, 'exec_', new=inspect_employee):
+            employee.show_redmine_task(task)
+            wait_for(lambda: len(inspected) == 2)
+
     def test_checked_kris_subtasks_receive_shared_status_and_date(self):
         from importlib.util import find_spec
         from types import SimpleNamespace
