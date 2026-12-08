@@ -244,6 +244,31 @@ class DesktopFeaturesTest(unittest.TestCase):
         editor.spell_highlighter.rehighlight()
         self.assertEqual(len(block.layout().formats()), 0)
 
+    def test_completed_dictionary_load_ignores_a_deleted_engine(self):
+        from PyQt5 import sip
+        from PyQt5.QtCore import QThreadPool
+        from kanban._vendor.spylls.hunspell import Dictionary
+        from kanban.spellcheck import SpellEngine
+
+        with patch.object(QThreadPool, 'globalInstance') as pool:
+            engine = SpellEngine()
+        job, = pool.return_value.start.call_args.args
+        sip.delete(engine)
+        with patch.object(Dictionary, 'from_files') as read, patch('kanban.spellcheck.logging.exception') as log:
+            job.run()
+        self.assertEqual(read.call_count, 2)
+        log.assert_not_called()
+
+    def test_worker_result_can_finish_after_its_qt_signals_were_deleted(self):
+        from PyQt5 import sip
+        from kanban.ui import Job
+
+        for fn in (Mock(return_value=7), Mock(side_effect=OSError('Файл недоступен'))):
+            job = Job(fn)
+            sip.delete(job.signals)
+            job.run()
+            fn.assert_called_once_with()
+
     def test_line_edit_paints_and_keeps_undo(self):
         engine = spell_engine()
         wait_for(lambda: engine.dictionaries is not None or engine.error, timeout=15)

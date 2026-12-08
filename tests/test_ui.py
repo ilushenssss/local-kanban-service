@@ -2023,6 +2023,27 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
         wait_for(lambda: not window.loading and window.project_sections_board == other
                  and sections.tabText(bugs) == 'Баги · 1')
 
+    def test_font_loading_skips_mac_metadata_and_recovers_from_a_bad_font(self):
+        from PyQt5.QtGui import QFontDatabase
+        from kanban import theme
+
+        paths = [Path('._Inter-Bold.ttf'), Path('Inter-Bold.ttf'), Path('Inter-Regular.ttf')]
+        with patch.object(theme, '_fonts_loaded', False), patch.object(Path, 'glob', return_value=paths), \
+                patch.object(QFontDatabase, 'addApplicationFont', side_effect=[-1, 0]) as load, \
+                self.assertLogs(level='WARNING') as log:
+            theme.load_fonts()
+        self.assertEqual([entry.args[0] for entry in load.call_args_list], ['Inter-Bold.ttf', 'Inter-Regular.ttf'])
+        self.assertIn('Inter-Bold.ttf', log.output[0])
+
+    def test_bugzilla_empty_json_is_reported_without_opening_a_save_dialog(self):
+        from types import SimpleNamespace
+
+        owner = SimpleNamespace(status=QLineEdit())
+        with patch('kanban.ui.QDialog') as dialog:
+            MainWindow.show_bugzilla_json(owner, '42', None)
+            dialog.assert_not_called()
+        self.assertIn('Bugzilla не вернула JSON для бага #42', owner.status.text())
+
     def test_bugzilla_export_saves_the_json_response(self):
         from datetime import date, timedelta
         from PyQt5.QtCore import QTimeZone

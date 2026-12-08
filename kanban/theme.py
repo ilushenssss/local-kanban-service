@@ -1,5 +1,6 @@
 """Offline application palette: shared by native controls and painted cards."""
 import hashlib
+import logging
 from functools import lru_cache
 from pathlib import Path
 from PyQt5.QtCore import QPointF, QRect, QRectF, QSettings, Qt
@@ -43,7 +44,7 @@ def load_fonts():
             if path.name.startswith('._'):
                 continue
             if QFontDatabase.addApplicationFont(str(path)) < 0:
-                raise RuntimeError('Не удалось загрузить шрифт ' + path.name)
+                logging.warning('Could not load bundled font %s', path.name)
         _fonts_loaded = True
 
 TOKENS = dict(LIGHT)
@@ -119,7 +120,9 @@ def set_symbol(control, name, color=None):
 def stylesheet():
     load_fonts()
     t = dict(TOKENS, **NAVIGATION)
-    t['font'] = 'Segoe UI' if 'Segoe UI' in QFontDatabase().families() else 'Inter'
+    families = QFontDatabase().families()
+    t['font'] = next((name for name in ('Segoe UI', 'Inter') if name in families),
+                     QFontDatabase.systemFont(QFontDatabase.GeneralFont).family())
     for tone, index in (('red', 0), ('blue', 1), ('green', 2), ('yellow', 3)):
         t[tone + '_text'], t[tone + '_surface'] = STICKERS[index]
     arrow_theme = 'dark' if TOKENS['background'] == DARK['background'] else 'light'

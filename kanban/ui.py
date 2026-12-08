@@ -156,11 +156,15 @@ class Job(QRunnable):
 
     def run(self):
         try:
-            result = self.fn()
+            outcome = self.fn(), None
         except Exception as error:
-            self.signals.result.emit(None, error)
-        else:
-            self.signals.result.emit(result, None)
+            outcome = None, error
+        if not sip.isdeleted(self.signals):
+            try:
+                self.signals.result.emit(*outcome)
+            except RuntimeError:
+                if not sip.isdeleted(self.signals):
+                    raise
 
 
 class Async:
@@ -173,7 +177,8 @@ class Async:
             self.jobs.add(job)
         def done(result, error):
             self.jobs.discard(job)
-            callback(result, error)
+            if not sip.isdeleted(self):
+                callback(result, error)
         job.signals.result.connect(done)
         QThreadPool.globalInstance().start(job)
 
@@ -3362,6 +3367,9 @@ class MainWindow(QMainWindow, Async):
         return saved[1] if saved else None
 
     def show_bugzilla_json(self, number, raw, notice=''):
+        if not isinstance(raw, str) or not raw.strip():
+            self.status.setText(f'Bugzilla не вернула JSON для бага #{number}.')
+            return
         dialog = QDialog(self)
         dialog.setWindowTitle(f'Баг #{number} · Bugzilla')
         dialog.resize(760, 460)

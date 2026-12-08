@@ -24,10 +24,17 @@ class LoadDictionaries(QRunnable):
             from ._vendor.spylls.hunspell import Dictionary
             root = Path(__file__).parent / 'dictionaries'
             result = tuple(Dictionary.from_files(str(root / name)) for name in ('ru_RU', 'en_US'))
-            self.engine.loaded.emit(result, None)
         except Exception as error:
             logging.exception('Spelling dictionaries could not be loaded')
-            self.engine.loaded.emit(None, str(error))
+            result, message = None, str(error)
+        else:
+            message = None
+        if not sip.isdeleted(self.engine):
+            try:
+                self.engine.loaded.emit(result, message)
+            except RuntimeError:
+                if not sip.isdeleted(self.engine):
+                    raise
 
 
 class SpellEngine(QObject):
@@ -83,7 +90,7 @@ _engine = None
 
 def spell_engine():
     global _engine
-    if _engine is None:
+    if _engine is None or sip.isdeleted(_engine):
         _engine = SpellEngine()
     return _engine
 

@@ -3,7 +3,7 @@ from pathlib import Path
 import sys
 import tempfile
 from PyQt5.QtWidgets import QApplication, QMessageBox
-from PyQt5.QtCore import QLocale, QTranslator, QLibraryInfo, QLockFile, QStandardPaths
+from PyQt5.QtCore import QLocale, QTranslator, QLibraryInfo, QLockFile, QStandardPaths, QThreadPool
 from .ui import MainWindow
 from .theme import apply_theme, theme_settings
 
@@ -48,6 +48,7 @@ def main():
         window.showMaximized()
         return app.exec_()
     finally:
+        QThreadPool.globalInstance().waitForDone()
         instance.unlock()
 
 
