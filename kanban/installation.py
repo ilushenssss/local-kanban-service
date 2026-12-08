@@ -9,6 +9,7 @@ from .bugzilla import BugzillaEmployees
 
 KRIS_ASSIGNEE_FILE = 'kris_assignees.json'
 KRIS_TASK_TYPES = ('КРИС_ДОК_Р', 'КРИС_ДОК_В', 'КРИС_КОД_Р', 'КРИС_КОД_В')
+KRIS_COMPONENT_TASKS = {'Приложение': KRIS_TASK_TYPES, 'БД ПИВ': KRIS_TASK_TYPES[2:], 'СОК': KRIS_TASK_TYPES}
 
 
 def load_folder(base):
@@ -88,11 +89,7 @@ def load_kris_status_keywords(base):
     return tuple(entries)
 
 
-def load_kris_assignees(base, project, fpo):
-    def fpo_key(name):
-        key = ' '.join(name.casefold().split())
-        return key[4:] if key.startswith('фпо ') else key
-
+def load_kris_assignee_project(base, project):
     try:
         projects = json.loads((base / KRIS_ASSIGNEE_FILE).read_text(encoding='utf-8-sig'))
     except FileNotFoundError:
@@ -105,17 +102,31 @@ def load_kris_assignees(base, project, fpo):
         raise ValueError(f'В {KRIS_ASSIGNEE_FILE} нет проекта «{project}».')
     systems = projects[project]
     if not isinstance(systems, dict):
-        raise ValueError(f'Для проекта «{project}» укажите словарь ФПО и списков исполнителей.')
-    key = fpo_key(fpo)
-    matches = [assignees for name, assignees in systems.items() if fpo_key(name) == key]
+        raise ValueError(f'Для проекта «{project}» укажите словарь исполнителей.')
+    return systems
+
+
+def kris_assignees_for(systems, project, fpo, component):
+    def key(name):
+        normalized = ' '.join(name.casefold().split())
+        return normalized[4:] if normalized.startswith('фпо ') else normalized
+
+    ordinary = component == 'Приложение'
+    name = fpo if ordinary else component
+    label = f'ФПО «{name}»' if ordinary else f'«{name}»'
+    matches = [assignees for entry, assignees in systems.items() if key(entry) == key(name)]
     if not matches:
-        raise ValueError(f'Для ФПО «{fpo}» проекта «{project}» исполнители не настроены.')
+        raise ValueError(f'Для {label} проекта «{project}» исполнители не настроены.')
     if len(matches) > 1:
-        raise ValueError(f'В проекте «{project}» несколько записей для ФПО «{fpo}».')
+        raise ValueError(f'В проекте «{project}» несколько записей для {label}.')
     assignees = matches[0]
+    if not ordinary:
+        if not isinstance(assignees, str) or not assignees.strip():
+            raise ValueError(f'Для {label} проекта «{project}» укажите одно имя или логин строкой.')
+        return (assignees.strip(),) * len(KRIS_COMPONENT_TASKS[component])
     if (not isinstance(assignees, list) or len(assignees) != len(KRIS_TASK_TYPES)
             or any(not isinstance(person, str) or not person.strip() for person in assignees)):
-        raise ValueError(f'Для ФПО «{fpo}» проекта «{project}» нужен список из четырёх имён или логинов.')
+        raise ValueError(f'Для {label} проекта «{project}» нужен список из четырёх имён или логинов.')
     return tuple(person.strip() for person in assignees)
 
 

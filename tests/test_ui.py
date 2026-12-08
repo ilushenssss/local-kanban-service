@@ -2711,7 +2711,10 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
         client.project.get.return_value.raw.return_value = {'issue_custom_fields': [{'id': 12, 'name': 'Расположение ТИ'}]}
         source = {'subject': 'Корректировка ФПО КС РСО РЕЗ в части настройки',
                   'custom_fields': [{'name': 'Содержание изменения',
-                                     'value': '1. Обновить прил. 1.\n2. Заменить приложение для БД ПИВ.'}]}
+                                     'value': '1. Обновить прил. 1.\n2. Заменить приложение для БД ПИВ.\n'
+                                              '3. Уточнить приложение для сок.\n4. Обновить БД ПИВ.\n'
+                                              '5. Уточнить приложение для СОКЕТ.\n6. Дополнить приложение СОК и БД ПИВ.\n'
+                                              '7. Проверить СОК.'}]}
         client.issue.get.side_effect = lambda number, **_: SimpleNamespace(raw=lambda: source if number == 42 else records[number])
 
         def add_issue(**fields):
@@ -2742,17 +2745,24 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
                 text = report.toPlainText()
                 self.assertIn('Проект TeamSync: Разработка', text)
                 self.assertIn('ФПО: КС РСО РЕЗ', text)
-                self.assertIn('Пунктов с приложениями: 2', text)
-                self.assertIn('Пунктов с БД ПИВ: 1', text)
-                self.assertIn('Расчётное количество подзадач КРИС_ТИ: 8', text)
+                self.assertIn('Пунктов с приложениями: 5', text)
+                self.assertIn('Пунктов с БД ПИВ: 3', text)
+                self.assertIn('Расчётное количество подзадач КРИС_ТИ: 18', text)
                 self.assertIn('2. Заменить приложение для БД ПИВ.', text)
                 if previews:
                     plan = '\n'.join(['КРИС_ДОК_Р — Документов Иван', 'КРИС_ДОК_В — test-doc',
                                       'КРИС_КОД_Р — developer', 'КРИС_КОД_В — reviewer'])
                     self.assertEqual(text.count(plan), 2)
+                    db = '\n'.join(['КРИС_КОД_Р — database', 'КРИС_КОД_В — database'])
+                    self.assertEqual(text.count(db), 3)
+                    sok = '\n'.join(f'{kind} — sok-owner' for kind in ('КРИС_ДОК_Р', 'КРИС_ДОК_В',
+                                                                       'КРИС_КОД_Р', 'КРИС_КОД_В'))
+                    self.assertEqual(text.count(sok), 1)
+                    self.assertNotIn('КРИС_ДОК_Р — database', text)
+                    self.assertNotIn('7. Проверить СОК.', text)
                 else:
                     self.assertIn('Положите kris_assignees.json рядом с main.pyw.', text)
-                    self.assertEqual(text.count('исполнитель не задан'), 8)
+                    self.assertEqual(text.count('исполнитель не задан'), 18)
                 client.issue.create.assert_not_called()
                 self.assertIsNone(self.store.redmine_tasks(board)[0]['kris_progress'])
                 previews.append(True)
@@ -2782,7 +2792,8 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
             wait_for(lambda: previews)
             config.write_text('''{"Разработка": {
                 "КС РСО": ["a", "b", "c", "d"],
-                "КС РСО РЕЗ": ["Документов Иван", "test-doc", "developer", "reviewer"]}}''', encoding='utf-8')
+                "КС РСО РЕЗ": ["Документов Иван", "test-doc", "developer", "reviewer"],
+                "БД ПИВ": "database", "СОК": "sok-owner"}}''', encoding='utf-8')
             create.click()
             wait_for(lambda: len(previews) == 2)
             manual = next(action for button in dialog.findChildren(QPushButton) if button.menu()

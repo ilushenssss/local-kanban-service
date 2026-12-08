@@ -6,7 +6,7 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import Mock, call
 
-from kanban.installation import load_kris_assignees, load_kris_status_keywords, load_redmine_project_id
+from kanban.installation import kris_assignees_for, load_kris_assignee_project, load_kris_status_keywords, load_redmine_project_id
 from kanban import redmine
 from kanban.redmine import (APPROVAL_COLORS, department_approvals, issue_references, kris_coding_count, kris_coding_deadline, kris_coding_lines,
                             kris_progress_text, read_basis_statuses, read_identification_card, read_identification_cards, read_issue,
@@ -19,19 +19,26 @@ class RedmineTest(unittest.TestCase):
             base = Path(folder)
             path = base / 'kris_assignees.json'
             with self.assertRaisesRegex(ValueError, 'рядом с main.pyw'):
-                load_kris_assignees(base, 'Разработка', 'КС РСО')
+                load_kris_assignee_project(base, 'Разработка')
             path.write_text('''{"Разработка": {
                 "кс рсо": ["a", "b", "c", "d"],
                 "ФПО КС РСО РЕЗ": ["e", "f", "g", "h"],
-                "КС ТЕСТ": ["i"]
+                "КС ТЕСТ": ["i"],
+                "бд  пив": "database",
+                "СОК": ["invalid"]
             }, "Внедрение": {"КС РСО": ["w", "x", "y", "z"]}}''', encoding='utf-8-sig')
-            self.assertEqual(load_kris_assignees(base, 'Разработка', 'КС РСО'), ('a', 'b', 'c', 'd'))
-            self.assertEqual(load_kris_assignees(base, 'Разработка', 'кс  рсо рез'), ('e', 'f', 'g', 'h'))
-            self.assertEqual(load_kris_assignees(base, 'Внедрение', 'КС РСО'), ('w', 'x', 'y', 'z'))
+            development = load_kris_assignee_project(base, 'Разработка')
+            delivery = load_kris_assignee_project(base, 'Внедрение')
+            self.assertEqual(kris_assignees_for(development, 'Разработка', 'КС РСО', 'Приложение'), ('a', 'b', 'c', 'd'))
+            self.assertEqual(kris_assignees_for(development, 'Разработка', 'кс  рсо рез', 'Приложение'), ('e', 'f', 'g', 'h'))
+            self.assertEqual(kris_assignees_for(delivery, 'Внедрение', 'КС РСО', 'Приложение'), ('w', 'x', 'y', 'z'))
+            self.assertEqual(kris_assignees_for(development, 'Разработка', '', 'БД ПИВ'), ('database', 'database'))
             with self.assertRaisesRegex(ValueError, 'исполнители не настроены'):
-                load_kris_assignees(base, 'Внедрение', 'КС РСО РЕЗ')
+                kris_assignees_for(delivery, 'Внедрение', 'КС РСО РЕЗ', 'Приложение')
             with self.assertRaisesRegex(ValueError, 'четырёх имён или логинов'):
-                load_kris_assignees(base, 'Разработка', 'КС ТЕСТ')
+                kris_assignees_for(development, 'Разработка', 'КС ТЕСТ', 'Приложение')
+            with self.assertRaisesRegex(ValueError, 'одно имя или логин строкой'):
+                kris_assignees_for(development, 'Разработка', '', 'СОК')
 
     @unittest.skipUnless(find_spec('redminelib'), 'python-redmine is optional')
     def test_uot_follows_relations_to_unnumbered_steps_and_keeps_revisions_separate(self):

@@ -581,6 +581,7 @@ KRIS_CHANGE_POINT = re.compile(r'^\s*(?:(?:п\.\s*)?(?:\(\d+(?:\.\d+)*\)|\d+(?:\
                                r'|[-–—•]|[#*]+)(?=\s|$)', re.IGNORECASE)
 KRIS_ATTACHMENT = re.compile(r'\bприл\.|\bприложен[а-яё]*\b', re.IGNORECASE)
 KRIS_BD_PIV = re.compile(r'\bБД\s+ПИВ\b', re.IGNORECASE)
+KRIS_SOK = re.compile(r'\bСОК\b', re.IGNORECASE)
 KRIS_FPO = re.compile(r'\bФПО\s+(.+?)(?=\s+в\s+части\b|[,:;]|$)', re.IGNORECASE)
 
 
@@ -614,8 +615,15 @@ def kris_change_points(text):
         points = (' '.join(' '.join(group).split()) for group in groups)
     else:
         points = (' '.join(paragraph.split()) for paragraph in re.split(r'\n[ \t]*\n', '\n'.join(lines)))
-    return [{'text': point, 'attachment': bool(KRIS_ATTACHMENT.search(point)), 'bd_piv': bool(KRIS_BD_PIV.search(point))}
-            for point in points if point]
+    result = []
+    for point in points:
+        if point:
+            attachment = bool(KRIS_ATTACHMENT.search(point))
+            bd_piv = bool(KRIS_BD_PIV.search(point))
+            sok = attachment and bool(KRIS_SOK.search(point))
+            component = 'БД ПИВ' if bd_piv else 'СОК' if sok else 'Приложение' if attachment else None
+            result.append({'text': point, 'attachment': attachment, 'bd_piv': bd_piv, 'sok': sok, 'component': component})
+    return result
 
 
 def read_kris_creation_preview(client, issue_id):

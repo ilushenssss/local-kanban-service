@@ -5136,12 +5136,23 @@ class MainWindow(QMainWindow, Async):
                     project, _, _ = store.kris_creation_context(current['board_id'], current['issue_id'])
                     result = redmine.read_kris_creation_preview(client, current['issue_id'])
                     result['project'] = project
-                    if result['fpo'] and any(point['attachment'] for point in result['points']):
+                    result['assignees'], result['assignee_notes'] = {}, []
+                    components = {point['component'] for point in result['points'] if point['component']}
+                    if not result['fpo']:
+                        components.discard('Приложение')
+                    if components:
                         try:
-                            result['assignees'] = installation.load_kris_assignees(self.redmine_config_base(), project,
-                                                                                  result['fpo'])
+                            systems = installation.load_kris_assignee_project(self.redmine_config_base(), project)
                         except ValueError as error:
-                            result['assignee_note'] = str(error)
+                            result['assignee_notes'].append(str(error))
+                        else:
+                            for component in installation.KRIS_COMPONENT_TASKS:
+                                if component in components:
+                                    try:
+                                        result['assignees'][component] = installation.kris_assignees_for(
+                                            systems, project, result['fpo'], component)
+                                    except ValueError as error:
+                                        result['assignee_notes'].append(str(error))
                     return result, []
 
                 def loaded(result, error):
@@ -5333,24 +5344,26 @@ class MainWindow(QMainWindow, Async):
         points = result['points']
         attachments = sum(point['attachment'] for point in points)
         databases = sum(point['bd_piv'] for point in points)
-        assignees = result.get('assignees') or ('исполнитель не задан',) * len(installation.KRIS_TASK_TYPES)
-        plan = [f'{kind} — {person}' for kind, person in zip(installation.KRIS_TASK_TYPES, assignees)]
+        plans = {}
+        for component, kinds in installation.KRIS_COMPONENT_TASKS.items():
+            people = result['assignees'].get(component, ('исполнитель не задан',) * len(kinds))
+            plans[component] = [f'{kind} — {person}' for kind, person in zip(kinds, people)]
+        total = sum(len(plans[point['component']]) for point in points if point['component'])
         lines = [f'Проект TeamSync: {result["project"]}',
                  f'ФПО: {result["fpo"] or "не найдено"}',
                  f'Пунктов в содержании изменения: {len(points)}',
                  f'Пунктов с приложениями: {attachments}',
                  f'Пунктов с БД ПИВ: {databases}',
-                 f'Расчётное количество подзадач КРИС_ТИ: {attachments * len(plan)}']
-        if result.get('assignee_note'):
-            lines.extend(('', result['assignee_note']))
+                 f'Расчётное количество подзадач КРИС_ТИ: {total}']
+        if result['assignee_notes']:
+            lines.extend(('', *result['assignee_notes']))
         if not result['has_content']:
             lines.extend(('', 'Поле «Содержание изменения» пустое или недоступно.'))
         for point in points:
-            labels = [word for flag, word in (('attachment', 'Приложение'), ('bd_piv', 'БД ПИВ')) if point[flag]]
-            if labels:
-                lines.extend(('', ' · '.join(labels), point['text']))
-                if point['attachment']:
-                    lines.extend(plan)
+            if point['component']:
+                labels = [word for flag, word in (('attachment', 'Приложение'), ('bd_piv', 'БД ПИВ'), ('sok', 'СОК'))
+                          if point[flag]]
+                lines.extend(('', ' · '.join(labels), point['text'], *plans[point['component']]))
         report.setPlainText('\n'.join(lines))
         layout.addWidget(report, 1)
         actions = QHBoxLayout()
