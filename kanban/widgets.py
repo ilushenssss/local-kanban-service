@@ -260,7 +260,7 @@ class RegistrySelection(QWidget):
 
 
 class DeadlineCalendar(QCalendarWidget):
-    def __init__(self, editor):
+    def __init__(self, editor=None):
         super().__init__()
         self.editor = editor
         self.setLocale(QLocale('ru_RU'))
@@ -330,7 +330,7 @@ class DeadlineCalendar(QCalendarWidget):
     def showEvent(self, event):
         super().showEvent(event)
         self.refresh_palette()
-        if self.editor.date() == self.editor.minimumDate():
+        if self.editor is not None and self.editor.date() == self.editor.minimumDate():
             today = QDate.currentDate()
             blocked = self.blockSignals(True)
             self.setSelectedDate(today)

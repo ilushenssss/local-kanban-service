@@ -11,16 +11,16 @@ import tempfile
 import uuid
 from functools import partial
 from PyQt5 import sip
-from PyQt5.QtCore import Qt, QTimer, QObject, QRunnable, QThreadPool, pyqtSignal, QUrl, QPoint, QSize, QEvent, QElapsedTimer, QTimeZone, QSignalBlocker, QSaveFile, QIODevice, QStandardPaths
+from PyQt5.QtCore import Qt, QTimer, QObject, QRunnable, QThreadPool, pyqtSignal, QUrl, QDate, QPoint, QSize, QEvent, QElapsedTimer, QTimeZone, QSignalBlocker, QSaveFile, QIODevice, QStandardPaths
 from PyQt5.QtGui import QDesktopServices, QDrag, QIcon, QPixmap
 from PyQt5.QtWidgets import (QApplication, QMainWindow, QWidget, QHBoxLayout, QVBoxLayout, QBoxLayout,
     QListWidget, QListWidgetItem, QPushButton, QLabel, QLineEdit, QTextEdit, QTextBrowser, QPlainTextEdit, QComboBox,
     QCheckBox, QDialog, QDialogButtonBox, QFormLayout, QGridLayout, QMessageBox, QInputDialog,
-    QScrollArea, QFileDialog, QTabWidget, QTableWidget, QTableWidgetItem, QHeaderView, QMenu, QTabBar, QSplitter, QSpinBox,
+    QScrollArea, QFileDialog, QTabWidget, QTableWidget, QTableWidgetItem, QHeaderView, QMenu, QWidgetAction, QTabBar, QSplitter, QSpinBox,
     QStackedWidget, QTreeWidget, QTreeWidgetItem, QSizePolicy)
 from .store import Store, Busy, Conflict, AccessDenied, AccessRestricted, DatabaseTooNew, ACTIVITY_INTERVAL_SECONDS
 from . import bugzilla, installation, redmine
-from .widgets import RegistrySelection, DateField, ChecklistEditor, PriorityCombo, PrioritySelector, MessageEdit, FitComboBox, ElidedLabel
+from .widgets import RegistrySelection, DateField, DeadlineCalendar, ChecklistEditor, PriorityCombo, PrioritySelector, MessageEdit, FitComboBox, ElidedLabel
 from .presentation import history_html, date_text, comments_html
 from .cards import (Cards, EXPANDED_ROLE, DETAILS_ROLE, BUG_ALERT_INTERVAL_MS, bug_deadline_text, bug_mismatch_text,
                     set_card_notice, update_cards)
@@ -119,7 +119,7 @@ class KrisApprovalTable(QTableWidget):
         header = self.horizontalHeader()
         header.setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
         header.setSectionResizeMode(QHeaderView.Fixed)
-        header.setSectionResizeMode(0, QHeaderView.Stretch)
+        header.setSectionResizeMode(1, QHeaderView.Stretch)
         vertical = self.verticalHeader()
         vertical.hide()
         vertical.setMinimumSectionSize(48)
@@ -134,9 +134,11 @@ class KrisApprovalTable(QTableWidget):
         super().resizeEvent(event)
         if event.size().width() != event.oldSize().width():
             width = self.viewport().width()
-            self.setColumnWidth(1, min(160, width * 17 // 100))
-            self.setColumnWidth(2, min(182, max(134, width * 38 // 100)))
-            self.setColumnWidth(3, max(92, min(112, width * 17 // 100)))
+            status_width = min(182, max(134, width * 32 // 100))
+            due_width = max(80, min(112, width * 17 // 100))
+            self.setColumnWidth(0, max(70, (width - status_width - due_width) * 40 // 100))
+            self.setColumnWidth(2, status_width)
+            self.setColumnWidth(3, due_width)
             self.resizeRowsToContents()
             self.fit_height()
 
@@ -4916,32 +4918,38 @@ class MainWindow(QMainWindow, Async):
                     if error:
                         finished(error)
                         return
-                    picker = QDialog(dialog)
-                    picker.setWindowTitle('Срок завершения КРИС_ТИ')
-                    fields = QVBoxLayout(picker)
-                    fields.addWidget(ti_text(subtask['title']))
+                    menu = QMenu(deadline)
+                    menu.setAccessibleName(deadline.accessibleName())
+                    calendar = DeadlineCalendar()
+                    calendar.setAccessibleName('Календарь срока завершения')
                     pending = drafts.get(subtask_id, {}).get('due')
-                    date_field = DateField(pending[1] if pending else expected, 'Срок завершения', empty_text='Без срока')
-                    fields.addWidget(date_field)
-                    actions = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
-                    actions.button(QDialogButtonBox.Save).setText('Применить')
-                    actions.button(QDialogButtonBox.Cancel).setText('Отмена')
-                    actions.accepted.connect(picker.accept)
-                    actions.rejected.connect(picker.reject)
-                    fields.addWidget(actions)
-                    accepted = picker.exec_() == QDialog.Accepted
-                    due_date = date_field.value()
-                    picker.deleteLater()
-                    if not accepted:
-                        finished('')
-                        return
-                    if self.store is not store or self.redmine_url != url:
-                        finished('Подключение к Redmine изменилось. Откройте карточку ТИ заново.')
-                        return
-                    text = date_text(due_date) if due_date else '—'
-                    deadline.setText(text)
-                    deadline.setAccessibleName(f'Срок завершения: {subtask["title"]} · {text}')
-                    stage(subtask_id, 'due', (expected, due_date) if due_date != expected else None)
+                    value = pending[1] if pending else expected
+                    date = QDate.fromString(value or '', Qt.ISODate)
+                    calendar.setSelectedDate(date if date.isValid() else QDate.currentDate())
+                    calendar_action = QWidgetAction(menu)
+                    calendar_action.setDefaultWidget(calendar)
+                    menu.addAction(calendar_action)
+
+                    def choose(due_date):
+                        menu.close()
+                        if self.store is not store or self.redmine_url != url:
+                            finished('Подключение к Redmine изменилось. Откройте карточку ТИ заново.')
+                            return
+                        text = date_text(due_date) if due_date else '—'
+                        deadline.setText(text)
+                        deadline.setAccessibleName(f'Срок завершения: {subtask["title"]} · {text}')
+                        stage(subtask_id, 'due', (expected, due_date) if due_date != expected else None)
+
+                    def select_date(date):
+                        choose(date.toString(Qt.ISODate))
+
+                    calendar.clicked.connect(select_date)
+                    calendar.activated.connect(select_date)
+                    menu.addAction('Без срока', lambda: choose(None))
+                    menu.aboutToHide.connect(menu.deleteLater)
+                    finished('')
+                    menu.popup(deadline.mapToGlobal(deadline.rect().bottomLeft()))
+                    calendar.setFocus()
 
                 if not self.redmine_operation(read_due_date, 'Срок КРИС_ТИ загружен', completed=loaded,
                                               owner=dialog, refresh_board=False, busy_message='Загрузка срока…'):
@@ -4978,10 +4986,11 @@ class MainWindow(QMainWindow, Async):
 
             subtask_page = QWidget()
             subtask_layout = QVBoxLayout(subtask_page)
-            subtask_layout.setContentsMargins(10, 12, 10, 12)
+            subtask_layout.setContentsMargins(2, 12, 2, 12)
             subtask_layout.setAlignment(Qt.AlignTop)
             subtask_scroll = ti_page(tabs, 'Подзадачи', subtask_page)
             subtask_panel = ti_panel(subtask_layout, 'Подзадачи КРИС_ТИ')
+            subtask_panel.setContentsMargins(10, 12, 10, 12)
             card_redmine_url = self.redmine_url
             if subtasks:
                 kris_save = QPushButton('Сохранить изменения')

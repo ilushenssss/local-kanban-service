@@ -2685,8 +2685,7 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
         from threading import Event
         from types import SimpleNamespace
         from unittest.mock import Mock
-        from PyQt5.QtWidgets import QLabel
-        from kanban.widgets import DateField
+        from PyQt5.QtWidgets import QCalendarWidget, QLabel, QMenu, QTableView
 
         if not find_spec('redminelib'):
             self.skipTest('python-redmine is optional')
@@ -2741,13 +2740,25 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
         client.issue.update.side_effect = update
         observed = []
 
+        def open_calendar(deadline):
+            deadline.click()
+            wait_for(lambda: isinstance(APP.activePopupWidget(), QMenu))
+            popup = APP.activePopupWidget()
+            self.assertIs(popup.parentWidget(), deadline)
+            calendar = popup.findChild(QCalendarWidget)
+            self.assertTrue(calendar.isVisible())
+            return popup, calendar
+
+        def select_date(calendar, day, *, mouse=False):
+            calendar.setSelectedDate(QDate(2026, 12, day))
+            if mouse:
+                dates = calendar.findChild(QTableView)
+                QTest.mouseClick(dates.viewport(), Qt.LeftButton, pos=dates.visualRect(dates.currentIndex()).center())
+            else:
+                QTest.keyClick(calendar.focusWidget(), Qt.Key_Return)
+            wait_for(lambda: APP.activePopupWidget() is None)
+
         def dialog_exec(dialog):
-            if dialog.windowTitle() == 'Срок завершения КРИС_ТИ':
-                date_field = dialog.findChild(DateField)
-                self.assertIsNone(date_field.value())
-                label = dialog.findChild(QLabel)
-                date_field.set_value('2026-12-18' if label.text() == 'Приложение 1' else '2026-12-19')
-                return QDialog.Accepted
             dialog.show()
             dialog.findChild(QTabWidget, "TiDetailTabs").setCurrentIndex(1)
             table = dialog.findChild(QTableWidget)
@@ -2783,13 +2794,25 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
             client.issue.update.assert_not_called()
             choose_option(combo, 2)
             wait_for(lambda: table.cellWidget(0, 2).currentText() == 'Выполнено')
-            table.cellWidget(0, 3).click()
-            self.assertTrue(overlay.isVisible())
-            self.assertIn('Загрузка срока', overlay.accessibleName())
-            wait_for(lambda: table.cellWidget(0, 3).text() == '18.12.2026')
+            deadline = table.cellWidget(0, 3)
+            popup, calendar = open_calendar(deadline)
+            self.assertEqual(calendar.selectedDate(), QDate.currentDate())
+            QTest.keyClick(popup, Qt.Key_Escape)
+            wait_for(lambda: APP.activePopupWidget() is None)
+            self.assertEqual(deadline.text(), '—')
+            _, calendar = open_calendar(deadline)
+            select_date(calendar, 18)
+            self.assertEqual(deadline.text(), '18.12.2026')
+            popup, calendar = open_calendar(deadline)
+            self.assertEqual(calendar.selectedDate(), QDate(2026, 12, 18))
+            next(action for action in popup.actions() if action.text() == 'Без срока').trigger()
+            self.assertEqual(deadline.text(), '—')
+            _, calendar = open_calendar(deadline)
+            select_date(calendar, 18)
             other['assigned_to']['id'] = 9
-            table.cellWidget(1, 3).click()
-            wait_for(lambda: table.cellWidget(1, 3).text() == '19.12.2026')
+            _, calendar = open_calendar(table.cellWidget(1, 3))
+            select_date(calendar, 19, mouse=True)
+            self.assertEqual(table.cellWidget(1, 3).text(), '19.12.2026')
             client.issue.update.assert_not_called()
             self.assertEqual(self.store.redmine_tasks(board)[0]['kris_progress']['done'], 0)
             save.click()
@@ -4299,6 +4322,7 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
             self.assertEqual(combo.toolTip(), statuses[2])
             self.assertLessEqual(option.fontMetrics.horizontalAdvance(option.currentText), field.width())
             self.assertGreaterEqual(table.columnWidth(0), 70)
+            self.assertGreater(table.columnWidth(1), table.columnWidth(0))
             self.assertEqual(table.cellWidget(0, 3).text(), '—')
             active = next(control for control in tabs.widget(1).findChildren(QCheckBox) if control.text() == 'Только активные')
             active.click()
@@ -4306,6 +4330,10 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
             self.assertFalse(table.isRowHidden(0))
             active.click()
             self.assertFalse(table.isRowHidden(1))
+            dialog.resize(950, 570)
+            APP.processEvents()
+            self.assertGreater(table.columnWidth(1), table.columnWidth(0))
+            self.assertEqual(table.horizontalScrollBar().maximum(), 0)
             opened.append(True)
             return QDialog.Accepted
 
