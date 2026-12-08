@@ -419,7 +419,7 @@ class CardDelegate(QStyledItemDelegate):
         def coding_width(caption, available):
             return min(available, coding_metrics.horizontalAdvance(caption) + 2 * CHIP_TEXT_INSET + 4)
 
-        label = issue_label(task['tracker_name'], task['redmine_id'], progress)
+        label = issue_label(task['tracker_name'], task['redmine_id'], progress, references=task['issue_references'])
         answer = task['issue_references'].get('check_sheet')
         dot_color = {'Да': 'success', 'Нет': 'danger'}.get(answer)
 
@@ -732,7 +732,7 @@ def set_card_notice(item, count):
     if task.get('redmine_id') and isinstance(cards, Cards):
         if cards.redmine_is_compact(task):
             progress = task.get('kris_progress')
-            label = issue_label(task['tracker_name'], task['redmine_id'], progress)
+            label = issue_label(task['tracker_name'], task['redmine_id'], progress, references=task['issue_references'])
             summary = '\n'.join([label, task['title'], *kris_coding_lines(progress)])
             hint = 'Пробел — развернуть карточку, Enter — открыть задачу'
         elif cards.redmine_can_collapse(task):
@@ -753,7 +753,8 @@ def set_card_data(item, task, count):
     if task.get('redmine_id'):
         progress = task.get('kris_progress')
         summary = '{} #{} · Redmine\n{}\n{}'.format(
-            issue_label(task['tracker_name'], task['redmine_id'], progress), task['redmine_id'], task['title'], task['status'])
+            issue_label(task['tracker_name'], task['redmine_id'], progress, references=task['issue_references']),
+            task['redmine_id'], task['title'], task['status'])
         responsible = task['issue_references'].get('ti_responsible', [])
         if responsible:
             summary += '\nОтветственный за выпуск ТИ: ' + ', '.join(person['name'] for person in responsible)

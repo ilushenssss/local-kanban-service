@@ -101,8 +101,9 @@ def assignee_ids(client, project_id, people):
 
 def source_fields(client, issue, current_user, url):
     fields = redmine.custom_field_values(issue)
-    edition_values = [field.get('value') for field in issue.get('custom_fields') or [] if field.get('id') == 172]
-    edition_value = next((value for value in edition_values if value not in (None, '', '0', 0)), None)
+    edition_value = redmine.ti_edition_value(issue)
+    if edition_value in ('0', 0):
+        edition_value = None
     edition = next(redmine.resource_ids(edition_value), None) if edition_value else None
     if edition_value and edition is None:
         raise redmine.RedmineError('Номер редакции ТИ должен быть положительным целым числом.')

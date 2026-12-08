@@ -3733,9 +3733,13 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
                          {number: (status, target) for number, status in statuses.items()})
 
     def test_ti_card_refresh_requests_only_the_selected_issue(self):
+        from importlib.util import find_spec
+        from unittest.mock import Mock, call
         from kanban.installation import save_folder
         from kanban.theme import card_refresh_rect
 
+        if not find_spec('redminelib'):
+            self.skipTest('python-redmine is optional')
         base = Path(self.tmp.name)
         save_folder(base, self.store.folder)
         (base / 'all_project.json').write_text('{"Разработка": 49}', encoding='utf-8')
@@ -3750,17 +3754,23 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
             wait_for(lambda: not window.loading and board in window.board_items)
         window.select_tree_board(window.board_items[board], 0)
         wait_for(lambda: not window.loading and window.project_sections_board == board and window.card_lists[0].count() == 2)
-        window.redmine_client = object()
+        window.redmine_client = Mock()
         cards = window.card_lists[0]
         target = next(cards.item(i) for i in range(cards.count()) if cards.item(i).data(Qt.UserRole)['redmine_id'] == 701)
         sibling = next(cards.item(i) for i in range(cards.count()) if cards.item(i).data(Qt.UserRole)['redmine_id'] == 702)
-        issue = {'tracker_name': '', 'title': 'Обновлённая ТИ', 'status': 'Проект ТИ', 'approvals': [], 'issue_references': {}}
-        with patch('kanban.redmine.read_issue', return_value=issue) as fetch, \
-             patch('kanban.redmine.read_kris_progress', return_value=({}, [])), patch.object(window, 'open_task') as opened:
+        issue = {'subject': 'Обновлённая ТИ', 'status': {'name': 'Проект ТИ'}, 'parent': {'id': 700},
+                 'custom_fields': [{'name': 'Номер редакции', 'value': '4'}]}
+        parent = {'custom_fields': [{'name': 'Рег. номер', 'value': 'ТИ-1228'}]}
+        fetch = window.redmine_client.issue.get
+        fetch.side_effect = lambda issue_id, **_: Mock(**{'raw.return_value': {700: parent, 701: issue}[issue_id]})
+        progress = {'subject': 'ТИ-1228-26 р.4', 'total': 0, 'done': 0}
+        with patch('kanban.redmine.read_kris_progress', return_value=({701: progress}, [])), \
+                patch.object(window, 'open_task') as opened:
             QTest.mouseClick(cards.viewport(), Qt.LeftButton, pos=card_refresh_rect(cards.visualItemRect(target)).center())
-            wait_for(lambda: target.data(Qt.UserRole)['title'] == issue['title'])
-            self.assertEqual(fetch.call_count, 1)
-            self.assertEqual(fetch.call_args.args, (window.redmine_client, 701))
+            wait_for(lambda: target.data(Qt.UserRole)['title'] == issue['subject'])
+            self.assertEqual(fetch.call_args_list, [call(701, include='children'), call(700)])
+            self.assertTrue(target.text().startswith('ТИ-1228р4 #701'))
+            self.assertEqual(self.store.redmine_tasks(board, issue_id=701)[0]['issue_references']['ti_number'], 'ТИ-1228р4')
             opened.assert_not_called()
         self.assertIs(window.card_lists[0], cards)
         self.assertGreaterEqual(cards.row(sibling), 0)

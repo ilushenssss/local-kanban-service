@@ -943,6 +943,8 @@ class Store:
 
     @staticmethod
     def ti_uot_key(task):
+        if number := (task.get('issue_references') or {}).get('ti_number'):
+            return next(iter(ti_numbers(number)), None)
         labels = (task['title'], (task['kris_progress'] or {}).get('subject'), task['tracker_name'])
         candidates = [next(iter(keys)) for label in labels if len(keys := ti_numbers(label)) == 1]
         if candidates:
@@ -1112,10 +1114,11 @@ class Store:
             if (kris_number and tracker_number and kris_number['number'] == tracker_number['number']
                     and not kris_number['revision'] and tracker_number['revision']):
                 ti = tracker_number
+            label = references.get('ti_number') or (ti.group() if ti else '')
             for number in matching_bases:
                 targets[number][issue_id] = entry['board_id']
-                if ti:
-                    links[number][issue_id] = ti.group()
+                if label:
+                    links[number][issue_id] = label
                 else:
                     links[number].setdefault(issue_id, f'ТИ-{issue_id}')
         return [dict(card, links=list(links[card['number']].values()), link_targets=[
@@ -2293,7 +2296,8 @@ class Store:
     def notify_ti_opened(self, c, board_id, issue_id):
         row = c.execute('SELECT tracker_name,kris_progress,issue_references FROM redmine_links'
                         ' WHERE board_id=? AND issue_id=?', (board_id, issue_id)).fetchone()
-        people = json.loads(row['issue_references']).get('ti_responsible') or []
+        references = json.loads(row['issue_references'])
+        people = references.get('ti_responsible') or []
         if not people:
             return
         users = c.execute('SELECT id,login,display_name,role,restricted FROM users').fetchall()
@@ -2307,7 +2311,7 @@ class Store:
                     matches = [user for user in users if sorted(status_key(user['display_name']).split()) == name]
             if len(matches) == 1 and not matches[0]['restricted']:
                 recipients.add(matches[0]['id'])
-        label = issue_label(row['tracker_name'], issue_id, json.loads(row['kris_progress']))
+        label = issue_label(row['tracker_name'], issue_id, json.loads(row['kris_progress']), references=references)
         c.executemany('INSERT INTO ti_open_notifications(board_id,issue_id,user_id,label,created_at)'
                       ' SELECT :board,:issue,u.id,:label,:created FROM users u JOIN boards b ON b.id=:board'
                       ' WHERE u.id=:uid AND (' + self.board_visibility('u.id', 'u.role') + ')',
@@ -2596,8 +2600,9 @@ class Store:
                         if query:
                             tracker = issue_label(entry['tracker_name'], entry['issue_id'])
                             label = issue_label(entry['tracker_name'], entry['issue_id'], card['kris_progress'])
+                            number = card['issue_references'].get('ti_number', '')
                             suffix = ' #{} {}'.format(entry['issue_id'], entry['title'])
-                            if not any(query in (name + suffix).casefold() for name in (label, tracker)):
+                            if not any(query in (name + suffix).casefold() for name in (number, label, tracker)):
                                 continue
                         card['linked_bugs'] = [value for value in card['issue_references'].get('bugs', [])
                                                if bugs and bugzilla.reference_ids(value) & bugs.keys()]

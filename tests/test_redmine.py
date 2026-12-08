@@ -224,6 +224,26 @@ class RedmineTest(unittest.TestCase):
         self.assertEqual(read_issue(client, 9)['issue_references']['ti_responsible'], expected)
 
     @unittest.skipUnless(find_spec('redminelib'), 'python-redmine is optional')
+    def test_ti_registration_uses_parent_registration_and_child_edition(self):
+        client = Mock()
+        common = {'subject': 'Согласовать изменение', 'status': {'name': 'Проект ТИ'},
+                  'tracker': {'name': 'Редакция к ТИ'}}
+        parent = dict(common, custom_fields=[{'name': 'Рег. номер', 'value': 'ТИ-1228'}])
+        revision = dict(common, parent={'id': 42}, custom_fields=[
+            {'name': 'Рег. номер', 'value': 'ТИ-9999'}, {'id': 200, 'name': 'Номер редакции', 'value': '4'},
+            {'id': 172, 'name': 'Старое поле редакции', 'value': '2'}])
+        client.issue.get.return_value.raw.return_value = parent
+        cache = {}
+        self.assertEqual(read_issue(client, 43, data=revision, responsible_cache=cache)['issue_references']['ti_number'],
+                         'ТИ-1228р4')
+        older_revision = dict(revision, custom_fields=[{'id': 172, 'value': ['10']}])
+        self.assertEqual(read_issue(client, 44, data=older_revision, responsible_cache=cache)['issue_references']['ti_number'],
+                         'ТИ-1228р10')
+        client.issue.get.assert_called_once_with(42)
+        self.assertEqual(read_issue(client, 42, data=parent)['issue_references']['ti_number'], 'ТИ-1228')
+        self.assertEqual(redmine.ti_registration_label({'рег. номер': 'ТИ(Т-5)-0056'}, '9'), 'ТИ(Т-5)-0056р9')
+
+    @unittest.skipUnless(find_spec('redminelib'), 'python-redmine is optional')
     def test_sppi_filters_resolved_users_and_versions_and_reads_nested_subtasks(self):
         client = Mock()
 

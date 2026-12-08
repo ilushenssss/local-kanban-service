@@ -138,7 +138,9 @@ class BoardView(QWidget):
         for row, task in enumerate(tasks):
             title = task['title']
             if task.get('redmine_id'):
-                title = '{} · {}'.format(issue_label(task['tracker_name'], task['redmine_id'], task['kris_progress']), title)
+                number = issue_label(task['tracker_name'], task['redmine_id'], task['kris_progress'],
+                                     references=task['issue_references'])
+                title = '{} · {}'.format(number, title)
             values = [title, names.get(task['column_id'], ''), ', '.join(task['assignee_names']), date_text(task['due_date']), '' if self.timeline else ', '.join(task['labels'])]
             for col, value in enumerate(values):
                 item = QTableWidgetItem(value)

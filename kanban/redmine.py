@@ -1091,22 +1091,43 @@ def issue_subtasks(client, fields, issue_id):
     return subtasks
 
 
-def ti_responsible(client, issue_id, fields, cache):
+def ti_base_fields(client, issue_id, data, cache):
     from redminelib.exceptions import ForbiddenError, ResourceNotFoundError
 
-    parent_id = (fields.get('parent') or {}).get('id')
-    ids_key = ('responsible_ids', issue_id)
-    cache[ids_key] = tuple(resource_ids(custom_field_values(fields).get('ответственный за выпуск ти')))
+    parent_id = (data.get('parent') or {}).get('id')
+    own_fields = cache['ti_fields', issue_id] = custom_field_values(data)
     if parent_id:
-        ids_key = ('responsible_ids', parent_id)
-        if ids_key not in cache:
+        key = ('ti_fields', parent_id)
+        if key not in cache:
             try:
-                parent = client.issue.get(parent_id).raw()
+                cache[key] = custom_field_values(client.issue.get(parent_id).raw())
             except (ForbiddenError, ResourceNotFoundError):
-                parent = {}
-            cache[ids_key] = tuple(resource_ids(custom_field_values(parent).get('ответственный за выпуск ти')))
+                cache[key] = {}
+        return cache[key]
+    return own_fields
+
+
+def ti_edition_value(data):
+    fields = data.get('custom_fields') or []
+    for field in fields:
+        if status_key(field.get('name') or '') == 'номер редакции':
+            return field.get('value')
+    return next((field.get('value') for field in fields if field.get('id') == 172), None)
+
+
+def ti_registration_label(base_fields, edition_value):
+    match = TI_NUMBER.fullmatch(str(base_fields.get('рег. номер') or '').strip())
+    if not match:
+        return ''
+    designation = f'({match["designation"].strip()})' if match['designation'] else ''
+    edition = next(resource_ids(edition_value), None)
+    suffix = f'р{edition}' if edition else ''
+    return f'ТИ{designation}-{match["number"]}{suffix}'
+
+
+def ti_responsible(client, base_fields, cache):
     result = []
-    for user_id in dict.fromkeys(cache[ids_key]):
+    for user_id in dict.fromkeys(resource_ids(base_fields.get('ответственный за выпуск ти'))):
         user_key = ('responsible_user', user_id)
         if user_key not in cache:
             user = read_person(client, user_id)
@@ -1143,7 +1164,11 @@ def read_issue(client, issue_id, *, skip_closed=False, data=None, responsible_ca
         parent_id = (fields.get('parent') or {}).get('id')
         if parent_id:
             references['parent_id'] = parent_id
-        responsible = ti_responsible(client, issue_id, fields, {} if responsible_cache is None else responsible_cache)
+        cache = {} if responsible_cache is None else responsible_cache
+        base_fields = ti_base_fields(client, issue_id, fields, cache)
+        if number := ti_registration_label(base_fields, ti_edition_value(fields)):
+            references['ti_number'] = number
+        responsible = ti_responsible(client, base_fields, cache)
         if responsible:
             references['ti_responsible'] = responsible
         subtasks = issue_subtasks(client, fields, issue_id)
@@ -1162,8 +1187,9 @@ def read_issue(client, issue_id, *, skip_closed=False, data=None, responsible_ca
             'approvals': approvals, 'issue_references': references}
 
 
-def issue_label(tracker_name, issue_id, kris_progress=None):
-    return (kris_progress or {}).get('subject') or tracker_name or 'ТИ-{}'.format(issue_id)
+def issue_label(tracker_name, issue_id, kris_progress=None, *, references=None):
+    return ((references or {}).get('ti_number') or (kris_progress or {}).get('subject')
+            or tracker_name or 'ТИ-{}'.format(issue_id))
 
 
 TI_NUMBER = re.compile(TI_PREFIX + TI_NUMBER_SUFFIX, re.IGNORECASE)
@@ -1227,10 +1253,13 @@ def link_uot_issues(client, tasks, relations):
 def ti_sort_key(task):
     tracker = task['tracker_name']
     progress = task['kris_progress'] or {}
+    references = task.get('issue_references') or {}
+    label = status_key(issue_label(tracker, task['issue_id'], progress, references=references))
+    if match := TI_NUMBER.fullmatch(references.get('ti_number', '')):
+        return 0, int(match['number']), int(match['revision'] or 0), label, task['issue_id']
     labels = (progress.get('subject') or '', tracker, task['title'])
     numbers = [(int(match['number']), int(match['revision'] or 0))
                for label in labels if (match := TI_NUMBER.search(label))]
-    label = status_key(issue_label(tracker, task['issue_id'], progress))
     if numbers:
         number, revision = numbers[0]
         revision = revision or next((rev for base, rev in numbers if base == number and rev), 0)

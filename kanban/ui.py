@@ -2949,7 +2949,8 @@ class MainWindow(QMainWindow, Async):
                 else:
                     menu = QMenu(dialog)
                     for task in linked:
-                        label = redmine.issue_label(task['tracker_name'], task['issue_id'], task['kris_progress'])
+                        label = redmine.issue_label(task['tracker_name'], task['issue_id'], task['kris_progress'],
+                                                    references=task['issue_references'])
                         menu.addAction(label, lambda _=False, item=task: self.show_redmine_task(
                             dict(item, redmine_id=item['issue_id'])))
                     menu.exec_(self.cursor().pos())
@@ -2984,7 +2985,8 @@ class MainWindow(QMainWindow, Async):
         auth = {'login': login, 'password': password}
         editable = self.can_edit_bug()
         base = self.redmine_config_base()
-        label = redmine.issue_label(task['tracker_name'], issue_id, task['kris_progress'])
+        label = redmine.issue_label(task['tracker_name'], issue_id, task['kris_progress'],
+                                    references=task['issue_references'])
         dialog = TiBugBatchDialog(label, owner, editable=editable)
         bugs = {}
         skipped = []
@@ -4514,7 +4516,8 @@ class MainWindow(QMainWindow, Async):
                 return
             dialog = QDialog(self)
             progress = current['kris_progress']
-            label = redmine.issue_label(current['tracker_name'], current['issue_id'], progress)
+            label = redmine.issue_label(current['tracker_name'], current['issue_id'], progress,
+                                        references=current['issue_references'])
             dialog.setWindowTitle('{} #{} · Redmine'.format(label, current['issue_id']))
             available = self.screen().availableGeometry()
             width = min(1040, available.width() - 24)
