@@ -149,9 +149,26 @@ class KrisCreationTest(unittest.TestCase):
 
     def test_preflight_leaves_redmine_unchanged_when_assignee_is_unknown(self):
         self.rows[0] = dict(self.rows[0], name='Неизвестный сотрудник', login='unknown')
-        with self.assertRaisesRegex(redmine.RedmineError, 'не удалось однозначно определить исполнителя'):
+        self.client.project_membership.filter.return_value.append(
+            self.resource({'group': {'id': 112, 'name': 'Разработка'}}))
+        with self.assertRaisesRegex(kris_creation.AssigneeMatchError, 'не удалось однозначно определить исполнителя') as caught:
             self.review()
+        report = caught.exception.report
+        self.assertIn('GET /projects/49/memberships.json', report)
+        self.assertIn('Совпадения по имени: нет', report)
+        self.assertIn("Логин для сравнения: 'unknown'", report)
+        self.assertIn("#78 · 'Петров Иван'", report)
+        self.assertIn("#112 · 'Разработка'", report)
         self.client.issue.create.assert_not_called()
+
+    def test_membership_access_error_reports_project_and_http_status(self):
+        from redminelib.exceptions import ForbiddenError
+
+        self.client.project_membership.filter.side_effect = ForbiddenError()
+        with self.assertRaises(kris_creation.AssigneeMatchError) as caught:
+            kris_creation.project_members(self.client, 49)
+        self.assertIn('GET /projects/49/memberships.json', caught.exception.report)
+        self.assertIn('403', caught.exception.report)
 
     def test_saves_fields_after_creation_when_redmine_ignores_them_in_post(self):
         def create_without_fields(**fields):

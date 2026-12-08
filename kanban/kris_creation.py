@@ -67,11 +67,51 @@ def field_ids(client, project_id, names, project_fields, samples):
     return result
 
 
+class AssigneeMatchError(redmine.RedmineError):
+    def __init__(self, message, report):
+        super().__init__(message)
+        self.report = report
+
+
+def project_members(client, project_id):
+    from redminelib.exceptions import AuthError, ForbiddenError, ResourceNotFoundError
+
+    members, groups = {}, {}
+    try:
+        for entry in client.project_membership.filter(project_id=project_id):
+            data = entry.raw()
+            for key, records in (('user', members), ('group', groups)):
+                if (record := data.get(key)) and record.get('id'):
+                    records[record['id']] = record
+    except AuthError:
+        raise redmine.RedmineAuthError('Сеанс Redmine недействителен. Войдите заново.') from None
+    except (ForbiddenError, ResourceNotFoundError) as error:
+        status = '403' if isinstance(error, ForbiddenError) else '404'
+        message = f'Redmine не предоставил список участников проекта #{project_id} ({status}).'
+        raise AssigneeMatchError(message, f'GET /projects/{project_id}/memberships.json\n{message}') from None
+    except Exception:
+        raise redmine.RedmineError(f'Не удалось получить участников проекта #{project_id}.') from None
+    return members, groups
+
+
+def membership_report(project_id, members, groups):
+    lines = [f'Проект КРИС_ТИ #{project_id}', f'GET /projects/{project_id}/memberships.json', '']
+    for caption, records in (('Пользователи', members), ('Группы', groups)):
+        lines.append(f'{caption} ({len(records)})')
+        lines.extend(f'#{uid} · {record.get("name", "")!r}' for uid, record in
+                     sorted(records.items(), key=lambda entry: (entry[1].get('name') or '').casefold()))
+        if not records:
+            lines.append('Нет записей в ответе Redmine.')
+        lines.append('')
+    if groups:
+        lines.append('Redmine возвращает группы отдельными записями. TeamSync сопоставляет исполнителей по записям пользователей.')
+    return '\n'.join(lines).rstrip()
+
+
 def assignee_ids(client, project_id, people):
     from redminelib.exceptions import ForbiddenError, ResourceNotFoundError
 
-    members = {user['id']: user for entry in client.project_membership.filter(project_id=project_id)
-               if (user := entry.raw().get('user')) and user.get('id')}
+    members, groups = project_members(client, project_id)
 
     def names(value):
         return {key for key in (redmine.status_key(value), redmine.uot_name_key(value)) if key}
@@ -81,9 +121,9 @@ def assignee_ids(client, project_id, people):
     loaded_logins = False
     result = {}
     for name, original_login in people:
-        match = {uid for uid, keys in member_names.items() if keys & names(name)}
+        by_name = {uid for uid, keys in member_names.items() if keys & names(name)}
         login = redmine.status_key(original_login)
-        if login and len(match) != 1 and not loaded_logins:
+        if login and len(by_name) != 1 and not loaded_logins:
             for uid in members:
                 if logins[uid]:
                     continue
@@ -93,9 +133,16 @@ def assignee_ids(client, project_id, people):
                     pass
             loaded_logins = True
         by_login = {uid for uid, value in logins.items() if login and value == login}
-        match = by_login or match
+        match = by_login or by_name
         if len(match) != 1:
-            raise redmine.RedmineError(f'В проекте КРИС_ТИ не удалось однозначно определить исполнителя «{name or login}».')
+            def describe(ids):
+                return ', '.join(f'#{uid} {members[uid].get("name", "")!r}' for uid in sorted(ids)) or 'нет'
+
+            report = (f'Выбранный исполнитель: {name!r}\nЛогин для сравнения: {original_login!r}\n'
+                      f'Совпадения по имени: {describe(by_name)}\nСовпадения по логину: {describe(by_login)}\n\n'
+                      + membership_report(project_id, members, groups))
+            raise AssigneeMatchError(
+                f'В проекте КРИС_ТИ не удалось однозначно определить исполнителя «{name or login}».', report)
         result[name, original_login] = next(iter(match))
     return result
 
@@ -278,7 +325,9 @@ def review_plan(client, project_id, board_name, issue_id, url, rows, points):
         return _prepare_plan(client, project_id, board_name, issue_id, url, rows, points)
     except AuthError:
         raise redmine.RedmineAuthError('Сеанс Redmine недействителен. Войдите заново.') from None
-    except (ValidationError, redmine.RedmineError) as error:
+    except redmine.RedmineError:
+        raise
+    except ValidationError as error:
         raise redmine.RedmineError(str(error)) from None
     except (ForbiddenError, ResourceNotFoundError):
         raise redmine.RedmineError('Redmine не предоставил данные проекта для предварительной проверки.') from None

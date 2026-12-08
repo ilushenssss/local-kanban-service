@@ -2917,6 +2917,7 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
         from importlib.util import find_spec
         from types import SimpleNamespace
         from unittest.mock import Mock
+        from kanban.kris_creation import AssigneeMatchError
 
         if not find_spec('redminelib'):
             self.skipTest('python-redmine is optional')
@@ -2938,15 +2939,34 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
                                 'assigned_to': None, 'due_date': None}]}
         client.issue.get.side_effect = lambda number, **_: SimpleNamespace(raw=lambda: source if number == 42 else parent)
         shown = []
+        reports = []
+        client.project_membership.filter.return_value = [
+            SimpleNamespace(raw=lambda: {'user': {'id': 37, 'name': 'Иван Петров'}}),
+            SimpleNamespace(raw=lambda: {'group': {'id': 45, 'name': 'Разработка'}}),
+        ]
         reviewed = {'project_name': 'Разработка', 'version_id': 87, 'version_name': '2.0-218',
                     'root_id': 72, 'root_subject': 'ТИ-0028', 'tasks': []}
 
         def inspect(dialog):
+            if dialog.windowTitle() == 'Диагностика исполнителей КРИС_ТИ':
+                reports.append(dialog.findChild(QPlainTextEdit).toPlainText())
+                return QDialog.Accepted
             if dialog.windowTitle() == 'Анализ ТИ #42':
                 plan = dialog.findChild(QTableWidget, 'KrisPlanTable')
                 combo = plan.cellWidget(0, 2)
                 combo.setCurrentIndex(combo.findText('designer'))
+                next(button for button in dialog.findChildren(QPushButton) if button.text() == 'Участники Redmine…').click()
+                wait_for(lambda: len(reports) == 1)
+                self.assertIn('GET /projects/49/memberships.json', reports[0])
+                self.assertIn("#37 · 'Иван Петров'", reports[0])
+                self.assertIn("#45 · 'Разработка'", reports[0])
+                create_plan.assert_not_called()
                 submit = next(button for button in dialog.findChildren(QPushButton) if button.text() == 'Проверить задачи')
+                submit.click()
+                wait_for(lambda: len(reports) == 2)
+                self.assertIn('Совпадения по имени: нет', reports[1])
+                self.assertEqual(submit.text(), 'Проверить задачи')
+                create_plan.assert_not_called()
                 submit.click()
                 wait_for(lambda: submit.text() == 'Подтвердить создание')
                 create_plan.assert_not_called()
@@ -2965,7 +2985,8 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
             return QDialog.Accepted
 
         with patch.object(window, 'redmine_project_id', return_value=49), \
-                patch('kanban.kris_creation.review_plan', return_value=reviewed), \
+                patch('kanban.kris_creation.review_plan', side_effect=[
+                    AssigneeMatchError('Исполнитель не найден', 'Совпадения по имени: нет'), reviewed]), \
                 patch('kanban.kris_creation.create_plan', return_value=(72, 1, '')) as create_plan, \
                 patch.object(QDialog, 'exec_', new=inspect):
             window.show_redmine_task({'board_id': board, 'redmine_id': 42})
@@ -4105,6 +4126,48 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
         wait_for(lambda: not w.loading and not w.debounce.isActive() and w.card_lists[1].count() == 1)
         self.assertFalse(w.drag_active)
         self.assertEqual(self.store.detail(self.result['id'])['column_id'], self.columns[1]['id'])
+
+    def test_board_switch_hides_the_old_board_until_the_selected_board_loads(self):
+        other = self.store.board_action('Проект / Версия', column_names=['Проект ТИ'])
+        self.grant_all(other)
+        with patch('kanban.ui.Store', return_value=self.store):
+            window = MainWindow(str(self.store.folder))
+        self.windows.append(window)
+        window.show()
+        wait_for(lambda: not window.loading and window.board_id == self.bid)
+        window.timer.stop()
+        old_column = window.card_lists[0]
+        pending = []
+        work = window.work
+
+        def capture_board(read, done, **options):
+            if read.__qualname__ == 'MainWindow.refresh.<locals>.read':
+                pending.append((read, done))
+            else:
+                work(read, done, **options)
+
+        with patch.object(window, 'work', side_effect=capture_board):
+            window.refresh()
+            old_read, old_done = pending.pop()
+            window.select_tree_board(window.board_items[other], 0)
+            self.assertTrue(window.board_loading_sphere.isVisible())
+            self.assertFalse(old_column.isVisible())
+            old_done(old_read(), None)
+            self.assertTrue(window.board_loading_sphere.isVisible())
+            wait_for(lambda: len(pending) == 1)
+            _, failed = pending.pop()
+            failed(None, OSError('Тестовая ошибка'))
+            self.assertFalse(window.board_loading_sphere.isVisible())
+            self.assertFalse(old_column.isVisible())
+            self.assertIn('Не удалось загрузить', window.board_loading_message.text())
+            window.refresh()
+            self.assertTrue(window.board_loading_sphere.isVisible())
+            read, done = pending.pop()
+            done(read(), None)
+        self.assertEqual(window.board_id, other)
+        self.assertIs(window.board_content.currentWidget(), window.pages)
+        self.assertFalse(window.board_loading_sphere.isVisible())
+        self.assertEqual(len(window.card_lists), 1)
 
     def test_unchanged_refresh_preserves_widgets_and_cancelled_drag(self):
         from kanban.ui import QDrag

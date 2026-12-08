@@ -1792,7 +1792,22 @@ class MainWindow(QMainWindow, Async):
             lambda index: self.view_switch.setCurrentIndex(index) if index < self.view_switch.count() else None)
         self.pages.currentChanged.connect(self.update_navigation)
         self.pages.currentChanged.connect(self.page_changed)
-        workspace.addWidget(self.pages, 1)
+        self.board_content = QStackedWidget()
+        self.board_content.addWidget(self.pages)
+        self.displayed_boards = {}
+        self.board_loading_page = QWidget()
+        self.board_loading_page.setObjectName('BoardLoadingPage')
+        loading_layout = QVBoxLayout(self.board_loading_page)
+        loading_layout.addStretch()
+        self.board_loading_sphere = LoadingSphere()
+        self.board_loading_sphere.setAccessibleName('Загрузка доски')
+        loading_layout.addWidget(self.board_loading_sphere, alignment=Qt.AlignHCenter)
+        self.board_loading_message = ti_text('Загрузка доски…', 'Muted')
+        self.board_loading_message.setAlignment(Qt.AlignCenter)
+        loading_layout.addWidget(self.board_loading_message)
+        loading_layout.addStretch()
+        self.board_content.addWidget(self.board_loading_page)
+        workspace.addWidget(self.board_content, 1)
         board_layout = QVBoxLayout(board_page)
         board_layout.setContentsMargins(0, 0, 0, 0)
         self.project_sections = QTabWidget()
@@ -1834,9 +1849,11 @@ class MainWindow(QMainWindow, Async):
         content.setContentsMargins(20, 11, 20, 12)
         content.setSpacing(10)
         self.board_sync_actions = QWidget()
+        self.board_sync_actions.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Preferred)
         sync_actions = QHBoxLayout(self.board_sync_actions)
         sync_actions.setContentsMargins(0, 0, 0, 0)
         sync_actions.setSpacing(8)
+        sync_actions.setAlignment(Qt.AlignRight)
         self.import_sppi_button = button('Выгрузить', self.import_sppi_ti, sync_actions)
         set_symbol(self.import_sppi_button, 'download')
         self.import_sppi_button.setToolTip('Проверить проект СППИ, добавить новые ТИ и обновить загруженные')
@@ -2097,12 +2114,11 @@ class MainWindow(QMainWindow, Async):
         self.clear_search_button.setVisible(show_search)
         self.narrow_search_row.setVisible(not self._search_in_header and show_search)
         self.report_nav.setChecked(self.pages.currentWidget() is self.statistics)
-        current = self.boards_list.currentItem()
-        node = self.uot_item if uot else self.my_tasks_item if personal else self.board_items.get(self.board_id)
-        title = ('УОТ' if uot else 'Мои задачи') if personal else current.text() if current else 'Выберите доску'
+        board_node = self.board_items.get(self.board_id)
+        node = self.uot_item if uot else self.my_tasks_item if personal else board_node
+        title = node.text(0) if node is not None else 'Выберите доску'
         if node is not None and self.board_tree.currentItem() is not node:
             self.board_tree.setCurrentItem(node)
-        board_node = self.board_items.get(self.board_id)
         project_board = self.board_id if board_node is not None and board_node.parent().parent() is not None else None
         if not personal and project_board:
             self.board_breadcrumb.setText('Проекты  ›  ' + board_node.parent().text(0))
@@ -2261,7 +2277,8 @@ class MainWindow(QMainWindow, Async):
         can_create = permissions.get('sync_integrations' if project else 'create', False)
         current_work = self.pages.currentIndex() == 0 and not empty_section
         self.new_task_button.setVisible(not empty_section and self.pages.currentWidget() not in (self.my_tasks, self.uot_page))
-        self.new_task_button.setEnabled(can_create and bool(self.board_id) and (current_work or not project))
+        board_pending = self.board_content.currentWidget() is self.board_loading_page
+        self.new_task_button.setEnabled(not board_pending and can_create and bool(self.board_id) and (current_work or not project))
         self.archive_ti_button.setVisible(project and current_work)
         self.archive_ti_button.setChecked(self.archive_filter.isChecked())
         for control in self.project_work_views.view_controls:
@@ -2271,20 +2288,20 @@ class MainWindow(QMainWindow, Async):
         can_sync = permissions.get('sync_integrations', False)
         section = self.project_sections.currentWidget() if project and self.pages.currentIndex() == 0 else None
         refresh_controls = (
-            (self.import_sppi_button, project and current_work),
-            (self.refresh_ti_button, project and current_work),
-            (self.identification_page.refresh_button, section is self.identification_page),
-            (self.bugzilla_page.refresh_button, section is self.bugzilla_page),
+            (self.import_sppi_button, project and current_work and not board_pending),
+            (self.refresh_ti_button, project and current_work and not board_pending),
+            (self.identification_page.refresh_button, section is self.identification_page and not board_pending),
+            (self.bugzilla_page.refresh_button, section is self.bugzilla_page and not board_pending),
             (self.uot_refresh_button, uot and can_sync),
             (self.board_refresh_button, self.store is not None and not uot and (
-                section is None or section is self.project_summary)),
+                board_pending or section is None or section is self.project_summary)),
         )
         for control, visible in refresh_controls:
             control.setVisible(visible)
         self.board_sync_actions.setVisible(any(visible for _, visible in refresh_controls))
         self.uot_refresh_button.setEnabled(can_sync and ready and bool(self.uot_project))
-        self.refresh_ti_button.setEnabled(ready)
-        self.import_sppi_button.setEnabled(ready and can_create)
+        self.refresh_ti_button.setEnabled(ready and not board_pending)
+        self.import_sppi_button.setEnabled(ready and not board_pending and can_create)
         self.board_refresh_button.setEnabled(ready)
 
     def apply_menu_permissions(self, menu):
@@ -3824,6 +3841,7 @@ class MainWindow(QMainWindow, Async):
             self.bugzilla_counts.clear()
             self.render_bugzilla_cards()
             self.last_snapshot = None
+            self.displayed_boards.clear()
             self.generation += 1
             self.messenger.deactivate()
             self.hidden_task_dialogs = {dialog for dialog in self.dialogs if dialog.isVisible()}
@@ -3863,6 +3881,8 @@ class MainWindow(QMainWindow, Async):
                 return
             self.uot_snapshot = None
             self.store = store
+            self.displayed_boards.clear()
+            self.last_snapshot = None
             self.project_sync.clear()
             self.record_activity()
             self.private_chats.start(store)
@@ -3952,7 +3972,11 @@ class MainWindow(QMainWindow, Async):
             self.project_summary.clear_results()
             self.project_summary.loading()
         self.board_id = self.board_tabs.tabData(index)
-        self.activate_board_chat(self.board_id, self.board_tabs.tabText(index))
+        title = self.board_tabs.tabText(index)
+        node = self.board_items.get(self.board_id)
+        self.board_title.setText(node.text(0) if node is not None else title)
+        self.board_title.setToolTip(title)
+        self.activate_board_chat(self.board_id, title)
         self.generation += 1
         self.pages.setCurrentIndex(0)
         self.refresh()
@@ -3993,10 +4017,27 @@ class MainWindow(QMainWindow, Async):
             self.refresh_deferred = False
             self.debounce.start(0)
 
+    def show_board_loading(self, error=''):
+        page = self.pages.currentIndex()
+        pending = page in (0, 1, 2, 3) and self.displayed_boards.get(page) != self.board_id
+        if pending:
+            self.board_loading_sphere.setVisible(not error)
+            self.board_loading_message.setText(error or 'Загрузка доски…')
+            self.project_sync_status.hide()
+        self.board_content.setCurrentWidget(self.board_loading_page if pending else self.pages)
+        return pending
+
     def refresh(self, *, foreground=False):
         if self.drag_active:
             self.refresh_deferred = True
             return
+        if self.store:
+            was_pending = self.board_content.currentWidget() is self.board_loading_page
+            pending = self.show_board_loading()
+            if pending != was_pending:
+                self.update_board_controls()
+                if not pending:
+                    self.render_project_sync()
         live_sppi = self.mutating and self.sppi_view_board is not None and self.sppi_view_board == self.board_id
         if self.loading or (not live_sppi and (self.mutating or (self.pending_action and not self.access_restricted))):
             return
@@ -4010,7 +4051,7 @@ class MainWindow(QMainWindow, Async):
         bid = self.board_id
         if page == 0 and self.project_sections.currentWidget() is self.identification_page and self.project_sections_board == bid:
             view = 'identification'
-        elif page == 0 and self.project_sections.currentWidget() is self.bugzilla_page:
+        elif page == 0 and self.project_sections.currentWidget() is self.bugzilla_page and self.project_sections_board == bid:
             view = 'bugs'
         elif self.summary_visible() and self.project_sections_board == bid:
             view = 'project_summary'
@@ -4036,6 +4077,7 @@ class MainWindow(QMainWindow, Async):
                 self.set_access_restricted(True)
                 return
             if error:
+                self.show_board_loading('Не удалось загрузить доску. Повторите обновление.')
                 self.status.setText('Обновление не выполнено: ' + error_text(error) + '. Можно повторить. Открытые формы сохранены.')
                 return
             snapshot = (view, result, dt.date.today().isoformat(),
@@ -4144,6 +4186,10 @@ class MainWindow(QMainWindow, Async):
                     self.render_ti_list()
                     count = sum(totals.values())
                     self.project_sections.setTabText(0, 'Текущие работы · {}'.format(count))
+            if page in (0, 1, 2, 3):
+                self.displayed_boards[page] = selected
+            self.show_board_loading()
+            self.update_board_controls()
             recovering_access = self.access_restricted
             self.set_access_restricted(False)
             if view == 'project_summary' and (structure_changed or recovering_access):
@@ -5172,7 +5218,26 @@ class MainWindow(QMainWindow, Async):
                         return
                     finished(error)
                     if result is not None:
-                        self.show_kris_creation_preview(dialog, current['issue_id'], result, load_plan, submit_plan)
+                        self.show_kris_creation_preview(dialog, current['issue_id'], result, load_plan, submit_plan,
+                                                        load_memberships=load_memberships)
+
+                def load_memberships(owner, completed):
+                    if not dialog_open or self.access_restricted or self.store is not store or self.redmine_url != card_redmine_url:
+                        completed(None, 'Подключение или доступ изменились. Откройте карточку ТИ заново.')
+                        return
+
+                    def read(client, _rid, _statuses):
+                        context = store.kris_creation_context(current['board_id'], current['issue_id'])
+                        project_id = self.redmine_project_id(context['project'])
+                        try:
+                            people, groups = kris_creation.project_members(client, project_id)
+                        except kris_creation.AssigneeMatchError as error:
+                            return error.report, []
+                        return kris_creation.membership_report(project_id, people, groups), []
+
+                    if not self.redmine_operation(read, 'Список участников получен', completed=completed, owner=owner,
+                                                  refresh_board=False, busy_message='Загрузка участников Redmine…'):
+                        completed(None, self.status.text())
 
                 def load_plan(owner, rows, points, completed):
                     if not dialog_open or self.access_restricted or self.store is not store or self.redmine_url != card_redmine_url:
@@ -5182,8 +5247,12 @@ class MainWindow(QMainWindow, Async):
                     def read_plan(client, _rid, _statuses):
                         context = self.kris_plan_context(store, current['board_id'], current['issue_id'], rows)
                         project_id = self.redmine_project_id(context['project'])
-                        return kris_creation.review_plan(client, project_id, context['board_name'], current['issue_id'],
-                                                         card_redmine_url, rows, points), []
+                        try:
+                            plan = kris_creation.review_plan(client, project_id, context['board_name'], current['issue_id'],
+                                                             card_redmine_url, rows, points)
+                        except kris_creation.AssigneeMatchError as error:
+                            return {'membership_report': error.report}, [str(error)]
+                        return plan, []
 
                     if not self.redmine_operation(read_plan, 'Список задач подготовлен', completed=completed, owner=owner,
                                                   refresh_board=False, busy_message='Подготовка списка задач КРИС_ТИ…'):
@@ -5380,7 +5449,7 @@ class MainWindow(QMainWindow, Async):
         return self.redmine_operation(apply, 'Согласование ЦЗ сохранено', completed=completed,
                                       busy_message='Сохранение согласования ЦЗ…', owner=dialog)
 
-    def show_kris_creation_preview(self, parent, issue_id, result, load_plan, submit_plan):
+    def show_kris_creation_preview(self, parent, issue_id, result, load_plan, submit_plan, *, load_memberships=None):
         dialog = QDialog(parent)
         dialog.setWindowTitle(f'Анализ ТИ #{issue_id}')
         screen = parent.screen().availableGeometry()
@@ -5415,6 +5484,7 @@ class MainWindow(QMainWindow, Async):
         notice = ti_text('', 'Muted')
         layout.addWidget(notice)
         actions = QHBoxLayout()
+        diagnostics = button('Участники Redmine…', lambda: show_memberships(), actions) if load_memberships else None
         actions.addStretch()
         submit = button('Проверить задачи', lambda: advance(), actions, 'primary')
         back = button('К исполнителям', lambda: edit_assignments(), actions)
@@ -5424,6 +5494,32 @@ class MainWindow(QMainWindow, Async):
         opened = True
         reviewed = None
         reviewed_rows = []
+
+        def show_report(report):
+            report_dialog = QDialog(dialog)
+            report_dialog.setWindowTitle('Диагностика исполнителей КРИС_ТИ')
+            report_dialog.resize(min(680, screen.width() - 24), min(520, screen.height() - 48))
+            report_layout = QVBoxLayout(report_dialog)
+            output = QPlainTextEdit(report)
+            output.setReadOnly(True)
+            output.setAccessibleName('Ответ Redmine со списком участников')
+            report_layout.addWidget(output)
+            button('Закрыть', report_dialog.accept, report_layout)
+            report_dialog.exec_()
+            report_dialog.deleteLater()
+
+        def show_memberships():
+            set_waiting(True, 'Загрузка участников Redmine…')
+
+            def loaded_memberships(report, error):
+                if not opened:
+                    return
+                set_waiting(False, error)
+                update_submit()
+                if report:
+                    show_report(report)
+
+            load_memberships(dialog, loaded_memberships)
 
         def update_submit():
             ready = bool(table.selected_plan())
@@ -5435,6 +5531,8 @@ class MainWindow(QMainWindow, Async):
             back.setEnabled(not waiting)
             close.setEnabled(not waiting)
             table.setEnabled(not waiting)
+            if diagnostics is not None:
+                diagnostics.setEnabled(not waiting)
             notice.setText(text)
 
         def edit_assignments(error=''):
@@ -5444,6 +5542,8 @@ class MainWindow(QMainWindow, Async):
             back.hide()
             analysis.show()
             table.show()
+            if diagnostics is not None:
+                diagnostics.show()
             submit.setText('Проверить задачи')
             set_waiting(False, error)
             update_submit()
@@ -5454,6 +5554,8 @@ class MainWindow(QMainWindow, Async):
                 return
             if error or plan is None:
                 edit_assignments(error)
+                if plan and plan.get('membership_report'):
+                    show_report(plan['membership_report'])
                 return
             reviewed = plan
             table.hide()
@@ -5461,6 +5563,8 @@ class MainWindow(QMainWindow, Async):
             details.setPlainText(kris_plan_text(plan))
             details.show()
             back.show()
+            if diagnostics is not None:
+                diagnostics.hide()
             submit.setText('Подтвердить создание')
             set_waiting(False, 'Проверьте список задач перед отправкой в Redmine.')
 
@@ -6237,12 +6341,15 @@ class MainWindow(QMainWindow, Async):
         return warnings
 
     def refresh_visible_section(self):
-        if self.summary_visible():
+        if self.summary_visible() and self.board_content.currentWidget() is self.pages:
             self.load_project_summary(foreground=True)
         else:
             self.refresh(foreground=True)
 
     def refresh_workspace(self):
+        if self.board_content.currentWidget() is self.board_loading_page:
+            self.refresh(foreground=True)
+            return
         if self.summary_visible():
             self.refresh_visible_section()
             return
