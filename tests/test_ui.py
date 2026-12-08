@@ -3291,10 +3291,10 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
             self.assertTrue(all(gap > 0 for gap in gaps))
             self.assertLessEqual(max(gaps) - min(gaps), 2)
 
-    def test_sppi_import_adds_revisions_of_a_linked_ti_excluded_by_release_filter(self):
+    def test_sppi_import_finds_revisions_by_parent_when_the_children_field_is_missing(self):
         from importlib.util import find_spec
         from types import SimpleNamespace
-        from unittest.mock import Mock
+        from unittest.mock import Mock, call
 
         if not find_spec('redminelib'):
             self.skipTest('python-redmine is optional')
@@ -3314,14 +3314,15 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
         field = {'id': 42, 'name': 'Приоритет реализации'}
         client.project.get.return_value.raw.return_value = {'issue_custom_fields': [field]}
         client.version.filter.return_value = [SimpleNamespace(id=20, name='2.0-218'), SimpleNamespace(id=21, name='2.0-219')]
-        client.issue.filter.return_value = []
         children = [dict(id=number, subject=f'Редакция к ТИ-1156р{number - 701}', status={'name': status},
                          project={'id': project_id}, parent={'id': 701}, tracker={'name': 'Редакция к ТИ'})
                     for number, status, project_id in ((702, 'Новая', 88), (703, 'Новая', 88),
-                                                        (704, 'ТИ закрыто', 88), (705, 'Новая', 99))]
+                                                        (704, 'ТИ закрыто', 88), (705, 'Новая', 99), (706, 'Новая', 88))]
+        children[-1]['parent'] = {'id': 800}
         records = {task['id']: task for task in children}
-        records[701] = {'id': 701, 'subject': 'ТИ-1156', 'project': {'id': 88}, 'status': {'name': 'Проект ТИ'},
-                        'custom_fields': [dict(field, value='21')], 'children': children}
+        records[701] = {'id': 701, 'subject': 'ТИ-1156', 'project': {'id': 88}, 'status': {'name': 'Согласование ТИ'},
+                        'custom_fields': [dict(field, value='21')]}
+        client.issue.filter.side_effect = [[], [SimpleNamespace(id=task['id'], raw=lambda task=task: task) for task in children]]
         client.issue.get.side_effect = lambda number, **_: SimpleNamespace(raw=lambda: records[number])
 
         with patch.object(window, 'redmine_project_id', return_value=88), \
@@ -3329,7 +3330,10 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
              patch.object(window, 'read_project_kris_progress', return_value=({}, [])):
             window.import_sppi_button.click()
             wait_for(lambda: not window.loading and not window.mutating and window.card_lists[0].count() == 3)
-        client.issue.filter.assert_called_once_with(project_id=88, status_id='*', subproject_id='!*', cf_42='20')
+        self.assertEqual(client.issue.filter.call_args_list, [
+            call(project_id=88, status_id='*', subproject_id='!*', cf_42='20'),
+            call(project_id=88, parent_id=701, status_id='*', subproject_id='!*'),
+        ])
         cards = {entry['issue_id']: entry for entry in self.store.redmine_tasks(board)}
         self.assertEqual(set(cards), {701, 702, 703})
         for number in (702, 703):

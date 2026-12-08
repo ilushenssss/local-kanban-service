@@ -6115,6 +6115,8 @@ class MainWindow(QMainWindow, Async):
                     target = fallback
                 elif task.get('source') == 'sppi' and references.get('parent_id'):
                     target = columns.get(task['column_id'], target)
+                elif parent := linked.get(references.get('parent_id')):
+                    target = columns.get(parent['column_id'], target)
             updates.append((issue_id, task.get('revision'), issue['title'], issue['status'], target,
                             issue['tracker_name'], issue['approvals'], references,
                             progress.get(issue_id, task.get('kris_progress'))))

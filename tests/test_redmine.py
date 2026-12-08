@@ -134,6 +134,30 @@ class RedmineTest(unittest.TestCase):
         ])
 
     @unittest.skipUnless(find_spec('redminelib'), 'python-redmine is optional')
+    def test_sppi_keeps_filtered_revisions_and_queries_the_project_of_a_linked_parent(self):
+        client = Mock()
+        field = {'id': 78, 'name': 'Приоритет реализации'}
+        client.project.get.return_value.raw.return_value = {'issue_custom_fields': [field]}
+        client.version.filter.return_value = [SimpleNamespace(id=1342, name='2.0-218')]
+        client.user.get.return_value.raw.return_value = {'firstname': 'Анна', 'lastname': 'Иванова'}
+        issues = {
+            1: {'project': {'id': 88}, 'status': {'name': 'Проект ТИ'}, 'children': []},
+            2: {'project': {'id': 88}, 'parent': {'id': 1}, 'status': {'name': 'Новая'},
+                'custom_fields': [dict(field, value=1342), {'name': 'Ответственный за выпуск ТИ', 'value': '42'}]},
+            3: {'project': {'id': 99}, 'status': {'name': 'Проект ТИ'}},
+            4: {'project': {'id': 99}, 'parent': {'id': 3}, 'status': {'name': 'Новая'}},
+        }
+        resources = {number: SimpleNamespace(id=number, raw=lambda data=data: data) for number, data in issues.items()}
+        client.issue.get.side_effect = lambda number, **_: resources[number]
+        client.issue.filter.side_effect = [[resources[2]], [resources[4]]]
+        rows = list(iter_sppi_issues(client, 88, '2.0-218', ['Анна Иванова'], linked_ids=(3,)))
+        self.assertEqual([(number, status) for number, _, status in rows], [(2, None), (3, None), (4, 'Проект ТИ')])
+        self.assertEqual(client.issue.filter.call_args_list, [
+            call(project_id=88, status_id='*', subproject_id='!*', cf_78='1342'),
+            call(project_id=99, parent_id=3, status_id='*', subproject_id='!*'),
+        ])
+
+    @unittest.skipUnless(find_spec('redminelib'), 'python-redmine is optional')
     def test_summary_receives_closed_and_unassigned_ti_for_the_release(self):
         client = Mock()
         client.version.get.return_value.name = '2.0-218 И-01'
@@ -227,6 +251,7 @@ class RedmineTest(unittest.TestCase):
         self.assertEqual(client.issue.filter.call_args_list, [
             call(project_id=88, status_id='*', limit=10),
             call(project_id=88, status_id='*', parent_id='!*'),
+            call(project_id=88, parent_id=4, status_id='*', subproject_id='!*'),
         ])
         self.assertEqual(client.user.get.call_args_list, [call(42), call(43)])
         self.assertEqual(client.version.get.call_args_list, [call(1342), call(1343)])
