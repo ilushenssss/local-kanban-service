@@ -34,7 +34,7 @@ from .html_export import export_work_boards, shared_html_path
 from .statistics import StatisticsPage
 from .project_summary import ProjectSummaryPage, creation_day, summarize_project
 from .uot import KINDS, UotBoard, UotTaskDialog, UotTimeline, uot_kind, uot_overdue
-from .ti_details import TiDiscussion, TiOverview, ti_page, ti_panel, ti_text
+from .ti_details import KrisPlanTable, TiDiscussion, TiOverview, ti_page, ti_panel, ti_text
 from .my_tasks import MyTasksPage
 from .board_views import BoardView, ProjectList, display_switch
 from .messenger import Messenger
@@ -5133,9 +5133,11 @@ class MainWindow(QMainWindow, Async):
                 message.setText('Анализ ТИ…')
 
                 def read(client, _rid, _statuses):
-                    project, _, _ = store.kris_creation_context(current['board_id'], current['issue_id'])
+                    context = store.kris_creation_context(current['board_id'], current['issue_id'], include_people=True)
+                    project = context['project']
                     result = redmine.read_kris_creation_preview(client, current['issue_id'])
                     result['project'] = project
+                    result['people'] = context['people']
                     result['assignees'], result['assignee_notes'] = {}, []
                     components = {point['component'] for point in result['points'] if point['component']}
                     if not result['fpo']:
@@ -5335,37 +5337,29 @@ class MainWindow(QMainWindow, Async):
     def show_kris_creation_preview(self, parent, issue_id, result):
         dialog = QDialog(parent)
         dialog.setWindowTitle(f'Анализ ТИ #{issue_id}')
-        dialog.resize(620, 480)
+        screen = parent.screen().availableGeometry()
+        dialog.resize(min(820, screen.width() - 24), min(560, screen.height() - 48))
         layout = QVBoxLayout(dialog)
         layout.addWidget(ti_text(result['title'] or f'ТИ #{issue_id}', 'Heading'))
-        report = QPlainTextEdit()
-        report.setReadOnly(True)
-        report.setAccessibleName('Результат анализа ТИ')
         points = result['points']
         attachments = sum(point['attachment'] for point in points)
         databases = sum(point['bd_piv'] for point in points)
-        plans = {}
-        for component, kinds in installation.KRIS_COMPONENT_TASKS.items():
-            people = result['assignees'].get(component, ('исполнитель не задан',) * len(kinds))
-            plans[component] = [f'{kind} — {person}' for kind, person in zip(kinds, people)]
-        total = sum(len(plans[point['component']]) for point in points if point['component'])
+        table = KrisPlanTable([point for point in points if point['component']], result['assignees'], result['people'])
         lines = [f'Проект TeamSync: {result["project"]}',
                  f'ФПО: {result["fpo"] or "не найдено"}',
                  f'Пунктов в содержании изменения: {len(points)}',
                  f'Пунктов с приложениями: {attachments}',
                  f'Пунктов с БД ПИВ: {databases}',
-                 f'Расчётное количество подзадач КРИС_ТИ: {total}']
+                 f'Расчётное количество подзадач КРИС_ТИ: {table.rowCount()}']
         if result['assignee_notes']:
             lines.extend(('', *result['assignee_notes']))
         if not result['has_content']:
             lines.extend(('', 'Поле «Содержание изменения» пустое или недоступно.'))
-        for point in points:
-            if point['component']:
-                labels = [word for flag, word in (('attachment', 'Приложение'), ('bd_piv', 'БД ПИВ'), ('sok', 'СОК'))
-                          if point[flag]]
-                lines.extend(('', ' · '.join(labels), point['text'], *plans[point['component']]))
-        report.setPlainText('\n'.join(lines))
-        layout.addWidget(report, 1)
+        layout.addWidget(ti_text('\n'.join(lines)))
+        layout.addWidget(table, 1)
+        if not table.rowCount():
+            table.hide()
+            layout.addStretch()
         actions = QHBoxLayout()
         actions.addStretch()
         button('Закрыть', dialog.accept, actions)
@@ -5378,10 +5372,11 @@ class MainWindow(QMainWindow, Async):
         board_id, ti_id = task['board_id'], task['issue_id']
 
         def create(client, rid, _statuses):
-            project, revision, known_parent = store.kris_creation_context(board_id, ti_id)
+            context = store.kris_creation_context(board_id, ti_id)
+            known_parent = context['parent_id']
             if parent_id and known_parent not in (None, parent_id):
                 raise ValueError('Связь с КРИС_ТИ изменилась. Откройте карточку ТИ заново.')
-            project_id = self.redmine_project_id(project)
+            project_id = self.redmine_project_id(context['project'])
             reservation = nullcontext() if parent_id else store.reserve_kris_parent(project_id, ti_id)
             with reservation:
                 root_id, created_id = redmine.create_kris_issue(client, project_id, ti_id, title,
@@ -5398,7 +5393,7 @@ class MainWindow(QMainWindow, Async):
                 except Exception:
                     return None, [f'{reference} Не удалось перечитать КРИС_ТИ. Обновите карточку ТИ.']
                 try:
-                    if store.save_kris_progress(board_id, ti_id, revision, progress, rid):
+                    if store.save_kris_progress(board_id, ti_id, context['revision'], progress, rid):
                         return (progress, created_id), []
                 except (OSError, sqlite3.Error, ValueError, Busy):
                     pass

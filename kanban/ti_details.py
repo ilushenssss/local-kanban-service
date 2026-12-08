@@ -1,17 +1,20 @@
+from collections import Counter, defaultdict
+from functools import partial
 import uuid
 
-from PyQt5.QtCore import QEvent, QRectF, Qt, QTimer
-from PyQt5.QtGui import QColor, QPainter, QTextTable
-from PyQt5.QtWidgets import QBoxLayout, QLabel, QPushButton, QScrollArea, QTextBrowser, QVBoxLayout, QWidget
+from PyQt5.QtCore import QEvent, QRectF, QSignalBlocker, Qt, QTimer
+from PyQt5.QtGui import QColor, QPainter, QStandardItem, QStandardItemModel, QTextTable
+from PyQt5.QtWidgets import (QBoxLayout, QComboBox, QHeaderView, QLabel, QPushButton, QScrollArea, QTableWidget,
+                             QTableWidgetItem, QTextBrowser, QVBoxLayout, QWidget)
 
-from . import redmine
+from . import installation, redmine
 from .avatars import avatar_resources
 from .messenger import message_context_menu, show_message_readers
 from .people import open_employee_profile
 from .presentation import comments_html, date_text
 from .store import AccessDenied
 from .theme import TOKENS
-from .widgets import MessageEdit
+from .widgets import FitComboBox, MessageEdit
 
 
 def ti_text(text, name=''):
@@ -33,6 +36,102 @@ def ti_panel(parent, title):
     layout.addWidget(ti_text(title, 'SectionTitle'))
     parent.addWidget(panel)
     return layout
+
+
+class KrisPlanAssignee(FitComboBox):
+    def wheelEvent(self, event):
+        event.ignore()
+
+
+class KrisPlanTable(QTableWidget):
+    def __init__(self, points, assignees, people):
+        count = sum(len(installation.KRIS_COMPONENT_TASKS[point['component']]) for point in points)
+        super().__init__(count, 3)
+        self.setObjectName('KrisPlanTable')
+        self.setAccessibleName('План подзадач КРИС_ТИ')
+        self.setHorizontalHeaderLabels(['Пункт изменения', 'Задача', 'Исполнитель'])
+        self.verticalHeader().hide()
+        self.verticalHeader().setDefaultSectionSize(38)
+        self.setEditTriggers(self.NoEditTriggers)
+        self.setWordWrap(True)
+        self.setAlternatingRowColors(True)
+        self.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
+        self.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeToContents)
+        self.setColumnWidth(2, 240)
+
+        model = QStandardItemModel(self)
+        model.appendRow(QStandardItem('Исполнитель не задан'))
+        names, logins, configured = defaultdict(set), {}, {}
+        name_counts = Counter(redmine.status_key(person['display_name']) for person in people)
+        for person in people:
+            name, login = person['display_name'], person['login']
+            index = model.rowCount()
+            names[redmine.status_key(name)].add(index)
+            if key := redmine.uot_name_key(name):
+                names[key].add(index)
+            logins[redmine.status_key(login)] = index
+            caption = f'{name} ({login})' if name_counts[redmine.status_key(name)] > 1 else name
+            item = QStandardItem(caption)
+            item.setData(person['id'], Qt.UserRole)
+            model.appendRow(item)
+
+        def find_assignee(name):
+            key = redmine.status_key(name)
+            if key in logins:
+                return logins[key]
+            matches = names.get(key) or names.get(redmine.uot_name_key(name))
+            if matches and len(matches) == 1:
+                return next(iter(matches))
+            if key not in configured:
+                configured[key] = model.rowCount()
+                model.appendRow(QStandardItem(f'{name} (из словаря)'))
+            return configured[key]
+
+        defaults = {component: tuple(find_assignee(person) for person in values) for component, values in assignees.items()}
+        self.assignments = defaultdict(list)
+        row = 0
+        for point in points:
+            component = point['component']
+            kinds = installation.KRIS_COMPONENT_TASKS[component]
+            self.setSpan(row, 0, len(kinds), 1)
+            caption = point['text'] if component == 'Приложение' else f'{component} · {point["text"]}'
+            item = QTableWidgetItem(caption)
+            item.setToolTip(caption)
+            self.setItem(row, 0, item)
+            for position, kind in enumerate(kinds):
+                self.setItem(row, 1, QTableWidgetItem(kind))
+                combo = KrisPlanAssignee()
+                combo.setObjectName('KrisPlanAssignee')
+                combo.setAccessibleName(f'{kind} · {point["text"]}')
+                combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+                combo.setModel(model)
+                combo.setCurrentIndex(defaults[component][position] if component in defaults else 0)
+                key = (component, kind if component == 'Приложение' else None)
+                self.assignments[key].append(combo)
+                combo.currentIndexChanged[int].connect(partial(self.set_assignment, key))
+                self.setCellWidget(row, 2, combo)
+                row += 1
+        self.update_duplicates()
+
+    def set_assignment(self, key, index):
+        for combo in self.assignments[key]:
+            with QSignalBlocker(combo):
+                combo.setCurrentIndex(index)
+        self.update_duplicates()
+
+    def update_duplicates(self):
+        counts = Counter(combos[0].currentIndex() for combos in self.assignments.values())
+        for combos in self.assignments.values():
+            index = combos[0].currentIndex()
+            duplicate = index > 0 and counts[index] > 1
+            description = 'Сотрудник выбран для нескольких назначений' if duplicate else ''
+            for combo in combos:
+                if combo.property('duplicate') != duplicate:
+                    combo.setProperty('duplicate', duplicate)
+                    combo.setAccessibleDescription(description)
+                    combo.setToolTip(description)
+                    combo.style().unpolish(combo)
+                    combo.style().polish(combo)
 
 
 def ti_page(tabs, title, content):

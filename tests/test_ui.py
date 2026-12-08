@@ -2684,6 +2684,7 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
         from importlib.util import find_spec
         from types import SimpleNamespace
         from unittest.mock import Mock, call
+        from PyQt5.QtWidgets import QLabel
 
         if not find_spec('redminelib'):
             self.skipTest('python-redmine is optional')
@@ -2693,6 +2694,8 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
         self.store.link_redmine_issue(board, 42, 'Новая ТИ', 'Проект ТИ', 'Проект ТИ')
         manager = Store(self.store.folder, 'colleague')
         self.store.set_role(manager.profile()['id'], 'manager')
+        designer = Store(self.store.folder, 'designer')
+        self.store.save_user('designer', 'Документов Иван', designer.profile()['id'])
 
         def open_workspace(store):
             with patch('kanban.ui.Store', return_value=store):
@@ -2740,29 +2743,47 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
 
         def inspect(dialog):
             if dialog.windowTitle() == 'Анализ ТИ #42':
-                report = dialog.findChild(QPlainTextEdit)
-                self.assertTrue(report.isReadOnly())
-                text = report.toPlainText()
+                table = dialog.findChild(QTableWidget, 'KrisPlanTable')
+                self.assertEqual(table.rowCount(), 18)
+                text = '\n'.join(label.text() for label in dialog.findChildren(QLabel))
                 self.assertIn('Проект TeamSync: Разработка', text)
                 self.assertIn('ФПО: КС РСО РЕЗ', text)
                 self.assertIn('Пунктов с приложениями: 5', text)
                 self.assertIn('Пунктов с БД ПИВ: 3', text)
                 self.assertIn('Расчётное количество подзадач КРИС_ТИ: 18', text)
-                self.assertIn('2. Заменить приложение для БД ПИВ.', text)
+                self.assertIn('2. Заменить приложение для БД ПИВ.', table.item(4, 0).text())
+                combos = [table.cellWidget(row, 2) for row in range(table.rowCount())]
                 if previews:
-                    plan = '\n'.join(['КРИС_ДОК_Р — Документов Иван', 'КРИС_ДОК_В — test-doc',
-                                      'КРИС_КОД_Р — developer', 'КРИС_КОД_В — reviewer'])
-                    self.assertEqual(text.count(plan), 2)
-                    db = '\n'.join(['КРИС_КОД_Р — database', 'КРИС_КОД_В — database'])
-                    self.assertEqual(text.count(db), 3)
-                    sok = '\n'.join(f'{kind} — sok-owner' for kind in ('КРИС_ДОК_Р', 'КРИС_ДОК_В',
-                                                                       'КРИС_КОД_Р', 'КРИС_КОД_В'))
-                    self.assertEqual(text.count(sok), 1)
-                    self.assertNotIn('КРИС_ДОК_Р — database', text)
-                    self.assertNotIn('7. Проверить СОК.', text)
+                    for start, roles, names in (
+                        (0, ['ДОК_Р', 'ДОК_В', 'КОД_Р', 'КОД_В'],
+                         ['Документов Иван', 'test-doc (из словаря)', 'developer (из словаря)', 'reviewer (из словаря)']),
+                        (4, ['КОД_Р', 'КОД_В'], ['database (из словаря)'] * 2),
+                        (6, ['ДОК_Р', 'ДОК_В', 'КОД_Р', 'КОД_В'], ['sok-owner (из словаря)'] * 4),
+                    ):
+                        self.assertEqual([table.item(start + offset, 1).text() for offset in range(len(roles))],
+                                         ['КРИС_' + role for role in roles])
+                        self.assertEqual([combo.currentText() for combo in combos[start:start + len(names)]], names)
+                    self.assertEqual(combos[0].currentData(), designer.profile()['id'])
+                    employee_option = combos[0].findText('another')
+                    self.assertGreater(employee_option, 0)
+                    combos[0].setCurrentIndex(employee_option)
+                    self.assertEqual(combos[12].currentIndex(), employee_option)
+                    self.assertFalse(any(combo.property('duplicate') for combo in combos))
+                    combos[1].setCurrentIndex(employee_option)
+                    self.assertEqual([row for row, combo in enumerate(combos) if combo.property('duplicate')],
+                                     [0, 1, 12, 13])
+                    combos[13].setCurrentIndex(0)
+                    self.assertEqual(combos[1].currentIndex(), 0)
+                    self.assertFalse(any(combo.property('duplicate') for combo in combos))
+                    combos[7].setCurrentIndex(combos[7].findText('colleague'))
+                    self.assertTrue(all(combo.currentText() == 'colleague' for combo in combos[6:10]))
+                    self.assertFalse(any(combo.property('duplicate') for combo in combos))
+                    combos[16].setCurrentIndex(employee_option)
+                    self.assertEqual([row for row, combo in enumerate(combos) if combo.property('duplicate')],
+                                     [0, 4, 5, 10, 11, 12, 16, 17])
                 else:
                     self.assertIn('Положите kris_assignees.json рядом с main.pyw.', text)
-                    self.assertEqual(text.count('исполнитель не задан'), 18)
+                    self.assertTrue(all(combo.currentIndex() == 0 for combo in combos))
                 client.issue.create.assert_not_called()
                 self.assertIsNone(self.store.redmine_tasks(board)[0]['kris_progress'])
                 previews.append(True)

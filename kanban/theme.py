@@ -258,6 +258,7 @@ QComboBox#KrisApprovalStatus::drop-down { width: 21px; }
 QComboBox#KrisApprovalStatus[tone="green"]:enabled { color: %(green_text)s; background: %(green_surface)s; }
 QComboBox#KrisApprovalStatus[tone="yellow"]:enabled { color: %(yellow_text)s; background: %(yellow_surface)s; }
 QComboBox#KrisApprovalStatus:focus { border-color: %(accent)s; }
+QComboBox#KrisPlanAssignee[duplicate="true"] { color: %(red_text)s; background: %(red_surface)s; border-color: %(red_text)s; }
 QPushButton#KrisDueDate { margin: 4px 2px; padding: 4px 3px; font-size: 12px; }
 QTabWidget::pane { border: none; }
 QTabBar::tab { padding: 10px 16px; min-width: 76px; min-height: 22px; font-weight: 600; color: %(muted)s; border-bottom: 2px solid transparent; }

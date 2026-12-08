@@ -2149,14 +2149,18 @@ class Store:
             raise ValueError('Карточка ТИ изменилась. Откройте её заново.')
         return row
 
-    def kris_creation_context(self, board_id, issue_id):
+    def kris_creation_context(self, board_id, issue_id, *, include_people=False):
         with self.connection() as c:
             c.execute('BEGIN')
             self.require(c, 'sync_integrations', board_id)
             row = self.ti_editable_link_in(c, board_id, issue_id)
             name = c.execute('SELECT name FROM boards WHERE id=?', (board_id,)).fetchone()[0]
             parent_id = (json.loads(row['kris_progress']) or {}).get('parent_id')
-            return name.partition(' / ')[0], row['revision'], parent_id
+            result = {'project': name.partition(' / ')[0], 'revision': row['revision'], 'parent_id': parent_id}
+            if include_people:
+                result['people'] = [dict(user) for user in c.execute('''SELECT id,login,display_name FROM users
+                    WHERE restricted=0 ORDER BY display_name COLLATE NOCASE,login''')]
+            return result
 
     @contextlib.contextmanager
     def reserve_kris_parent(self, project_id, issue_id):

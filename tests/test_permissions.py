@@ -30,14 +30,20 @@ class PermissionsTest(unittest.TestCase):
         self.admin.link_redmine_issue(board, 42, 'ТИ', 'Проект ТИ', 'Проект ТИ')
         with self.assertRaises(AccessDenied):
             self.employee.kris_creation_context(board, 42)
-        self.assertEqual(self.manager.kris_creation_context(board, 42), ('Проект', 1, None))
-        self.assertEqual(self.admin.kris_creation_context(board, 42), ('Проект', 1, None))
+        expected = {'project': 'Проект', 'revision': 1, 'parent_id': None}
+        self.assertEqual(self.manager.kris_creation_context(board, 42), expected)
+        self.assertEqual(self.admin.kris_creation_context(board, 42), expected)
+        plan = self.manager.kris_creation_context(board, 42, include_people=True)
+        self.assertIn({'id': self.eid, 'login': 'employee', 'display_name': 'Сотрудник'}, plan['people'])
+        self.admin.set_user_restricted(self.eid, True)
+        plan = self.manager.kris_creation_context(board, 42, include_people=True)
+        self.assertNotIn(self.eid, {person['id'] for person in plan['people']})
         with self.manager.reserve_kris_parent(49, 42):
             with self.assertRaisesRegex(ValueError, 'уже создаёт'):
                 with self.admin.reserve_kris_parent(49, 42):
                     self.fail('Duplicate KRIS TI creation was allowed')
         with self.admin.reserve_kris_parent(49, 42):
-            self.assertEqual(self.admin.kris_creation_context(board, 42), ('Проект', 1, None))
+            self.assertEqual(self.admin.kris_creation_context(board, 42), expected)
 
     def test_ti_approval_requires_external_edit_rights_and_an_active_card(self):
         board = self.manager.board_action('Проект / Версия', column_names=['ТИ открыто'])
