@@ -7,6 +7,10 @@ import tempfile
 from .bugzilla import BugzillaEmployees
 
 
+KRIS_ASSIGNEE_FILE = 'kris_assignees.json'
+KRIS_TASK_TYPES = ('КРИС_ДОК_Р', 'КРИС_ДОК_В', 'КРИС_КОД_Р', 'КРИС_КОД_В')
+
+
 def load_folder(base):
     path = base / 'teamsync-settings.json'
     if not path.exists():
@@ -82,6 +86,37 @@ def load_kris_status_keywords(base):
     if not isinstance(entries, dict) or not entries or any(not keyword.strip() for keyword in entries):
         raise ValueError('В kris_statuses.json нужен непустой словарь с фрагментами названий в ключах.')
     return tuple(entries)
+
+
+def load_kris_assignees(base, project, fpo):
+    def fpo_key(name):
+        key = ' '.join(name.casefold().split())
+        return key[4:] if key.startswith('фпо ') else key
+
+    try:
+        projects = json.loads((base / KRIS_ASSIGNEE_FILE).read_text(encoding='utf-8-sig'))
+    except FileNotFoundError:
+        raise ValueError(f'Положите {KRIS_ASSIGNEE_FILE} рядом с main.pyw.') from None
+    except (OSError, ValueError):
+        raise ValueError(f'Не удалось прочитать {KRIS_ASSIGNEE_FILE}. Проверьте файл и его формат.') from None
+    if not isinstance(projects, dict):
+        raise ValueError(f'В {KRIS_ASSIGNEE_FILE} ожидается словарь проектов TeamSync.')
+    if project not in projects:
+        raise ValueError(f'В {KRIS_ASSIGNEE_FILE} нет проекта «{project}».')
+    systems = projects[project]
+    if not isinstance(systems, dict):
+        raise ValueError(f'Для проекта «{project}» укажите словарь ФПО и списков исполнителей.')
+    key = fpo_key(fpo)
+    matches = [assignees for name, assignees in systems.items() if fpo_key(name) == key]
+    if not matches:
+        raise ValueError(f'Для ФПО «{fpo}» проекта «{project}» исполнители не настроены.')
+    if len(matches) > 1:
+        raise ValueError(f'В проекте «{project}» несколько записей для ФПО «{fpo}».')
+    assignees = matches[0]
+    if (not isinstance(assignees, list) or len(assignees) != len(KRIS_TASK_TYPES)
+            or any(not isinstance(person, str) or not person.strip() for person in assignees)):
+        raise ValueError(f'Для ФПО «{fpo}» проекта «{project}» нужен список из четырёх имён или логинов.')
+    return tuple(person.strip() for person in assignees)
 
 
 def save_folder(base, folder):

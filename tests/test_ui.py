@@ -2730,6 +2730,8 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
         client.issue.create.side_effect = add_issue
         inspected = []
         previews = []
+        base = Path(self.tmp.name)
+        config = base / 'kris_assignees.json'
         titles = ['Карточка согласования', 'Проверить комплект', 'Согласовать изменения']
         requested = iter([None, *titles])
 
@@ -2738,11 +2740,19 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
                 report = dialog.findChild(QPlainTextEdit)
                 self.assertTrue(report.isReadOnly())
                 text = report.toPlainText()
+                self.assertIn('Проект TeamSync: Разработка', text)
                 self.assertIn('ФПО: КС РСО РЕЗ', text)
                 self.assertIn('Пунктов с приложениями: 2', text)
                 self.assertIn('Пунктов с БД ПИВ: 1', text)
                 self.assertIn('Расчётное количество подзадач КРИС_ТИ: 8', text)
                 self.assertIn('2. Заменить приложение для БД ПИВ.', text)
+                if previews:
+                    plan = '\n'.join(['КРИС_ДОК_Р — Документов Иван', 'КРИС_ДОК_В — test-doc',
+                                      'КРИС_КОД_Р — developer', 'КРИС_КОД_В — reviewer'])
+                    self.assertEqual(text.count(plan), 2)
+                else:
+                    self.assertIn('Положите kris_assignees.json рядом с main.pyw.', text)
+                    self.assertEqual(text.count('исполнитель не задан'), 8)
                 client.issue.create.assert_not_called()
                 self.assertIsNone(self.store.redmine_tasks(board)[0]['kris_progress'])
                 previews.append(True)
@@ -2770,6 +2780,11 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
             self.assertTrue(table.isHidden())
             create.click()
             wait_for(lambda: previews)
+            config.write_text('''{"Разработка": {
+                "КС РСО": ["a", "b", "c", "d"],
+                "КС РСО РЕЗ": ["Документов Иван", "test-doc", "developer", "reviewer"]}}''', encoding='utf-8')
+            create.click()
+            wait_for(lambda: len(previews) == 2)
             manual = next(action for button in dialog.findChildren(QPushButton) if button.menu()
                           for action in button.menu().actions() if action.text() == 'Создать КРИС_ТИ вручную…')
             manual.trigger()
@@ -2786,7 +2801,8 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
             return QDialog.Accepted
 
         task = {'board_id': board, 'redmine_id': 42}
-        with patch.object(window, 'redmine_project_id', return_value=49) as project_id, patch.object(QDialog, 'exec_', new=inspect):
+        with patch.object(window, 'redmine_project_id', return_value=49) as project_id, \
+             patch.object(window, 'redmine_config_base', return_value=base), patch.object(QDialog, 'exec_', new=inspect):
             window.show_redmine_task(task)
             wait_for(lambda: inspected and not window.loading and not window.mutating)
         self.assertEqual(project_id.call_args_list, [call('Разработка')] * 3)

@@ -5133,8 +5133,16 @@ class MainWindow(QMainWindow, Async):
                 message.setText('Анализ ТИ…')
 
                 def read(client, _rid, _statuses):
-                    store.kris_creation_context(current['board_id'], current['issue_id'])
-                    return redmine.read_kris_creation_preview(client, current['issue_id']), []
+                    project, _, _ = store.kris_creation_context(current['board_id'], current['issue_id'])
+                    result = redmine.read_kris_creation_preview(client, current['issue_id'])
+                    result['project'] = project
+                    if result['fpo'] and any(point['attachment'] for point in result['points']):
+                        try:
+                            result['assignees'] = installation.load_kris_assignees(self.redmine_config_base(), project,
+                                                                                  result['fpo'])
+                        except ValueError as error:
+                            result['assignee_note'] = str(error)
+                    return result, []
 
                 def loaded(result, error):
                     if not dialog_open or self.access_restricted:
@@ -5325,17 +5333,24 @@ class MainWindow(QMainWindow, Async):
         points = result['points']
         attachments = sum(point['attachment'] for point in points)
         databases = sum(point['bd_piv'] for point in points)
-        lines = [f'ФПО: {result["fpo"] or "не найдено"}',
+        assignees = result.get('assignees') or ('исполнитель не задан',) * len(installation.KRIS_TASK_TYPES)
+        plan = [f'{kind} — {person}' for kind, person in zip(installation.KRIS_TASK_TYPES, assignees)]
+        lines = [f'Проект TeamSync: {result["project"]}',
+                 f'ФПО: {result["fpo"] or "не найдено"}',
                  f'Пунктов в содержании изменения: {len(points)}',
                  f'Пунктов с приложениями: {attachments}',
                  f'Пунктов с БД ПИВ: {databases}',
-                 f'Расчётное количество подзадач КРИС_ТИ: {attachments * 4}']
+                 f'Расчётное количество подзадач КРИС_ТИ: {attachments * len(plan)}']
+        if result.get('assignee_note'):
+            lines.extend(('', result['assignee_note']))
         if not result['has_content']:
             lines.extend(('', 'Поле «Содержание изменения» пустое или недоступно.'))
         for point in points:
             labels = [word for flag, word in (('attachment', 'Приложение'), ('bd_piv', 'БД ПИВ')) if point[flag]]
             if labels:
                 lines.extend(('', ' · '.join(labels), point['text']))
+                if point['attachment']:
+                    lines.extend(plan)
         report.setPlainText('\n'.join(lines))
         layout.addWidget(report, 1)
         actions = QHBoxLayout()
