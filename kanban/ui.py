@@ -6068,10 +6068,12 @@ class MainWindow(QMainWindow, Async):
                 self.sppi_card_saved.emit(board_id)
 
         summary = {}
+        linked_ids = tuple(issue_id for issue_id, task in linked.items()
+                           if not task['archived'] and not redmine.ti_is_closed(task['status']))
         candidates = redmine.iter_sppi_issues(
             client, source_id, board_name, employees, summary=summary,
             on_issue=(lambda message: self.sppi_progress.emit(board_id, message)) if publish else None,
-            on_fallback=errors.append)
+            on_fallback=errors.append, linked_ids=linked_ids)
         try:
             for issue_id, data, parent_status in candidates:
                 save(issue_id, parent_status, data=data)

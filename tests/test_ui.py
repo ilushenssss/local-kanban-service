@@ -3291,6 +3291,52 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
             self.assertTrue(all(gap > 0 for gap in gaps))
             self.assertLessEqual(max(gaps) - min(gaps), 2)
 
+    def test_sppi_import_adds_revisions_of_a_linked_ti_excluded_by_release_filter(self):
+        from importlib.util import find_spec
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+
+        if not find_spec('redminelib'):
+            self.skipTest('python-redmine is optional')
+        url = 'https://redmine.example.test'
+        self.store.set_redmine_settings(url, {})
+        board = self.store.board_action('Проект / 2.0-218', column_names=['Проект ТИ'])
+        self.store.set_redmine_sppi_project(board, 'СППИ')
+        self.store.link_redmine_issue(board, 701, 'ТИ-1156', 'Проект ТИ', 'Проект ТИ')
+        with patch('kanban.ui.Store', return_value=self.store):
+            window = MainWindow(str(self.store.folder))
+            self.windows.append(window)
+            window.show()
+            wait_for(lambda: not window.loading and board in window.board_items)
+        window.select_tree_board(window.board_items[board], 0)
+        wait_for(lambda: not window.loading and window.project_sections_board == board)
+        client = window.redmine_client = Mock()
+        field = {'id': 42, 'name': 'Приоритет реализации'}
+        client.project.get.return_value.raw.return_value = {'issue_custom_fields': [field]}
+        client.version.filter.return_value = [SimpleNamespace(id=20, name='2.0-218'), SimpleNamespace(id=21, name='2.0-219')]
+        client.issue.filter.return_value = []
+        children = [dict(id=number, subject=f'Редакция к ТИ-1156р{number - 701}', status={'name': status},
+                         project={'id': project_id}, parent={'id': 701}, tracker={'name': 'Редакция к ТИ'})
+                    for number, status, project_id in ((702, 'Новая', 88), (703, 'Новая', 88),
+                                                        (704, 'ТИ закрыто', 88), (705, 'Новая', 99))]
+        records = {task['id']: task for task in children}
+        records[701] = {'id': 701, 'subject': 'ТИ-1156', 'project': {'id': 88}, 'status': {'name': 'Проект ТИ'},
+                        'custom_fields': [dict(field, value='21')], 'children': children}
+        client.issue.get.side_effect = lambda number, **_: SimpleNamespace(raw=lambda: records[number])
+
+        with patch.object(window, 'redmine_project_id', return_value=88), \
+             patch('kanban.installation.load_redmine_employees', return_value=['Иванова Анна']), \
+             patch.object(window, 'read_project_kris_progress', return_value=({}, [])):
+            window.import_sppi_button.click()
+            wait_for(lambda: not window.loading and not window.mutating and window.card_lists[0].count() == 3)
+        client.issue.filter.assert_called_once_with(project_id=88, status_id='*', subproject_id='!*', cf_42='20')
+        cards = {entry['issue_id']: entry for entry in self.store.redmine_tasks(board)}
+        self.assertEqual(set(cards), {701, 702, 703})
+        for number in (702, 703):
+            self.assertEqual(cards[number]['issue_references']['parent_id'], 701)
+            self.assertEqual(cards[number]['status'], 'Новая')
+            self.assertEqual(cards[number]['column_id'], cards[701]['column_id'])
+
     def test_current_work_refreshes_linked_ti_and_imports_sppi_with_separate_buttons(self):
         from threading import Event
         from PyQt5.QtWidgets import QInputDialog
@@ -3337,7 +3383,7 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
         scan_lines = ['#{} · Ответственный: Анна Иванова · Версия: 2.0-218 И-01'.format(issue_id)
                       for issue_id in range(115, 120)]
 
-        def scan(client, project_id, board_name, employees, *, on_issue, summary, on_fallback):
+        def scan(client, project_id, board_name, employees, *, on_issue, summary, on_fallback, linked_ids):
             for line in scan_lines:
                 on_issue(line)
             yield 119, {'subject': 'ТИ из СППИ'}, None

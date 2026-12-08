@@ -1,6 +1,7 @@
 """Redmine access through the current TeamSync session."""
 from datetime import date
 from html import unescape
+from itertools import chain
 import re
 from urllib.parse import urlsplit
 
@@ -212,10 +213,11 @@ def sppi_family(client, root, prefetched):
     """Yield full Redmine tasks and their parent IDs, starting at the root."""
     from redminelib.exceptions import ForbiddenError, ResourceNotFoundError
 
-    root_id = root.id
+    linked_root = isinstance(root, int)
+    root_id = root if linked_root else root.id
     try:
         full_root = prefetched.get(root_id) or client.issue.get(root_id, include='children')
-        data = dict(root.raw(), **full_root.raw())
+        data = full_root.raw() if linked_root else dict(root.raw(), **full_root.raw())
     except (ForbiddenError, ResourceNotFoundError):
         return
     yield root_id, data, None
@@ -323,13 +325,14 @@ def read_person(client, user_id):
         return {}
 
 
-def iter_sppi_issues(client, project_id, board, employees, *, on_issue=None, summary=None, on_fallback=None):
+def iter_sppi_issues(client, project_id, board, employees, *, on_issue=None, summary=None, on_fallback=None,
+                    linked_ids=()):
     from redminelib.exceptions import AuthError
 
     board_key = status_key(board)
     employee_keys = {status_key(name) for name in employees}
     people, versions = {}, {}
-    if not board_key or (not employee_keys and summary is None):
+    if not board_key or (not employee_keys and summary is None and not linked_ids):
         return
     try:
         prefetched = {}
@@ -342,22 +345,30 @@ def iter_sppi_issues(client, project_id, board, employees, *, on_issue=None, sum
                 on_fallback(reason + ' Выполнен поиск по всему проекту СППИ.')
             roots = client.issue.filter(project_id=project_id, status_id='*', parent_id='!*')
         matching = set()
-        for issue in roots:
-            if unfiltered and issue.raw().get('parent'):
+        for issue in chain(roots, linked_ids):
+            linked_root = isinstance(issue, int)
+            if linked_root and issue in matching:
+                continue
+            if not linked_root and unfiltered and issue.raw().get('parent'):
                 continue
             family_statuses = {}
             summary_family = set()
             for issue_id, data, parent_id in sppi_family(client, issue, prefetched):
                 status = (data.get('status') or {}).get('name') or ''
-                if summary is not None:
+                if linked_root or summary is not None:
                     source = (data.get('project') or {}).get('id')
                     if source is not None and source != project_id:
+                        if linked_root and parent_id is None:
+                            break
                         continue
                 parent_status = family_statuses.get(parent_id)
                 if parent_status is not None:
                     family_statuses[issue_id] = parent_status
                 closed = ti_is_closed(status)
-                if issue_id in matching or (closed and summary is None):
+                if issue_id in matching:
+                    family_statuses[issue_id] = parent_status if parent_status is not None else status
+                    continue
+                if closed and summary is None:
                     continue
                 fields = custom_field_values(data)
                 responsible = list(resource_ids(fields.get('ответственный за выпуск ти')))
@@ -382,7 +393,7 @@ def iter_sppi_issues(client, project_id, board, employees, *, on_issue=None, sum
                     names = ', '.join(version_labels) or '—'
                     on_issue('#{} · Ответственный: {} · Версия: {}'.format(issue_id, owners, names))
                 own_match = release_matches and any(people[user_id][1] for user_id in responsible)
-                if parent_status is not None or own_match:
+                if parent_status is not None or own_match or (linked_root and parent_id is None):
                     matching.add(issue_id)
                     family_statuses[issue_id] = status if parent_status is None else parent_status
                     yield issue_id, data, parent_status
