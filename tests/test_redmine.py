@@ -14,6 +14,28 @@ from kanban.redmine import (APPROVAL_COLORS, department_approvals, issue_referen
 
 
 class RedmineTest(unittest.TestCase):
+    def test_save_kris_assignees_merges_unrelated_projects_and_rejects_stale_edits(self):
+        from kanban.installation import save_kris_assignee_project
+
+        with TemporaryDirectory() as folder:
+            base = Path(folder)
+            self.assertIsNone(load_kris_assignee_project(base, 'Разработка', allow_missing=True))
+            before = {'КС РСО': ['a', 'b', 'c', 'd']}
+            save_kris_assignee_project(base, 'Разработка', None, before)
+            other = {'СОК': 'Иван (#78)'}
+            save_kris_assignee_project(base, 'Другой проект', None, other)
+            revised = {'КС РСО': ['Анна (#49)', 'b', 'c', 'd']}
+            save_kris_assignee_project(base, 'Разработка', before, revised)
+            self.assertEqual(load_kris_assignee_project(base, 'Разработка'), revised)
+            self.assertEqual(load_kris_assignee_project(base, 'Другой проект'), other)
+            with self.assertRaisesRegex(ValueError, 'изменились'):
+                save_kris_assignee_project(base, 'Разработка', before, {})
+            path = base / 'kris_assignees.json'
+            path.write_text('{broken', encoding='utf-8')
+            with self.assertRaisesRegex(ValueError, 'формат'):
+                save_kris_assignee_project(base, 'Разработка', None, {})
+            self.assertEqual(path.read_text(encoding='utf-8'), '{broken')
+
     def test_kris_assignees_use_project_and_full_fpo_and_validate_the_list(self):
         with TemporaryDirectory() as folder:
             base = Path(folder)

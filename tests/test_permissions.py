@@ -45,6 +45,16 @@ class PermissionsTest(unittest.TestCase):
         with self.admin.reserve_kris_parent(49, 42):
             self.assertEqual(self.admin.kris_creation_context(board, 42), expected)
 
+    def test_kris_project_settings_require_management_and_an_active_project(self):
+        project = 'Разработка'
+        self.manager.board_action(f'{project} / Версия')
+        self.admin.require_kris_project_settings(project)
+        self.manager.require_kris_project_settings(project)
+        with self.assertRaises(AccessDenied):
+            self.employee.require_kris_project_settings(project)
+        with self.assertRaises(AccessDenied):
+            self.admin.require_kris_project_settings('Доска менеджера')
+
     def test_ti_approval_requires_external_edit_rights_and_an_active_card(self):
         board = self.manager.board_action('Проект / Версия', column_names=['ТИ открыто'])
         self.admin.set_board_access(board, [self.eid], self.mid, task_editors=[self.eid])

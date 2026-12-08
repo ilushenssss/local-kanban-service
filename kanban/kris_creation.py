@@ -108,6 +108,11 @@ def membership_report(project_id, members, groups):
     return '\n'.join(lines).rstrip()
 
 
+def assignee_reference_id(value):
+    match = re.fullmatch(r'#([0-9]+)|.+ \(#([0-9]+)\)', value.strip())
+    return int(match[1] or match[2]) if match else None
+
+
 def assignee_ids(client, project_id, people):
     from redminelib.exceptions import ForbiddenError, ResourceNotFoundError
 
@@ -121,9 +126,13 @@ def assignee_ids(client, project_id, people):
     loaded_logins = False
     result = {}
     for name, original_login in people:
+        reference = assignee_reference_id(original_login) or assignee_reference_id(name)
+        if reference in members:
+            result[name, original_login] = reference
+            continue
         by_name = {uid for uid, keys in member_names.items() if keys & names(name)}
         login = redmine.status_key(original_login)
-        if login and len(by_name) != 1 and not loaded_logins:
+        if not reference and login and len(by_name) != 1 and not loaded_logins:
             for uid in members:
                 if logins[uid]:
                     continue
@@ -133,7 +142,7 @@ def assignee_ids(client, project_id, people):
                     pass
             loaded_logins = True
         by_login = {uid for uid, value in logins.items() if login and value == login}
-        match = by_login or by_name
+        match = set() if reference else by_login or by_name
         if len(match) != 1:
             def describe(ids):
                 return ', '.join(f'#{uid} {members[uid].get("name", "")!r}' for uid in sorted(ids)) or 'нет'
@@ -141,6 +150,8 @@ def assignee_ids(client, project_id, people):
             report = (f'Выбранный исполнитель: {name!r}\nЛогин для сравнения: {original_login!r}\n'
                       f'Совпадения по имени: {describe(by_name)}\nСовпадения по логину: {describe(by_login)}\n\n'
                       + membership_report(project_id, members, groups))
+            if reference:
+                report = f'Redmine не вернул участника #{reference}.\n\n' + report
             raise AssigneeMatchError(
                 f'В проекте КРИС_ТИ не удалось однозначно определить исполнителя «{name or login}».', report)
         result[name, original_login] = next(iter(match))

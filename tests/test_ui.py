@@ -2934,6 +2934,77 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
         self.assertEqual([(row['tracker'], row['employee_id'], row['login']) for row in selected[1]],
                          [('КРИС_КОД_Р', 42, 'petrov'), ('КРИС_КОД_В', 42, 'petrov')])
 
+    def test_project_context_menu_edits_fpo_using_the_projects_redmine_members(self):
+        from importlib.util import find_spec
+        import json
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from PyQt5.QtWidgets import QMenu
+        from kanban.kris_assignees_dialog import KrisAssigneesDialog
+
+        if not find_spec('redminelib'):
+            self.skipTest('python-redmine is optional')
+        base = Path(self.tmp.name)
+        path = base / 'kris_assignees.json'
+        (base / 'all_project.json').write_text('{"Разработка": 73}', encoding='utf-8')
+        before = {'Разработка': {'КС РСО': ['Иван Петров', 'legacy', 'Иван Петров', 'legacy'], 'СОК': 'legacy'},
+                  'Другой проект': {'БД ПИВ': 'оставить'}}
+        path.write_text(json.dumps(before, ensure_ascii=False), encoding='utf-8')
+        board = self.store.board_action('Разработка / Версия')
+        self.store.set_redmine_settings('https://redmine.example.test', {})
+        with patch('kanban.ui.Store', return_value=self.store):
+            window = MainWindow(str(self.store.folder))
+        self.windows.append(window)
+        window.show()
+        wait_for(lambda: not window.loading and board in window.board_items)
+        client = window.redmine_client = Mock()
+        client.project_membership.filter.return_value = [
+            SimpleNamespace(raw=lambda: {'user': {'id': 42, 'name': 'Петров Иван'}}),
+            SimpleNamespace(raw=lambda: {'user': {'id': 43, 'name': 'Анна Орлова'}}),
+            SimpleNamespace(raw=lambda: {'group': {'id': 44, 'name': 'Группа'}})]
+        finished = []
+
+        def menu_opened(menu, _position):
+            action, = menu.actions()
+            self.assertEqual(action.text(), 'ФПО')
+            action.trigger()
+
+        def edit(dialog):
+            table = dialog.table
+            rows = {table.item(row, 0).text(): row for row in range(table.rowCount())}
+            self.assertEqual(set(rows), {'КС РСО', 'БД ПИВ', 'СОК'})
+            self.assertEqual(table.cellWidget(rows['КС РСО'], 1).currentData(), 'Петров Иван (#42)')
+            self.assertEqual(table.cellWidget(rows['КС РСО'], 2).currentData(), 'legacy')
+            self.assertEqual(table.columnSpan(rows['БД ПИВ'], 1), 4)
+            self.assertEqual(table.columnSpan(rows['СОК'], 1), 4)
+            with patch.object(QInputDialog, 'getText', return_value=('ФПО  КС РСО', True)):
+                dialog.add_fpo.click()
+            self.assertEqual(table.rowCount(), 3)
+            with patch.object(QInputDialog, 'getText', return_value=('Навигация', True)):
+                dialog.add_fpo.click()
+            self.assertEqual(table.rowCount(), 4)
+            for row, columns in ((rows['БД ПИВ'], [1]), (3, range(1, 5))):
+                for column in columns:
+                    combo = table.cellWidget(row, column)
+                    self.assertEqual(combo.count(), 3)
+                    combo.setCurrentIndex(combo.findData('Анна Орлова (#43)'))
+            dialog.save_button.click()
+            wait_for(lambda: dialog.result() == QDialog.Accepted)
+            finished.append(True)
+            return dialog.result()
+
+        node = window.board_items[board].parent()
+        point = window.board_tree.visualItemRect(node).center()
+        with patch.object(window, 'redmine_config_base', return_value=base), \
+                patch.object(QMenu, 'exec_', new=menu_opened), patch.object(KrisAssigneesDialog, 'exec_', new=edit):
+            window.board_tree.customContextMenuRequested.emit(point)
+            wait_for(lambda: bool(finished))
+        client.project_membership.filter.assert_called_once_with(project_id=73)
+        stored = json.loads(path.read_text(encoding='utf-8'))
+        self.assertEqual(stored['Другой проект'], before['Другой проект'])
+        self.assertEqual(stored['Разработка'], dict(before['Разработка'], **{
+            'БД ПИВ': 'Анна Орлова (#43)', 'Навигация': ['Анна Орлова (#43)'] * 4}))
+
     def test_submitted_kris_plan_updates_the_ti_card(self):
         from importlib.util import find_spec
         from types import SimpleNamespace

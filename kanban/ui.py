@@ -35,6 +35,7 @@ from .statistics import StatisticsPage
 from .project_summary import ProjectSummaryPage, creation_day, summarize_project
 from .uot import KINDS, UotBoard, UotTaskDialog, UotTimeline, uot_kind, uot_overdue
 from .ti_details import KrisPlanTable, TiDiscussion, TiOverview, kris_plan_text, ti_page, ti_panel, ti_text
+from .kris_assignees_dialog import KrisAssigneesDialog
 from .my_tasks import MyTasksPage
 from .board_views import BoardView, ProjectList, display_switch
 from .messenger import Messenger
@@ -1611,6 +1612,8 @@ class MainWindow(QMainWindow, Async):
         self.create_project_item = None
         self.board_tree.itemClicked.connect(self.select_tree_board)
         self.board_tree.itemActivated.connect(self.select_tree_board)
+        self.board_tree.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.board_tree.customContextMenuRequested.connect(self.project_context_menu)
         side.addWidget(self.board_tree, 1)
         self.create_board_button = button('Создать доску', lambda: self.create_board(), side, 'quiet')
         self.create_board_button.setToolTip('Создать доску в доступной папке')
@@ -3647,6 +3650,60 @@ class MainWindow(QMainWindow, Async):
         self.apply_menu_permissions(menu)
         menu.exec_(self.sidebar.mapToGlobal(self.sidebar.rect().center()))
 
+    def project_context_menu(self, point):
+        item = self.board_tree.itemAt(point)
+        if (item is None or item.data(0, Qt.UserRole + 1) != 'project'
+                or not self.permissions.get('sync_integrations')):
+            return
+        menu = QMenu(self.board_tree)
+        project = item.text(0)
+        menu.addAction('ФПО', lambda: self.open_kris_assignees(project))
+        menu.exec_(self.board_tree.viewport().mapToGlobal(point))
+        menu.deleteLater()
+
+    def open_kris_assignees(self, project):
+        if self.store is None or self.access_restricted or not self.permissions.get('sync_integrations'):
+            return
+        store, base = self.store, self.redmine_config_base()
+
+        def read(client, _rid, _statuses):
+            store.require_kris_project_settings(project)
+            project_id = installation.load_redmine_project_id(base, project)
+            systems = installation.load_kris_assignee_project(base, project, allow_missing=True)
+            members, _groups = kris_creation.project_members(client, project_id)
+            return (project_id, systems, members), []
+
+        def loaded(result, error):
+            if self.store is not store or self.access_restricted:
+                return
+            if error or result is None:
+                self.status.setText(error or 'Не удалось загрузить ФПО.')
+                return
+            project_id, systems, members = result
+
+            def save(revised, completed):
+                def write():
+                    with store.exclusive():
+                        store.require_kris_project_settings(project)
+                        if installation.load_redmine_project_id(base, project) != project_id:
+                            raise ValueError('Проект КРИС_ТИ изменился. Откройте таблицу ФПО заново.')
+                        installation.save_kris_assignee_project(base, project, systems, revised)
+
+                def saved(_result, failure):
+                    if not sip.isdeleted(dialog):
+                        completed(error_text(failure) if failure else '')
+                    if failure is None:
+                        self.status.setText('Исполнители ФПО сохранены.')
+
+                self.work_with_loading(write, saved, 'Сохранение исполнителей ФПО…', owner=dialog)
+
+            dialog = KrisAssigneesDialog(project, project_id, systems, members, save, self)
+            dialog.exec_()
+            dialog.deleteLater()
+
+        self.redmine_operation(read, 'ФПО загружены', completed=loaded, refresh_board=False,
+                               busy_message='Загрузка ФПО и участников Redmine…')
+
     def collapse_sidebar(self):
         collapsed = self.sidebar.width() > 100
         self.sidebar.setFixedWidth(64 if collapsed else 240)
@@ -4247,6 +4304,7 @@ class MainWindow(QMainWindow, Async):
             elif separator:
                 if project not in groups:
                     groups[project] = QTreeWidgetItem(projects, [project])
+                    groups[project].setData(0, Qt.UserRole + 1, 'project')
                     groups[project].setExpanded(True)
                     groups[project].setToolTip(0, project)
                     groups[project].setIcon(0, symbol_icon('folder', color=NAVIGATION['nav_text']))

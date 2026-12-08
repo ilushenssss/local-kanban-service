@@ -2152,6 +2152,14 @@ class Store:
             raise ValueError('Карточка ТИ изменилась. Откройте её заново.')
         return row
 
+    def require_kris_project_settings(self, project):
+        with self.connection() as c:
+            c.execute('BEGIN')
+            self.require(c, 'sync_integrations')
+            if not c.execute("""SELECT 1 FROM boards WHERE archived=0 AND personal=0 AND instr(name, ' / ')>1
+                                AND substr(name, 1, instr(name, ' / ')-1)=? LIMIT 1""", (project,)).fetchone():
+                raise AccessDenied('Проект TeamSync больше недоступен.')
+
     def kris_creation_context(self, board_id, issue_id, *, include_people=False):
         with self.connection() as c:
             c.execute('BEGIN')

@@ -170,6 +170,15 @@ class KrisCreationTest(unittest.TestCase):
         self.assertIn('GET /projects/49/memberships.json', caught.exception.report)
         self.assertIn('403', caught.exception.report)
 
+    def test_explicit_redmine_id_selects_the_right_member_even_when_names_match(self):
+        self.client.project_membership.filter.return_value = [
+            self.resource({'user': {'id': uid, 'name': 'Пётр Иванов'}}) for uid in (82, 91)]
+        person = 'Пётр Иванов (#91)', 'Пётр Иванов (#91)'
+        self.assertEqual(kris_creation.assignee_ids(self.client, 49, [person]), {person: 91})
+        with self.assertRaises(kris_creation.AssigneeMatchError) as caught:
+            kris_creation.assignee_ids(self.client, 49, [('Пётр Иванов (#92)', 'Пётр Иванов (#92)')])
+        self.assertIn('Redmine не вернул участника #92', caught.exception.report)
+
     def test_saves_fields_after_creation_when_redmine_ignores_them_in_post(self):
         def create_without_fields(**fields):
             return self.add_issue(**dict(fields, custom_fields=[]))

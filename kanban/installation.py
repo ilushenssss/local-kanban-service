@@ -89,16 +89,25 @@ def load_kris_status_keywords(base):
     return tuple(entries)
 
 
-def load_kris_assignee_project(base, project):
+def _read_kris_assignee_projects(base, *, allow_missing=False):
     try:
         projects = json.loads((base / KRIS_ASSIGNEE_FILE).read_text(encoding='utf-8-sig'))
     except FileNotFoundError:
+        if allow_missing:
+            return {}
         raise ValueError(f'Положите {KRIS_ASSIGNEE_FILE} рядом с main.pyw.') from None
     except (OSError, ValueError):
         raise ValueError(f'Не удалось прочитать {KRIS_ASSIGNEE_FILE}. Проверьте файл и его формат.') from None
     if not isinstance(projects, dict):
         raise ValueError(f'В {KRIS_ASSIGNEE_FILE} ожидается словарь проектов TeamSync.')
+    return projects
+
+
+def load_kris_assignee_project(base, project, *, allow_missing=False):
+    projects = _read_kris_assignee_projects(base, allow_missing=allow_missing)
     if project not in projects:
+        if allow_missing:
+            return None
         raise ValueError(f'В {KRIS_ASSIGNEE_FILE} нет проекта «{project}».')
     systems = projects[project]
     if not isinstance(systems, dict):
@@ -106,15 +115,27 @@ def load_kris_assignee_project(base, project):
     return systems
 
 
-def kris_assignees_for(systems, project, fpo, component):
-    def key(name):
-        normalized = ' '.join(name.casefold().split())
-        return normalized[4:] if normalized.startswith('фпо ') else normalized
+def save_kris_assignee_project(base, project, before, systems):
+    projects = _read_kris_assignee_projects(base, allow_missing=True)
+    if projects.get(project) != before or (before is None and project in projects):
+        raise ValueError(f'Настройки проекта «{project}» изменились. Откройте таблицу ФПО заново.')
+    projects[project] = systems
+    try:
+        _write_json(base, KRIS_ASSIGNEE_FILE, projects)
+    except OSError:
+        raise ValueError(f'Не удалось сохранить {KRIS_ASSIGNEE_FILE}. Проверьте права на запись в папку TeamSync.') from None
 
+
+def kris_assignee_key(name):
+    normalized = ' '.join(name.casefold().split())
+    return normalized[4:] if normalized.startswith('фпо ') else normalized
+
+
+def kris_assignees_for(systems, project, fpo, component):
     ordinary = component == 'Приложение'
     name = fpo if ordinary else component
     label = f'ФПО «{name}»' if ordinary else f'«{name}»'
-    matches = [assignees for entry, assignees in systems.items() if key(entry) == key(name)]
+    matches = [assignees for entry, assignees in systems.items() if kris_assignee_key(entry) == kris_assignee_key(name)]
     if not matches:
         raise ValueError(f'Для {label} проекта «{project}» исполнители не настроены.')
     if len(matches) > 1:
@@ -131,12 +152,17 @@ def kris_assignees_for(systems, project, fpo, component):
 
 
 def save_folder(base, folder):
+    _write_json(base, 'teamsync-settings.json', {'folder': str(folder)})
+
+
+def _write_json(base, filename, data):
     path = None
     try:
         with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=base, delete=False) as file:
             path = Path(file.name)
-            json.dump({'folder': str(folder)}, file, ensure_ascii=False)
-        os.replace(str(path), str(base / 'teamsync-settings.json'))
+            json.dump(data, file, ensure_ascii=False, indent=2)
+            file.write('\n')
+        os.replace(str(path), str(base / filename))
     finally:
         if path is not None:
             path.unlink(missing_ok=True)
