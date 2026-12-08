@@ -2,7 +2,7 @@ from collections import Counter, defaultdict
 from functools import partial
 import uuid
 
-from PyQt5.QtCore import QEvent, QRectF, QSignalBlocker, Qt, QTimer
+from PyQt5.QtCore import QEvent, QRectF, QSignalBlocker, Qt, QTimer, pyqtSignal
 from PyQt5.QtGui import QColor, QPainter, QStandardItem, QStandardItemModel, QTextTable
 from PyQt5.QtWidgets import (QBoxLayout, QComboBox, QHeaderView, QLabel, QPushButton, QScrollArea, QTableWidget,
                              QTableWidgetItem, QTextBrowser, QVBoxLayout, QWidget)
@@ -44,6 +44,8 @@ class KrisPlanAssignee(FitComboBox):
 
 
 class KrisPlanTable(QTableWidget):
+    assignments_changed = pyqtSignal()
+
     def __init__(self, points, assignees, people):
         count = sum(len(installation.KRIS_COMPONENT_TASKS[point['component']]) for point in points)
         super().__init__(count, 3)
@@ -73,6 +75,7 @@ class KrisPlanTable(QTableWidget):
             caption = f'{name} ({login})' if name_counts[redmine.status_key(name)] > 1 else name
             item = QStandardItem(caption)
             item.setData(person['id'], Qt.UserRole)
+            item.setData((name, login), Qt.UserRole + 1)
             model.appendRow(item)
 
         def find_assignee(name):
@@ -84,13 +87,16 @@ class KrisPlanTable(QTableWidget):
                 return next(iter(matches))
             if key not in configured:
                 configured[key] = model.rowCount()
-                model.appendRow(QStandardItem(f'{name} (из словаря)'))
+                item = QStandardItem(f'{name} (из словаря)')
+                item.setData((name, name), Qt.UserRole + 1)
+                model.appendRow(item)
             return configured[key]
 
         defaults = {component: tuple(find_assignee(person) for person in values) for component, values in assignees.items()}
         self.assignments = defaultdict(list)
+        self.plan = []
         row = 0
-        for point in points:
+        for number, point in enumerate(points, 1):
             component = point['component']
             kinds = installation.KRIS_COMPONENT_TASKS[component]
             self.setSpan(row, 0, len(kinds), 1)
@@ -110,14 +116,27 @@ class KrisPlanTable(QTableWidget):
                 self.assignments[key].append(combo)
                 combo.currentIndexChanged[int].connect(partial(self.set_assignment, key))
                 self.setCellWidget(row, 2, combo)
+                self.plan.append((number, component, kind, combo))
                 row += 1
         self.update_duplicates()
+
+    def selected_plan(self):
+        rows = []
+        for point, component, tracker, combo in self.plan:
+            selected = combo.currentData(Qt.UserRole + 1)
+            if selected is None:
+                return []
+            name, login = selected
+            rows.append(dict(point=point, component=component, tracker=tracker, name=name, login=login,
+                             employee_id=combo.currentData()))
+        return rows
 
     def set_assignment(self, key, index):
         for combo in self.assignments[key]:
             with QSignalBlocker(combo):
                 combo.setCurrentIndex(index)
         self.update_duplicates()
+        self.assignments_changed.emit()
 
     def update_duplicates(self):
         counts = Counter(combos[0].currentIndex() for combos in self.assignments.values())

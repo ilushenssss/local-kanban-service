@@ -2859,6 +2859,97 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
             employee.show_redmine_task(task)
             wait_for(lambda: len(inspected) == 2)
 
+    def test_kris_plan_submits_the_selected_employees_and_keeps_choices_on_error(self):
+        from PyQt5.QtWidgets import QLabel, QWidget
+
+        selected = []
+        result = {'title': 'Корректировка ФПО', 'project': 'Разработка', 'fpo': 'ФПО',
+                  'points': [{'component': 'БД ПИВ', 'text': '1. БД ПИВ', 'attachment': False, 'bd_piv': True}],
+                  'assignees': {}, 'assignee_notes': [], 'has_content': True,
+                  'people': [{'id': 42, 'login': 'petrov', 'display_name': 'Пётр Петров'}]}
+
+        def submit_plan(owner, rows, points, completed):
+            self.assertIsInstance(owner, QDialog)
+            self.assertEqual(points, result['points'])
+            selected.append(rows)
+            completed('Redmine не подтвердил запрос.' if len(selected) == 1 else '')
+
+        def inspect(dialog):
+            table = dialog.findChild(QTableWidget, 'KrisPlanTable')
+            submit = next(button for button in dialog.findChildren(QPushButton) if button.text() == 'Создать в Redmine')
+            self.assertFalse(submit.isEnabled())
+            combo = table.cellWidget(0, 2)
+            combo.setCurrentIndex(combo.findText('Пётр Петров'))
+            self.assertTrue(submit.isEnabled())
+            submit.click()
+            self.assertTrue(submit.isEnabled())
+            self.assertIn('Redmine не подтвердил запрос.', [label.text() for label in dialog.findChildren(QLabel)])
+            submit.click()
+            return dialog.result()
+
+        parent = QWidget()
+        with patch.object(QDialog, 'exec_', new=inspect):
+            MainWindow.show_kris_creation_preview(None, parent, 85, result, submit_plan)
+        self.assertEqual(selected[0], selected[1])
+        self.assertEqual([(row['tracker'], row['employee_id'], row['login']) for row in selected[1]],
+                         [('КРИС_КОД_Р', 42, 'petrov'), ('КРИС_КОД_В', 42, 'petrov')])
+
+    def test_submitted_kris_plan_updates_the_ti_card(self):
+        from importlib.util import find_spec
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+
+        if not find_spec('redminelib'):
+            self.skipTest('python-redmine is optional')
+        board = self.store.board_action('Разработка / 2.0-218', column_names=['Проект ТИ'])
+        self.store.set_redmine_settings('https://redmine.example.test', {})
+        self.store.link_redmine_issue(board, 42, 'Новая ТИ', 'Проект ТИ', 'Проект ТИ')
+        with patch('kanban.ui.Store', return_value=self.store):
+            window = MainWindow(str(self.store.folder))
+            self.windows.append(window)
+            window.show()
+            wait_for(lambda: not window.loading and board in window.board_items)
+        window.select_tree_board(window.board_items[board], 0)
+        wait_for(lambda: not window.loading and window.project_sections_board == board)
+        client = window.redmine_client = Mock()
+        source = {'subject': 'Корректировка ФПО КС РСО в части настроек', 'custom_fields': [
+            {'name': 'Содержание изменения', 'value': '1. Обновить БД ПИВ.'}]}
+        parent = {'subject': 'ТИ-0028', 'custom_fields': [{'name': 'Расположение ТИ', 'value': '#42'}],
+                  'children': [{'id': 73, 'subject': 'ТИ-0028 п.1 Код', 'status': {'name': 'Новая'},
+                                'assigned_to': None, 'due_date': None}]}
+        client.issue.get.side_effect = lambda number, **_: SimpleNamespace(raw=lambda: source if number == 42 else parent)
+        shown = []
+
+        def inspect(dialog):
+            if dialog.windowTitle() == 'Анализ ТИ #42':
+                plan = dialog.findChild(QTableWidget, 'KrisPlanTable')
+                combo = plan.cellWidget(0, 2)
+                combo.setCurrentIndex(combo.findText('designer'))
+                next(button for button in dialog.findChildren(QPushButton) if button.text() == 'Создать в Redmine').click()
+                wait_for(lambda: dialog.result() == QDialog.Accepted)
+                return dialog.result()
+            dialog.show()
+            tabs = dialog.findChild(QTabWidget, 'TiDetailTabs')
+            tabs.setCurrentIndex(1)
+            next(button for button in tabs.widget(1).findChildren(QPushButton)
+                 if button.text() == 'Создать КРИС_ТИ').click()
+            table = tabs.widget(1).findChild(QTableWidget, 'KrisApprovalTable')
+            wait_for(lambda: table.rowCount() == 1)
+            self.assertEqual(table.item(0, 0).text(), 'п.1 Код')
+            shown.append(True)
+            return QDialog.Accepted
+
+        with patch.object(window, 'redmine_project_id', return_value=49), \
+                patch('kanban.kris_creation.create_plan', return_value=(72, 1, '')) as create_plan, \
+                patch.object(QDialog, 'exec_', new=inspect):
+            window.show_redmine_task({'board_id': board, 'redmine_id': 42})
+            wait_for(lambda: shown and not window.loading and not window.mutating)
+        self.assertEqual(create_plan.call_args.args[1:4], (49, '2.0-218', 42))
+        rows = create_plan.call_args.args[5]
+        self.assertEqual([(row['tracker'], row['login']) for row in rows],
+                         [('КРИС_КОД_Р', 'designer'), ('КРИС_КОД_В', 'designer')])
+        self.assertEqual(self.store.redmine_tasks(board)[0]['kris_progress']['parent_id'], 72)
+
     def test_checked_kris_subtasks_receive_shared_status_and_date(self):
         from importlib.util import find_spec
         from types import SimpleNamespace

@@ -646,9 +646,16 @@ def read_kris_creation_preview(client, issue_id):
 
 
 def kris_ti_ids(issue):
-    return {number for field in issue.get('custom_fields') or []
-            if status_key(field.get('name') or '') == TI_LOCATION_FIELD
-            for number in re.findall(r'[0-9]+', str(field.get('value') or ''))}
+    numbers = set()
+    for field in issue.get('custom_fields') or []:
+        if status_key(field.get('name') or '') != TI_LOCATION_FIELD:
+            continue
+        value = re.split(r'^\s*SVN\s*-', str(field.get('value') or ''), flags=re.MULTILINE | re.IGNORECASE)[0]
+        links = re.findall(r'(?:/issues/|#)\s*([0-9]+)\b', value)
+        if not links:
+            links = re.findall(r'[0-9]+', value)
+        numbers.update(links)
+    return numbers
 
 
 def find_kris_issues(client, issue_ids, project_id, *, cache=None):

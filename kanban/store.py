@@ -2158,6 +2158,7 @@ class Store:
             parent_id = (json.loads(row['kris_progress']) or {}).get('parent_id')
             result = {'project': name.partition(' / ')[0], 'revision': row['revision'], 'parent_id': parent_id}
             if include_people:
+                result['board_name'] = name.partition(' / ')[2]
                 result['people'] = [dict(user) for user in c.execute('''SELECT id,login,display_name FROM users
                     WHERE restricted=0 ORDER BY display_name COLLATE NOCASE,login''')]
             return result
