@@ -434,6 +434,44 @@ class RedmineTest(unittest.TestCase):
         self.assertIsNone(progress[43])
 
     @unittest.skipUnless(find_spec('redminelib'), 'python-redmine is optional')
+    def test_kris_preview_counts_points_once_and_extracts_the_full_fpo_name(self):
+        client = Mock()
+        client.issue.get.return_value.raw.return_value = {
+            'subject': 'корректировка ФПО КС РСО РЕЗ в части настройки',
+            'description': 'Приложение вне поля',
+            'custom_fields': [{'name': 'Содержание изменения', 'value': (
+                '1. Заменить прил. 1 и приложение 2.\n'
+                '   Дополнить тем же приложением инструкцию для БД ПИВ.\n'
+                '2) Исправить приложение 3.\n'
+                '3. Обновить БД\u00a0ПИВ.\n'
+                '4. Проверить переприложение файла.')}]}
+        result = redmine.read_kris_creation_preview(client, 42)
+        self.assertEqual(result['fpo'], 'КС РСО РЕЗ')
+        self.assertEqual([(point['attachment'], point['bd_piv']) for point in result['points']],
+                         [(True, True), (True, False), (False, True), (False, False)])
+        self.assertIn('Дополнить тем же приложением', result['points'][0]['text'])
+        client.issue.get.assert_called_once_with(42)
+        client.issue.create.assert_not_called()
+
+    @unittest.skipUnless(find_spec('redminelib'), 'python-redmine is optional')
+    def test_kris_preview_reads_only_the_named_section_and_handles_empty_fields(self):
+        client = Mock()
+        issue = {'subject': 'Корректировка ФПО КС РСО в части настройки',
+                 'description': 'h2. Содержание изменения\n'
+                                '<ol><li>Заменить <b>приложение</b>&nbsp;1</li><li>Обновить БД ПИВ</li></ol>\n'
+                                'h2. Причина изменения\n1. Заменить прил. 2'}
+        client.issue.get.return_value.raw.return_value = issue
+        result = redmine.read_kris_creation_preview(client, 42)
+        self.assertEqual(result['fpo'], 'КС РСО')
+        self.assertEqual([(point['attachment'], point['bd_piv']) for point in result['points']],
+                         [(True, False), (False, True)])
+        issue.update(subject='Уточнить настройки', description='Причина изменения: заменить прил. 2')
+        result = redmine.read_kris_creation_preview(client, 42)
+        self.assertFalse(result['has_content'])
+        self.assertEqual(result['fpo'], '')
+        self.assertEqual(result['points'], [])
+
+    @unittest.skipUnless(find_spec('redminelib'), 'python-redmine is optional')
     def test_kris_creation_reuses_existing_root_and_validates_parents(self):
         client = Mock()
         root = {'project': {'id': 49}, 'status': {'name': 'Закрыто'},

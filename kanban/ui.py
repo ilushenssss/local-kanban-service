@@ -4696,6 +4696,7 @@ class MainWindow(QMainWindow, Async):
             parent_id = (progress or {}).get('parent_id')
             subtasks = (progress or {}).get('subtasks') or []
             kris_create = None
+            kris_manual = None
             drafts = {}
             checked = set()
             shared = {}
@@ -4727,6 +4728,8 @@ class MainWindow(QMainWindow, Async):
                 update_kris_selection()
                 if kris_create is not None:
                     kris_create.setEnabled(not busy and bool(card_redmine_url))
+                if kris_manual is not None:
+                    kris_manual.setEnabled(not busy and bool(card_redmine_url))
 
             def update_kris_selection():
                 kris_save.setEnabled(table.isEnabled() and bool(drafts or (checked and shared)))
@@ -5118,10 +5121,30 @@ class MainWindow(QMainWindow, Async):
                         subtasks = progress['subtasks']
                         overview.set_progress(progress)
                         render_subtasks()
+                        update_ti_actions()
                         notice = f'Создана задача #{new_id}.' if new_id else f'Найдена КРИС_ТИ #{parent_id}.'
                     finished('\n'.join(filter(None, (notice, error))))
 
                 if not self.create_ti_kris(dialog, current, parent_id, title, created):
+                    finished(self.status.text())
+
+            def preview_kris():
+                set_busy(True)
+                message.setText('Анализ ТИ…')
+
+                def read(client, _rid, _statuses):
+                    store.kris_creation_context(current['board_id'], current['issue_id'])
+                    return redmine.read_kris_creation_preview(client, current['issue_id']), []
+
+                def loaded(result, error):
+                    if not dialog_open or self.access_restricted:
+                        return
+                    finished(error)
+                    if result is not None:
+                        self.show_kris_creation_preview(dialog, current['issue_id'], result)
+
+                if not self.redmine_operation(read, 'Анализ ТИ выполнен', completed=loaded, owner=dialog,
+                                              refresh_board=False, busy_message='Анализ ТИ…'):
                     finished(self.status.text())
 
             subtask_page = QWidget()
@@ -5139,7 +5162,7 @@ class MainWindow(QMainWindow, Async):
             toolbar.addWidget(active_only)
             toolbar.addStretch()
             if self.permissions.get('sync_integrations', False) and not current['archived']:
-                kris_create = button('Создать КРИС_ТИ', create_kris, toolbar, 'primary')
+                kris_create = button('Создать КРИС_ТИ', lambda: create_kris() if parent_id else preview_kris(), toolbar, 'primary')
                 if not card_redmine_url:
                     kris_create.setToolTip('Адрес Redmine не настроен')
             subtask_panel.addLayout(toolbar)
@@ -5219,13 +5242,18 @@ class MainWindow(QMainWindow, Async):
             remove = menu.addAction('Убрать с доски', lambda: self.unlink_redmine_task(current, dialog))
             archive = menu.addAction('Восстановить' if current['archived'] else 'Архивировать',
                                      lambda: self.archive_ti(current, dialog))
+            if kris_create is not None:
+                kris_manual = menu.addAction('Создать КРИС_ТИ вручную…', create_kris)
+                kris_manual.setEnabled(bool(card_redmine_url))
             actions.setMenu(menu)
             window_bar.insertWidget(1, actions)
 
             def update_ti_actions():
                 remove.setVisible(self.can_unlink_redmine_task(current))
                 archive.setVisible(self.can_archive_ti(current))
-                actions.setVisible(remove.isVisible() or archive.isVisible())
+                if kris_manual is not None:
+                    kris_manual.setVisible(not parent_id)
+                actions.setVisible(remove.isVisible() or archive.isVisible() or bool(kris_manual and kris_manual.isVisible()))
 
             update_ti_actions()
             footer = QHBoxLayout()
@@ -5284,6 +5312,38 @@ class MainWindow(QMainWindow, Async):
 
         return self.redmine_operation(apply, 'Согласование ЦЗ сохранено', completed=completed,
                                       busy_message='Сохранение согласования ЦЗ…', owner=dialog)
+
+    def show_kris_creation_preview(self, parent, issue_id, result):
+        dialog = QDialog(parent)
+        dialog.setWindowTitle(f'Анализ ТИ #{issue_id}')
+        dialog.resize(620, 480)
+        layout = QVBoxLayout(dialog)
+        layout.addWidget(ti_text(result['title'] or f'ТИ #{issue_id}', 'Heading'))
+        report = QPlainTextEdit()
+        report.setReadOnly(True)
+        report.setAccessibleName('Результат анализа ТИ')
+        points = result['points']
+        attachments = sum(point['attachment'] for point in points)
+        databases = sum(point['bd_piv'] for point in points)
+        lines = [f'ФПО: {result["fpo"] or "не найдено"}',
+                 f'Пунктов в содержании изменения: {len(points)}',
+                 f'Пунктов с приложениями: {attachments}',
+                 f'Пунктов с БД ПИВ: {databases}',
+                 f'Расчётное количество подзадач КРИС_ТИ: {attachments * 4}']
+        if not result['has_content']:
+            lines.extend(('', 'Поле «Содержание изменения» пустое или недоступно.'))
+        for point in points:
+            labels = [word for flag, word in (('attachment', 'Приложение'), ('bd_piv', 'БД ПИВ')) if point[flag]]
+            if labels:
+                lines.extend(('', ' · '.join(labels), point['text']))
+        report.setPlainText('\n'.join(lines))
+        layout.addWidget(report, 1)
+        actions = QHBoxLayout()
+        actions.addStretch()
+        button('Закрыть', dialog.accept, actions)
+        layout.addLayout(actions)
+        dialog.exec_()
+        dialog.deleteLater()
 
     def create_ti_kris(self, dialog, task, parent_id, title, completed):
         store = self.store

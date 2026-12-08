@@ -576,6 +576,65 @@ def read_uot_issues(client, project_id):
 
 TI_LOCATION_FIELD = 'расположение ти'
 KRIS_TITLE_LIMIT = 255
+KRIS_CHANGE_FIELD = 'содержание изменения'
+KRIS_CHANGE_POINT = re.compile(r'^\s*(?:(?:п\.\s*)?(?:\(\d+(?:\.\d+)*\)|\d+(?:\.\d+)*[.)]|\d+(?:\.\d+)+)'
+                               r'|[-–—•]|[#*]+)(?=\s|$)', re.IGNORECASE)
+KRIS_ATTACHMENT = re.compile(r'\bприл\.|\bприложен[а-яё]*\b', re.IGNORECASE)
+KRIS_BD_PIV = re.compile(r'\bБД\s+ПИВ\b', re.IGNORECASE)
+KRIS_FPO = re.compile(r'\bФПО\s+(.+?)(?=\s+в\s+части\b|[,:;]|$)', re.IGNORECASE)
+
+
+def kris_change_content(issue):
+    value = custom_field_values(issue).get(KRIS_CHANGE_FIELD)
+    if isinstance(value, str) and value.strip():
+        return value
+    description = issue.get('description') or ''
+    heading = re.search(r'^\s*(?:h[1-6]\.\s+|#{1,6}\s+)?\*{0,2}Содержание изменения\*{0,2}[ \t]*[:.]?[ \t]*',
+                        description, re.IGNORECASE | re.MULTILINE)
+    if heading is None:
+        return ''
+    return re.split(r'^\s*(?:h[1-6]\.\s+|#{2,6}\s+\S|\*{0,2}(?:Основание(?: для открытия ТИ)?|'
+                    r'Причина изменения|Примечание)\*{0,2}[ \t]*:)', description[heading.end():],
+                    maxsplit=1, flags=re.IGNORECASE | re.MULTILINE)[0]
+
+
+def kris_change_points(text):
+    text = re.sub(r'<li\b[^>]*>', '\n- ', text, flags=re.IGNORECASE)
+    text = re.sub(r'<br\s*/?>|</li>', '\n', text, flags=re.IGNORECASE)
+    text = re.sub(r'</(?:p|div)>', '\n\n', text, flags=re.IGNORECASE)
+    text = unescape(re.sub(r'</?(?:p|div|ul|ol|strong|em|span|b|i|a)\b[^>]*>', '', text, flags=re.IGNORECASE))
+    lines = text.splitlines()
+    groups = []
+    if any(KRIS_CHANGE_POINT.match(line) for line in lines):
+        for line in lines:
+            if KRIS_CHANGE_POINT.match(line):
+                groups.append([line])
+            elif groups:
+                groups[-1].append(line)
+        points = (' '.join(' '.join(group).split()) for group in groups)
+    else:
+        points = (' '.join(paragraph.split()) for paragraph in re.split(r'\n[ \t]*\n', '\n'.join(lines)))
+    return [{'text': point, 'attachment': bool(KRIS_ATTACHMENT.search(point)), 'bd_piv': bool(KRIS_BD_PIV.search(point))}
+            for point in points if point]
+
+
+def read_kris_creation_preview(client, issue_id):
+    from redminelib.exceptions import AuthError, ForbiddenError, ResourceNotFoundError
+
+    try:
+        issue = client.issue.get(issue_id).raw()
+    except AuthError:
+        raise RedmineAuthError('Сеанс Redmine недействителен. Войдите заново.') from None
+    except (ForbiddenError, ResourceNotFoundError):
+        raise RedmineError(f'ТИ #{issue_id} не найдена или недоступна в Redmine.') from None
+    except Exception:
+        raise RedmineError(f'Не удалось загрузить ТИ #{issue_id} из Redmine.') from None
+
+    title = ' '.join((issue.get('subject') or '').split())
+    match = KRIS_FPO.search(title)
+    content = kris_change_content(issue)
+    return {'title': title, 'fpo': match[1].strip() if match else '', 'has_content': bool(content.strip()),
+            'points': kris_change_points(content)}
 
 
 def kris_ti_ids(issue):

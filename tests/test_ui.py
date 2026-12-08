@@ -2709,7 +2709,10 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
         records = {}
         client.issue.filter.return_value = []
         client.project.get.return_value.raw.return_value = {'issue_custom_fields': [{'id': 12, 'name': 'Расположение ТИ'}]}
-        client.issue.get.side_effect = lambda number, **_: SimpleNamespace(raw=lambda: records[number])
+        source = {'subject': 'Корректировка ФПО КС РСО РЕЗ в части настройки',
+                  'custom_fields': [{'name': 'Содержание изменения',
+                                     'value': '1. Обновить прил. 1.\n2. Заменить приложение для БД ПИВ.'}]}
+        client.issue.get.side_effect = lambda number, **_: SimpleNamespace(raw=lambda: source if number == 42 else records[number])
 
         def add_issue(**fields):
             number = 72 + len(records)
@@ -2726,10 +2729,24 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
 
         client.issue.create.side_effect = add_issue
         inspected = []
+        previews = []
         titles = ['Карточка согласования', 'Проверить комплект', 'Согласовать изменения']
         requested = iter([None, *titles])
 
         def inspect(dialog):
+            if dialog.windowTitle() == 'Анализ ТИ #42':
+                report = dialog.findChild(QPlainTextEdit)
+                self.assertTrue(report.isReadOnly())
+                text = report.toPlainText()
+                self.assertIn('ФПО: КС РСО РЕЗ', text)
+                self.assertIn('Пунктов с приложениями: 2', text)
+                self.assertIn('Пунктов с БД ПИВ: 1', text)
+                self.assertIn('Расчётное количество подзадач КРИС_ТИ: 8', text)
+                self.assertIn('2. Заменить приложение для БД ПИВ.', text)
+                client.issue.create.assert_not_called()
+                self.assertIsNone(self.store.redmine_tasks(board)[0]['kris_progress'])
+                previews.append(True)
+                return QDialog.Accepted
             if dialog.windowTitle() in ('Создать КРИС_ТИ', 'Добавить подзадачу'):
                 name = dialog.findChild(QLineEdit)
                 submit = next(button for button in dialog.findChildren(QPushButton) if button.text() == 'Создать')
@@ -2752,8 +2769,12 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
             table = tabs.widget(1).findChild(QTableWidget, 'KrisApprovalTable')
             self.assertTrue(table.isHidden())
             create.click()
+            wait_for(lambda: previews)
+            manual = next(action for button in dialog.findChildren(QPushButton) if button.menu()
+                          for action in button.menu().actions() if action.text() == 'Создать КРИС_ТИ вручную…')
+            manual.trigger()
             client.issue.create.assert_not_called()
-            create.click()
+            manual.trigger()
             wait_for(lambda: create.text() == 'Добавить подзадачу' and create.isEnabled())
             self.assertEqual(self.store.redmine_tasks(board)[0]['kris_progress']['parent_id'], 72)
             for count in (1, 2):
