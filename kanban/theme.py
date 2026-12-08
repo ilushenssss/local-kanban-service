@@ -147,6 +147,7 @@ QLabel#TiProgressScore { font-size: 18px; }
 QLabel#TiPersonInitials { background: %(selection)s; color: %(selected_text)s; border-radius: 17px; font-weight: 600; }
 QTabBar#TiDetailTabBar { font-weight: 600; }
 QTabBar#TiDetailTabBar::tab { padding: 8px 12px; min-width: 32px; min-height: 22px; }
+QTabBar#WorkspaceSettingsTabs::tab { padding: 8px 10px; min-width: 20px; min-height: 22px; }
 QWidget#ColumnPanel { background: %(column)s; border: 1px solid %(border)s; border-radius: 9px; }
 QWidget#ColumnPanel QLabel { background: transparent; border: none; }
 QLabel#ColumnTitle { padding: 4px 3px; border-radius: 5px; color: %(text)s; font-size: 13px; }

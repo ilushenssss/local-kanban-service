@@ -131,6 +131,7 @@ class Notifications(QObject):
         menu.aboutToShow.connect(lambda: action.setChecked(self.enabled()))
         menu.aboutToShow.connect(lambda: background.setChecked(self.background()))
         menu.aboutToShow.connect(lambda: spelling.setChecked(spell_engine().enabled()))
+        return (action, private, tasks), spelling, background
 
     def activated(self, reason):
         if reason in (QSystemTrayIcon.Trigger, QSystemTrayIcon.DoubleClick):

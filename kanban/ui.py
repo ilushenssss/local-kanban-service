@@ -1498,7 +1498,7 @@ class MainWindow(QMainWindow, Async):
             try:
                 self.folder = installation.load_folder(installation_base)
             except (OSError, ValueError, KeyError, TypeError):
-                self.installation_error = 'Не удалось прочитать настройки установки. Откройте «Настройки → Подключение…».'
+                self.installation_error = 'Не удалось прочитать настройки установки. Откройте «Настройки → Интеграции → Подключение…».'
         self.redmine_url = redmine_url
         self.redmine_statuses = {redmine.status_key(k): v.strip() for k, v in (redmine_statuses or {}).items()}
         self.redmine_client = None
@@ -1702,7 +1702,7 @@ class MainWindow(QMainWindow, Async):
         self.new_task_button = button('Добавить задачу', self.new_task, top, 'primary')
         self.new_task_button.setMinimumWidth(153)
         self.new_task_button.setIcon(symbol_icon('plus', color='#FFFFFF'))
-        self.settings_button = icon_button('settings', 'Настройки доски', self.workspace_menu, top)
+        self.settings_button = icon_button('settings', 'Настройки', self.workspace_menu, top)
         self.notification_button = icon_button('bell', 'Уведомления', self.open_notifications, top)
         self.notification_button.setObjectName('NotificationLauncher')
         self.notification_button.setProperty('symbol', 'bell')
@@ -2194,7 +2194,7 @@ class MainWindow(QMainWindow, Async):
         if not store or self.access_restricted or board_id is None or board_id != self.project_sections_board:
             return
         if not config['url'] or not config['domain']:
-            self.status.setText('Укажите адрес и домен Bugzilla в «Настройки → Подключение…».')
+            self.status.setText('Укажите адрес и домен Bugzilla в «Настройки → Интеграции → Подключение…».')
             return
         dialog = BugAnalysisReport(self)
         dialog.setWindowTitle('Отчёт по анализу багов · ' + self.board_items[board_id].parent().text(0))
@@ -2287,6 +2287,8 @@ class MainWindow(QMainWindow, Async):
     def apply_menu_permissions(self, menu):
         permissions = getattr(self, 'permissions', {})
         for action in menu.actions():
+            if action.isCheckable() or action.isSeparator():
+                continue
             text = action.text()
             if text in ('Роли сотрудников', 'Набор стандартных стикеров…', 'Резервная копия', 'Часовой пояс…', 'Проект поиска оснований…',
                         'Проект СППИ…', 'Проект УОТ…', 'Исключения выгрузки УОТ…', 'Автообновление досок…'):
@@ -2302,7 +2304,7 @@ class MainWindow(QMainWindow, Async):
                 action.setEnabled(bool(permissions))
             elif text == 'Участники доски':
                 action.setEnabled(bool(self.board_id) and permissions.get('manage', False) and permissions.get('share', False))
-            elif text not in ('Обновить', 'Уведомления чатов досок', 'Уведомления об изменениях задач', 'Закрывать окно в трей', 'Проверять орфографию') and not action.isSeparator():
+            elif text != 'Обновить':
                 action.setEnabled(bool(self.board_id) and permissions.get('manage', False))
 
     def open_access(self, board_id=None):
@@ -2337,76 +2339,116 @@ class MainWindow(QMainWindow, Async):
 
     def workspace_menu(self):
         menu = QMenu(self)
-        menu.addAction('Участники доски', lambda: self.open_access(self.board_id))
-        menu.addAction('Роли сотрудников', lambda: self.open_access())
-        menu.addAction('Колонки доски', self.edit_columns)
-        menu.addAction('Метки доски', lambda: self.open_catalog('labels'))
+        action = menu.addAction
+        alerts, spelling, background = self.notifications.add_settings(menu)
+        theme = action('Тёмная тема')
+        theme.setCheckable(True)
+        theme.setChecked(self.theme_button.isChecked())
+        theme.toggled.connect(lambda dark: self.theme_button.click() if dark != self.theme_button.isChecked() else None)
+        board_actions = [
+            action('Участники доски', lambda: self.open_access(self.board_id)),
+            action('Колонки доски', self.edit_columns),
+            action('Метки доски', lambda: self.open_catalog('labels')),
+            action('Переименовать доску', lambda: self.board_action('rename')),
+            action('Архивировать доску', lambda: self.board_action('archive')),
+        ]
+        project_actions = []
         if self.board_id is not None and self.project_sections_board == self.board_id:
-            menu.addAction('Проект поиска оснований…', self.edit_basis_project)
-            menu.addAction('Проект СППИ…', self.edit_sppi_project)
-        menu.addAction('Проект УОТ…', self.edit_uot_project)
-        menu.addAction('Исключения выгрузки УОТ…', self.edit_uot_exclusions)
-        menu.addAction('Автообновление досок…', self.edit_auto_refresh)
-        menu.addSeparator()
-        menu.addAction('Переименовать доску', lambda: self.board_action('rename'))
-        menu.addAction('Архивировать доску', lambda: self.board_action('archive'))
-        menu.addSeparator()
-        menu.addAction('Обновить', self.refresh_workspace)
-        menu.addAction('Открыть рабочие доски в HTML', self.open_work_boards_html)
-        menu.addAction('Набор стандартных стикеров…', self.open_sticker_pack)
-        menu.addAction('Подключение…', self.open_connection_settings)
-        menu.addAction('Выгрузить баг из Bugzilla…', self.export_bugzilla_bug)
-        self.notifications.add_settings(menu)
-        menu.addAction('Часовой пояс…', self.change_timezone)
-        menu.addAction('Резервная копия', self.backup)
+            project_actions = [
+                action('Проект поиска оснований…', self.edit_basis_project),
+                action('Проект СППИ…', self.edit_sppi_project),
+            ]
+        board = self.boards_list.currentItem()
+        board_name = board.text() if board is not None else 'Текущая доска'
+        categories = (
+            ('Общие', (
+                ('Оформление и ввод', (theme, spelling)),
+                ('Поведение окна', (background,)),
+            )),
+            ('Уведомления', (('', alerts),)),
+            ('Доска', (
+                (board_name, board_actions),
+                ('Просмотр и обновление', (action('Обновить', self.refresh_workspace),
+                                          action('Открыть рабочие доски в HTML', self.open_work_boards_html))),
+            )),
+            ('Интеграции', (
+                ('Подключение и синхронизация', (action('Подключение…', self.open_connection_settings),
+                                               action('Автообновление досок…', self.edit_auto_refresh))),
+                (board_name, project_actions),
+                ('УОТ', (action('Проект УОТ…', self.edit_uot_project),
+                         action('Исключения выгрузки УОТ…', self.edit_uot_exclusions))),
+                ('Bugzilla', (action('Выгрузить баг из Bugzilla…', self.export_bugzilla_bug),)),
+            )),
+            ('Администрирование', (
+                ('Сотрудники', (action('Роли сотрудников', lambda: self.open_access()),)),
+                ('Рабочее пространство', (action('Часовой пояс…', self.change_timezone),
+                                          action('Набор стандартных стикеров…', self.open_sticker_pack),
+                                          action('Резервная копия', self.backup))),
+            )),
+        )
         self.apply_menu_permissions(menu)
 
         dialog = QDialog(self)
         dialog.setWindowTitle('Настройки')
-        dialog.resize(510, min(690, self.screen().availableGeometry().height() - 40))
+        screen = self.screen().availableGeometry()
+        dialog.resize(min(670, screen.width() - 32), min(530, screen.height() - 40))
         layout = QVBoxLayout(dialog)
         layout.setContentsMargins(20, 16, 20, 16)
-        context = QLabel('Рабочее пространство')
-        context.setObjectName('Muted')
-        layout.addWidget(context)
         heading = QLabel('Настройки')
         heading.setObjectName('Heading')
         layout.addWidget(heading)
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        content = QWidget()
-        content.setObjectName('scrollBody')
-        actions = QVBoxLayout(content)
-        actions.setContentsMargins(0, 5, 8, 5)
-        theme = QCheckBox('Тёмная тема')
-        theme.setChecked(self.theme_button.isChecked())
-        theme.toggled.connect(lambda dark: self.theme_button.click() if dark != self.theme_button.isChecked() else None)
-        actions.addWidget(theme)
+        tabs = QTabWidget()
+        tabs.tabBar().setObjectName('WorkspaceSettingsTabs')
+        tabs.tabBar().setAccessibleName('Разделы настроек')
+        tabs.tabBar().setUsesScrollButtons(True)
+        tabs.tabBar().setElideMode(Qt.ElideNone)
+        layout.addWidget(tabs, 1)
         selected = None
 
-        def choose(action):
+        def choose(item):
             nonlocal selected
-            selected = action
+            selected = item
             dialog.accept()
 
-        for action in menu.actions():
-            if action.isSeparator() or not action.isEnabled():
+        for title, groups in categories:
+            available = [(name, [item for item in items if item.isEnabled()]) for name, items in groups]
+            if not any(items for _, items in available):
                 continue
-            if action.isCheckable():
-                control = QCheckBox(action.text())
-                control.setChecked(action.isChecked())
-                control.toggled.connect(action.setChecked)
-                actions.addWidget(control)
-            else:
-                button(action.text(), lambda _=False, item=action: choose(item), actions, 'settings')
-        actions.addStretch()
-        scroll.setWidget(content)
-        layout.addWidget(scroll, 1)
+            scroll = QScrollArea()
+            scroll.setWidgetResizable(True)
+            scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+            content = QWidget()
+            content.setObjectName('scrollBody')
+            actions = QVBoxLayout(content)
+            actions.setContentsMargins(2, 14, 8, 8)
+            actions.setSpacing(6)
+            for name, items in available:
+                if not items:
+                    continue
+                if actions.count():
+                    actions.addSpacing(10)
+                if name:
+                    actions.addWidget(ti_text(name, 'SectionTitle'))
+                for item in items:
+                    if item.isCheckable():
+                        control = QCheckBox(item.text())
+                        control.setChecked(item.isChecked())
+                        control.toggled.connect(item.setChecked)
+                        actions.addWidget(control)
+                    else:
+                        button(item.text(), lambda _=False, item=item: choose(item), actions, 'settings')
+            actions.addStretch()
+            scroll.setWidget(content)
+            index = tabs.addTab(scroll, title)
+            if title == getattr(self, 'last_settings_tab', ''):
+                tabs.setCurrentIndex(index)
+
         close = QHBoxLayout()
         close.addStretch()
         button('Закрыть', dialog.reject, close)
         layout.addLayout(close)
         dialog.exec_()
+        self.last_settings_tab = tabs.tabText(tabs.currentIndex())
         dialog.deleteLater()
         if selected is not None:
             selected.trigger()
@@ -2547,7 +2589,7 @@ class MainWindow(QMainWindow, Async):
             project, board = node.parent().text(0), node.text(0)
         config = self.bugzilla_config
         if not config['url'] or not config['domain']:
-            self.status.setText('Администратору нужно указать адрес и домен Bugzilla в «Настройки → Подключение…».')
+            self.status.setText('Администратору нужно указать адрес и домен Bugzilla в «Настройки → Интеграции → Подключение…».')
             return
         source_login = self.redmine_login or store.login
         login = self.bugzilla_login_for(config)
@@ -3798,7 +3840,7 @@ class MainWindow(QMainWindow, Async):
     def connect_store(self):
         if not self.folder:
             self.status.setText(self.installation_error or
-                                'Администратору нужно указать папку базы в «Настройки → Подключение…».')
+                                'Администратору нужно указать папку базы в «Настройки → Интеграции → Подключение…».')
             return
         if self.loading:
             return
@@ -3812,7 +3854,7 @@ class MainWindow(QMainWindow, Async):
                 self.status.setText(str(error))
                 return
             if error:
-                self.status.setText('Общая папка недоступна: ' + error_text(error) + '. Проверьте путь в «Настройки → Подключение…» и нажмите «Обновить».')
+                self.status.setText('Общая папка недоступна: ' + error_text(error) + '. Проверьте путь в «Настройки → Интеграции → Подключение…» и нажмите «Обновить».')
                 return
             self.uot_snapshot = None
             self.store = store
@@ -5194,7 +5236,7 @@ class MainWindow(QMainWindow, Async):
                 return True
             return
         if not self.redmine_url:
-            self.status.setText('Администратору нужно указать адрес Redmine в «Настройки → Подключение…».')
+            self.status.setText('Администратору нужно указать адрес Redmine в «Настройки → Интеграции → Подключение…».')
             return
         client = self.redmine_client
         login_name = self.redmine_login or self.store.login
@@ -5963,7 +6005,7 @@ class MainWindow(QMainWindow, Async):
 
     def add_redmine_task(self):
         if not self.redmine_url:
-            self.status.setText('Администратору нужно указать адрес Redmine в «Настройки → Подключение…».')
+            self.status.setText('Администратору нужно указать адрес Redmine в «Настройки → Интеграции → Подключение…».')
             return
         board_id = self.board_id
         project = self.board_items[board_id].parent().text(0)

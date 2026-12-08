@@ -1425,6 +1425,74 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
         self.assertFalse(w.restricted_page.isVisible())
         self.assertTrue(task_dialog.isVisible())
 
+    def test_settings_tabs_group_actions_and_hide_admin_controls_from_employees(self):
+        from PyQt5.QtWidgets import QCheckBox, QWidget
+        from kanban.theme import apply_theme, theme_settings
+
+        project = self.store.board_action('Проект / Версия')
+        self.grant_all(project)
+        employee = Store(self.store.folder, 'colleague')
+        self.store.set_role(employee.profile()['id'], 'employee')
+
+        def open_workspace(store):
+            with patch('kanban.ui.Store', return_value=store):
+                window = MainWindow(str(self.store.folder))
+                self.windows.append(window)
+                window.show()
+                wait_for(lambda: not window.loading and project in window.board_items)
+            window.select_tree_board(window.board_items[project], 0)
+            wait_for(lambda: not window.loading and window.project_sections_board == project)
+            return window
+
+        admin = open_workspace(self.store)
+        viewer = open_workspace(employee)
+
+        def inspect(dialog):
+            tabs = dialog.findChild(QTabWidget)
+            names = [tabs.tabText(index) for index in range(tabs.count())]
+            controls = {name: {widget.text() for widget in tabs.widget(index).findChildren(QWidget)
+                               if isinstance(widget, (QPushButton, QCheckBox))}
+                        for index, name in enumerate(names)}
+            expected = ['Общие', 'Уведомления', 'Доска', 'Интеграции']
+            if dialog.parent() is admin:
+                expected.append('Администрирование')
+                self.assertIn('Роли сотрудников', controls['Администрирование'])
+                self.assertIn('Колонки доски', controls['Доска'])
+                self.assertIn('Проект СППИ…', controls['Интеграции'])
+            else:
+                self.assertNotIn('Колонки доски', controls['Доска'])
+                self.assertEqual(controls['Интеграции'], {'Выгрузить баг из Bugzilla…'})
+            self.assertEqual(names, expected)
+            self.assertIn('Проверять орфографию', controls['Общие'])
+            self.assertIn('Уведомления личных переписок', controls['Уведомления'])
+            self.assertIn('Открыть рабочие доски в HTML', controls['Доска'])
+
+            dialog.resize(430, 390)
+            dialog.show()
+            bar = tabs.tabBar()
+            if dialog.parent() is admin:
+                self.assertEqual(tabs.tabText(tabs.currentIndex()), getattr(admin, 'last_settings_tab', 'Общие'))
+            for dark in (False, True):
+                apply_theme(APP, dark)
+                APP.processEvents()
+                for index, name in enumerate(names):
+                    self.assertGreaterEqual(bar.tabRect(index).width(), bar.fontMetrics().horizontalAdvance(name) + 10)
+                self.assertFalse(dialog.grab().isNull())
+            bar.setFocus()
+            tabs.setCurrentIndex(0)
+            QTest.keyClick(bar, Qt.Key_Right)
+            self.assertEqual(tabs.currentIndex(), 1)
+            tabs.setCurrentIndex(tabs.count() - 1)
+            return QDialog.Rejected
+
+        try:
+            with patch.object(QDialog, 'exec_', new=inspect):
+                admin.workspace_menu()
+                viewer.workspace_menu()
+                admin.workspace_menu()
+        finally:
+            apply_theme(APP, theme_settings().value('dark', False, type=bool))
+
     def test_settings_opens_fresh_shared_html_for_an_employee(self):
         from kanban.html_export import shared_html_path
 
@@ -1439,6 +1507,8 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
             wait_for(lambda: not window.loading and self.bid in window.board_items)
 
         def choose(dialog):
+            tabs = dialog.findChild(QTabWidget)
+            tabs.setCurrentIndex(next(index for index in range(tabs.count()) if tabs.tabText(index) == 'Доска'))
             action = next(button for button in dialog.findChildren(QPushButton)
                           if button.text() == 'Открыть рабочие доски в HTML')
             action.click()
