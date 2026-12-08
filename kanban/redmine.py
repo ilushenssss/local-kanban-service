@@ -575,6 +575,7 @@ def read_uot_issues(client, project_id):
 
 
 TI_LOCATION_FIELD = 'расположение ти'
+KRIS_TITLE_LIMIT = 255
 
 
 def kris_ti_ids(issue):
@@ -602,6 +603,10 @@ def find_kris_issues(client, issue_ids, project_id, *, cache=None):
 def create_kris_issue(client, project_id, ti_id, title, *, parent_id=None, add_child=False):
     from redminelib.exceptions import AuthError, ForbiddenError, ResourceNotFoundError, ValidationError
 
+    title = title.strip()
+    if not 1 <= len(title) <= KRIS_TITLE_LIMIT:
+        raise RedmineError(f'Введите название задачи длиной до {KRIS_TITLE_LIMIT} символов.')
+
     def location_ids(fields):
         return {field_id for field in fields or () if status_key(field.get('name') or '') == TI_LOCATION_FIELD
                 for field_id in resource_ids(field.get('id'))}
@@ -614,8 +619,7 @@ def create_kris_issue(client, project_id, ti_id, title, *, parent_id=None, add_c
                 raise RedmineError('Родительская задача КРИС_ТИ больше не связана с этой ТИ. Обновите карточку.')
             if not add_child:
                 return parent_id, None
-            child = client.issue.create(project_id=project_id, parent_issue_id=parent_id,
-                                        subject=f'Подзадача КРИС_ТИ · {title}'[:255])
+            child = client.issue.create(project_id=project_id, parent_issue_id=parent_id, subject=title)
             return parent_id, child.id
 
         matches, sampled_fields = set(), set()
@@ -638,7 +642,7 @@ def create_kris_issue(client, project_id, ti_id, title, *, parent_id=None, add_c
             fields = sampled_fields
         if len(fields) != 1:
             raise RedmineError('Redmine не вернул однозначный ID поля «Расположение ТИ» для проекта КРИС_ТИ.')
-        parent = client.issue.create(project_id=project_id, subject=f'КРИС_ТИ · {title}'[:255],
+        parent = client.issue.create(project_id=project_id, subject=title,
                                      custom_fields=[{'id': fields.pop(), 'value': str(ti_id)}])
         return parent.id, parent.id
     except AuthError:

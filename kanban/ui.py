@@ -5070,6 +5070,37 @@ class MainWindow(QMainWindow, Async):
                     finished(self.status.text())
 
             def create_kris():
+                prompt = QDialog(dialog)
+                prompt.setWindowTitle(kris_create.text())
+                prompt.setMinimumWidth(390)
+                fields = QVBoxLayout(prompt)
+                form = QFormLayout()
+                title_input = QLineEdit()
+                title_input.setAccessibleName('Название')
+                form.addRow('Название', title_input)
+                fields.addLayout(form)
+                hint = QuietStatus()
+                fields.addWidget(hint)
+                actions = QHBoxLayout()
+                actions.addStretch()
+                submit = button('Создать', prompt.accept, actions, 'primary')
+                button('Отмена', prompt.reject, actions)
+                fields.addLayout(actions)
+
+                def validate_title(text):
+                    length = len(text.strip())
+                    submit.setEnabled(1 <= length <= redmine.KRIS_TITLE_LIMIT)
+                    hint.setText(f'Не более {redmine.KRIS_TITLE_LIMIT} символов.' if length > redmine.KRIS_TITLE_LIMIT else '')
+
+                title_input.textChanged.connect(validate_title)
+                title_input.returnPressed.connect(submit.click)
+                validate_title('')
+                title_input.setFocus()
+                accepted = prompt.exec_() == QDialog.Accepted
+                title = title_input.text().strip()
+                prompt.deleteLater()
+                if not accepted:
+                    return
                 if self.store is not store or self.redmine_url != card_redmine_url:
                     finished('Подключение к Redmine изменилось. Откройте карточку ТИ заново.')
                     return
@@ -5090,7 +5121,7 @@ class MainWindow(QMainWindow, Async):
                         notice = f'Создана задача #{new_id}.' if new_id else f'Найдена КРИС_ТИ #{parent_id}.'
                     finished('\n'.join(filter(None, (notice, error))))
 
-                if not self.create_ti_kris(dialog, current, parent_id, created):
+                if not self.create_ti_kris(dialog, current, parent_id, title, created):
                     finished(self.status.text())
 
             subtask_page = QWidget()
@@ -5254,7 +5285,7 @@ class MainWindow(QMainWindow, Async):
         return self.redmine_operation(apply, 'Согласование ЦЗ сохранено', completed=completed,
                                       busy_message='Сохранение согласования ЦЗ…', owner=dialog)
 
-    def create_ti_kris(self, dialog, task, parent_id, completed):
+    def create_ti_kris(self, dialog, task, parent_id, title, completed):
         store = self.store
         board_id, ti_id = task['board_id'], task['issue_id']
 
@@ -5265,7 +5296,7 @@ class MainWindow(QMainWindow, Async):
             project_id = self.redmine_project_id(project)
             reservation = nullcontext() if parent_id else store.reserve_kris_parent(project_id, ti_id)
             with reservation:
-                root_id, created_id = redmine.create_kris_issue(client, project_id, ti_id, task['title'],
+                root_id, created_id = redmine.create_kris_issue(client, project_id, ti_id, title,
                                                                 parent_id=parent_id or known_parent,
                                                                 add_child=bool(parent_id))
                 reference = f'Задача #{created_id} создана.' if created_id else f'Найдена КРИС_ТИ #{root_id}.'

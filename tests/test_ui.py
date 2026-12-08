@@ -2726,8 +2726,25 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
 
         client.issue.create.side_effect = add_issue
         inspected = []
+        titles = ['Карточка согласования', 'Проверить комплект', 'Согласовать изменения']
+        requested = iter([None, *titles])
 
         def inspect(dialog):
+            if dialog.windowTitle() in ('Создать КРИС_ТИ', 'Добавить подзадачу'):
+                name = dialog.findChild(QLineEdit)
+                submit = next(button for button in dialog.findChildren(QPushButton) if button.text() == 'Создать')
+                self.assertEqual(name.text(), '')
+                self.assertFalse(submit.isEnabled())
+                name.setText('А' * 256)
+                self.assertFalse(submit.isEnabled())
+                value = next(requested)
+                if value is None:
+                    next(button for button in dialog.findChildren(QPushButton) if button.text() == 'Отмена').click()
+                else:
+                    name.setText(value)
+                    self.assertTrue(submit.isEnabled())
+                    submit.click()
+                return dialog.result()
             dialog.show()
             tabs = dialog.findChild(QTabWidget, 'TiDetailTabs')
             tabs.setCurrentIndex(1)
@@ -2735,13 +2752,15 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
             table = tabs.widget(1).findChild(QTableWidget, 'KrisApprovalTable')
             self.assertTrue(table.isHidden())
             create.click()
+            client.issue.create.assert_not_called()
+            create.click()
             wait_for(lambda: create.text() == 'Добавить подзадачу' and create.isEnabled())
             self.assertEqual(self.store.redmine_tasks(board)[0]['kris_progress']['parent_id'], 72)
             for count in (1, 2):
                 create.click()
                 wait_for(lambda: table.rowCount() == count and create.isEnabled())
                 self.assertTrue(table.isVisible())
-                self.assertEqual(table.item(count - 1, 0).text(), 'Подзадача')
+                self.assertEqual(table.item(count - 1, 0).text(), titles[count])
             inspected.append(True)
             return QDialog.Accepted
 
@@ -2750,10 +2769,10 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
             window.show_redmine_task(task)
             wait_for(lambda: inspected and not window.loading and not window.mutating)
         self.assertEqual(project_id.call_args_list, [call('Разработка')] * 3)
-        child = call(project_id=49, parent_issue_id=72, subject='Подзадача КРИС_ТИ · Новая ТИ')
         self.assertEqual(client.issue.create.call_args_list,
-                         [call(project_id=49, subject='КРИС_ТИ · Новая ТИ', custom_fields=[{'id': 12, 'value': '42'}]),
-                          child, child])
+                         [call(project_id=49, subject=titles[0], custom_fields=[{'id': 12, 'value': '42'}]),
+                          call(project_id=49, parent_issue_id=72, subject=titles[1]),
+                          call(project_id=49, parent_issue_id=72, subject=titles[2])])
         self.assertEqual([entry['id'] for entry in self.store.redmine_tasks(board)[0]['kris_progress']['subtasks']], [73, 74])
 
         employee_store = Store(self.store.folder, 'designer')
