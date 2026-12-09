@@ -289,7 +289,7 @@ class Store:
                 owner = board and board['owner_id'] == actor['id']
                 allowed = bool(board and (member or owner))
                 if action == 'manage':
-                    allowed = bool(owner and manager)
+                    allowed = self.can_manage_board(actor, board)
                 elif action in ('create_task', 'archive_task'):
                     allowed = allowed and manager
                 elif action in ('create_local_task', 'edit'):
@@ -299,6 +299,14 @@ class Store:
         if not allowed:
             raise AccessDenied('Недостаточно прав или доступ к доске отозван')
         return actor
+
+    @staticmethod
+    def can_manage_board(actor, board):
+        if not board:
+            return False
+        if board['personal']:
+            return board['owner_id'] == actor['id']
+        return actor['role'] == 'admin' or (actor['role'] == 'manager' and board['owner_id'] == actor['id'])
 
     @staticmethod
     def board_member(c, board_id, user_id):
@@ -1452,7 +1460,7 @@ class Store:
             'archive': elevated,
             'sync_integrations': admin or manager,
             'edit_external': elevated,
-            'manage': is_personal or admin or (owner and manager),
+            'manage': self.can_manage_board(actor, board) if board else admin,
         }
         return {'users': users, 'labels': labels, 'permissions': permissions}
 
@@ -1740,7 +1748,10 @@ class Store:
                 return bid
             if not c.execute('SELECT id FROM boards WHERE id=? AND archived=0', (board_id,)).fetchone():
                 raise ValueError('Доска недоступна')
-            c.execute('UPDATE boards SET name=?,archived=? WHERE id=?', (name.strip(), int(archive), board_id))
+            if archive:
+                c.execute('UPDATE boards SET archived=1 WHERE id=?', (board_id,))
+            else:
+                c.execute('UPDATE boards SET name=? WHERE id=?', (name.strip(), board_id))
             return board_id
         return self.write('board', [name, board_id, archive, column_names, bool(personal)], apply, request_id)
 
@@ -2527,6 +2538,8 @@ class Store:
             selected = board_id if board_id in ids else next(iter(ids), None)
             columns = self.columns_in(c, selected)
             catalogs = self.catalogs_in(c, selected, actor)
+            catalogs['manageable_project_boards'] = [b['id'] for b in boards if self.project_board(b)
+                                                     and self.can_manage_board(actor, b)]
             profile_avatar = dict(c.execute(AVATAR_IMAGES + '(?)', (actor['id'],))).get(self.login)
             catalogs['profile'] = actor['display_name'], profile_avatar
             catalogs['redmine'] = self.redmine_settings_in(c)

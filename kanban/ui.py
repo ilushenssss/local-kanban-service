@@ -1607,6 +1607,7 @@ class MainWindow(QMainWindow, Async):
         self.board_tree.setIndentation(14)
         self.board_tree.setAccessibleName('Рабочие доски, проекты и личное')
         self.board_items = {}
+        self.manageable_project_boards = set()
         self.my_tasks_item = None
         self.uot_item = None
         self.create_project_item = None
@@ -3652,13 +3653,18 @@ class MainWindow(QMainWindow, Async):
 
     def project_context_menu(self, point):
         item = self.board_tree.itemAt(point)
-        if (item is None or item.data(0, Qt.UserRole + 1) != 'project'
-                or not self.permissions.get('sync_integrations')):
+        if item is None or self.access_restricted:
             return
         menu = QMenu(self.board_tree)
-        project = item.text(0)
-        menu.addAction('ФПО', lambda: self.open_kris_assignees(project))
-        menu.exec_(self.board_tree.viewport().mapToGlobal(point))
+        if item.data(0, Qt.UserRole + 1) == 'project' and self.permissions.get('sync_integrations'):
+            project = item.text(0)
+            menu.addAction('ФПО', lambda: self.open_kris_assignees(project))
+        elif (bid := item.data(0, Qt.UserRole)) in self.manageable_project_boards:
+            name = item.data(0, Qt.UserRole + 2)
+            archive = menu.addAction('Архивировать доску…', lambda: self.archive_board(bid, name))
+            archive.setEnabled(not self.mutating and not self.pending_action)
+        if menu.actions():
+            menu.exec_(self.board_tree.viewport().mapToGlobal(point))
         menu.deleteLater()
 
     def open_kris_assignees(self, project):
@@ -4153,6 +4159,7 @@ class MainWindow(QMainWindow, Async):
             self.last_snapshot = snapshot
             boards, selected, columns, tasks, totals, catalogs, personal = result
             self.permissions = catalogs.get('permissions', {})
+            self.manageable_project_boards = set(catalogs.get('manageable_project_boards', ()))
             self.auto_refresh_minutes = catalogs.get('auto_refresh_minutes', 0)
             self.update_profile_button(*catalogs['profile'])
             self.apply_redmine_settings(catalogs.get('redmine'))
@@ -6821,14 +6828,30 @@ class MainWindow(QMainWindow, Async):
             return
         bid = item.data(Qt.UserRole)
         if action == 'archive':
-            name = item.text()
-            if QMessageBox.question(self, 'Архивирование доски', 'Архивировать «' + name + ('»? Её можно будет восстановить из архива личных досок.' if getattr(self, 'permissions', {}).get('personal') else '»? Доска будет скрыта у всех сотрудников.'), QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
-                return
-            self.mutate(lambda rid: self.store.board_action(name, bid, True, rid))
+            self.archive_board(bid, item.text(), personal=self.permissions.get('personal', False))
         else:
             name, ok = QInputDialog.getText(self, 'Доска', 'Название (можно Проект / Доска):', text=item.text())
             if ok:
                 self.mutate(lambda rid: self.store.board_action(name, bid, request_id=rid))
+
+    def archive_board(self, board_id, name, *, personal=False):
+        store = self.store
+        if store is None or self.access_restricted:
+            return
+        notice = ('Её можно будет восстановить из архива личных досок.' if personal
+                  else 'Доска будет скрыта у всех сотрудников.')
+        if QMessageBox.question(self, 'Архивирование доски', f'Архивировать «{name}»? {notice}',
+                                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+            return
+        if self.store is not store or self.access_restricted:
+            return
+
+        def archived(_result, error):
+            if error is None and self.board_id == board_id:
+                self.project_sections.setCurrentIndex(0)
+
+        self.mutate(lambda rid: store.board_action(name, board_id, archive=True, request_id=rid),
+                    'Доска архивирована', completed=archived)
 
     def edit_columns(self):
         if not self.board_id:

@@ -45,6 +45,18 @@ class PermissionsTest(unittest.TestCase):
         with self.admin.reserve_kris_parent(49, 42):
             self.assertEqual(self.admin.kris_creation_context(board, 42), expected)
 
+    def test_archiving_project_boards_uses_target_board_management_permissions(self):
+        own = self.manager.board_action('Проект / Доска менеджера')
+        other = self.admin.board_action('Проект / Доска администратора')
+        _, _, _, _, _, catalogs, _ = self.manager.board_snapshot(other, {}, 'board')
+        self.assertEqual(catalogs['manageable_project_boards'], [own])
+        with self.assertRaises(AccessDenied):
+            self.manager.board_action('', other, archive=True)
+        self.manager.board_action('Устаревшее название', own, archive=True)
+        with self.admin.connection() as c:
+            archived = c.execute('SELECT name,archived FROM boards WHERE id=?', (own,)).fetchone()
+        self.assertEqual(tuple(archived), ('Проект / Доска менеджера', 1))
+
     def test_kris_project_settings_require_management_and_an_active_project(self):
         project = 'Разработка'
         self.manager.board_action(f'{project} / Версия')

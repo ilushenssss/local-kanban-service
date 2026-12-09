@@ -2996,6 +2996,45 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
                          + [(3, tracker) for tracker in KRIS_TASK_TYPES])
         self.assertTrue(all(row['description'] == 'Проверить интеграцию' for row in submissions[3:]))
 
+    def test_project_board_context_menu_archives_the_right_clicked_board(self):
+        from PyQt5.QtWidgets import QMenu
+
+        board = self.store.board_action('Разработка / Версия', column_names=['Проект ТИ'])
+        self.store.link_redmine_issue(board, 42, 'ТИ', 'Проект ТИ', 'Проект ТИ')
+        with patch('kanban.ui.Store', return_value=self.store):
+            window = MainWindow(str(self.store.folder))
+            self.windows.append(window)
+            window.resize(1100, 700)
+            window.show()
+            wait_for(lambda: not window.loading and board in window.board_items)
+        self.assertEqual(window.board_id, self.bid)
+        self.assertIn(board, window.manageable_project_boards)
+
+        def menu_opened(menu, _position):
+            action, = menu.actions()
+            self.assertEqual(action.text(), 'Архивировать доску…')
+            self.assertTrue(action.isEnabled())
+            action.trigger()
+
+        tree = window.board_tree
+        node = window.board_items[board]
+        tree.scrollToItem(node)
+        point = tree.visualRect(tree.indexFromItem(node, 0)).center()
+        self.assertIs(tree.itemAt(point), node)
+        with patch.object(QMenu, 'exec_', new=menu_opened), \
+                patch.object(QMessageBox, 'question', side_effect=[QMessageBox.No, QMessageBox.Yes]) as confirm:
+            tree.customContextMenuRequested.emit(point)
+            self.assertEqual(confirm.call_count, 1)
+            self.assertIn(board, window.board_items)
+            tree.customContextMenuRequested.emit(point)
+            self.assertEqual(confirm.call_count, 2)
+            wait_for(lambda: not window.loading and not window.mutating and board not in window.board_items)
+        self.assertIn('Разработка / Версия', confirm.call_args.args[2])
+        self.assertEqual(window.board_id, self.bid)
+        with self.store.connection() as c:
+            self.assertEqual(c.execute('SELECT archived FROM boards WHERE id=?', (board,)).fetchone()[0], 1)
+            self.assertEqual(c.execute('SELECT issue_id FROM redmine_links WHERE board_id=?', (board,)).fetchone()[0], 42)
+
     def test_project_context_menu_edits_fpo_using_the_projects_redmine_members(self):
         from importlib.util import find_spec
         import json
