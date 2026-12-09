@@ -4167,6 +4167,61 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
             window.open_task(item.data(Qt.UserRole))
             wait_for(lambda: opened)
 
+    def test_ti_card_can_link_only_its_unlinked_bugs_and_updates_the_board(self):
+        from unittest.mock import Mock
+
+        board = self.store.board_action('Проект / Версия', column_names=['Проект ТИ'])
+        config = {'url': 'https://bugs.example.test', 'domain': 'example.test'}
+        self.store.set_connection_settings(bugzilla_config=config,
+                                           redmine={'url': 'https://redmine.example.test', 'statuses': {}})
+        self.store.link_redmine_issue(board, 101, 'ТИ-0056р9', 'Проект ТИ', 'Проект ТИ',
+                                      issue_references={'bugs': ['7'], 'basis': ['СП-27']})
+        self.store.link_redmine_issue(board, 102, 'ТИ-0057', 'Проект ТИ', 'Проект ТИ',
+                                      issue_references={'bugs': ['44']})
+        self.store.save_bugzilla_cards(board, config, {str(number): {
+            'id': number, 'cf_cr_num': '-0056р9', 'cf_event_1': 'Выпуск редакции ТИ', 'status': 'Открыто',
+        } for number in (42, 43, 44)})
+        with patch('kanban.ui.Store', return_value=self.store):
+            window = MainWindow(str(self.store.folder))
+            self.windows.append(window)
+            window.show()
+            wait_for(lambda: not window.loading and board in window.board_items)
+        window.select_tree_board(window.board_items[board], 0)
+        wait_for(lambda: not window.loading and window.project_sections_board == board)
+        client = window.redmine_client = Mock()
+        field = {'id': 5, 'name': '№ bz', 'value': '7, 99'}
+        client.issue.get.return_value.raw.return_value = {'custom_fields': [field]}
+
+        def update(issue_id, *, custom_fields):
+            field['value'] = custom_fields[0]['value']
+            return True
+
+        client.issue.update.side_effect = update
+        opened = []
+
+        def inspect(dialog):
+            dialog.show()
+            link = next(button for button in dialog.findChildren(QPushButton) if button.text() == 'Привязать баги')
+            self.assertTrue(link.isVisible())
+            link.click()
+            wait_for(lambda: not window.mutating and not link.isVisible())
+            APP.processEvents()
+            chips = [button.text() for button in dialog.findChildren(QPushButton) if button.isVisible()]
+            opened.append(chips)
+            return QDialog.Accepted
+
+        with patch.object(QDialog, 'exec_', new=inspect):
+            window.show_redmine_task({'board_id': board, 'redmine_id': 101})
+            wait_for(lambda: opened and not window.loading and not window.mutating)
+        self.assertTrue({'#7', '#99', '#42', '#43'} <= set(opened[0]), opened[0])
+        self.assertNotIn('#44', opened[0])
+        client.issue.update.assert_called_once_with(101, custom_fields=[{'id': 5, 'value': '7, 99, 42, 43'}])
+        first, second = self.store.redmine_tasks(board, include_bug_deadline=True)
+        self.assertEqual(first['issue_references']['bugs'], ['7', '99', '42', '43'])
+        self.assertEqual(first['issue_references']['basis'], ['СП-27'])
+        self.assertFalse(first.get('unlinked_bugs'))
+        self.assertEqual(second['issue_references']['bugs'], ['44'])
+
     def test_project_column_details_and_ti_archive(self):
         from kanban.ui import ColumnsDialog
         board = self.store.board_action('Проект / ТИ', column_names=['Проект ТИ', 'ТИ открыто'])

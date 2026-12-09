@@ -621,9 +621,11 @@ class Store:
         elif operation == 'ti_comment':
             self.require_ti_discussion(c, *payload[:2])
         elif operation in ('redmine_link', 'redmine_unlink', 'redmine_archive', 'redmine_refresh', 'redmine_identification', 'redmine_ti_status',
-                           'redmine_ti_approval', 'redmine_kris_progress', 'bugzilla_cards', 'redmine_summary'):
+                           'redmine_ti_approval', 'redmine_ti_bug_links', 'redmine_kris_progress', 'bugzilla_cards',
+                           'redmine_summary'):
             permission = {'redmine_link': 'sync_integrations', 'redmine_unlink': 'archive_task',
-                          'redmine_ti_status': 'create_task', 'redmine_ti_approval': 'create_task', 'redmine_archive': 'archive_task',
+                          'redmine_ti_status': 'create_task', 'redmine_ti_approval': 'create_task',
+                          'redmine_ti_bug_links': 'create_task', 'redmine_archive': 'archive_task',
                           'redmine_summary': 'sync_integrations'}.get(operation, 'read')
             self.require(c, permission, payload[0])
             board = c.execute('SELECT name,personal,archived FROM boards WHERE id=?', (payload[0],)).fetchone()
@@ -2127,11 +2129,13 @@ class Store:
         return self.write('redmine_archive', [board_id, issue_id, revision, archived], apply, request_id)
 
     def redmine_tasks(self, board_id, *, issue_id=None, include_archived=False, include_bug_deadline=False,
-                      include_uot=False):
+                      include_uot=False, editable=False):
         with self.connection() as c:
             c.execute('BEGIN')
-            actor = self.require(c, 'read', board_id)
+            actor = self.require(c, 'create_task' if editable else 'read', board_id)
             self.active_board(c, board_id)
+            if editable:
+                self.ti_editable_link_in(c, board_id, issue_id)
             basis_project = self.redmine_basis_project_in(c, board_id)
             archived = self.archived_ti_in(c, board_id)
             query, args = 'SELECT * FROM redmine_links WHERE board_id=?', [board_id]
@@ -2303,15 +2307,18 @@ class Store:
             result['people'] = self.kris_people_in(c)
         return result
 
-    @contextlib.contextmanager
     def reserve_kris_parent(self, project_id, issue_id):
-        key = f'kris_parent_create:{project_id}:{issue_id}'
+        return self.reserve_redmine_write(f'kris_parent_create:{project_id}:{issue_id}',
+                                          'Другой участник уже создаёт КРИС_ТИ для этой задачи.')
+
+    @contextlib.contextmanager
+    def reserve_redmine_write(self, key, busy_message):
         token = uuid.uuid4().hex
         with self.exclusive(), self.connection() as c:
             c.execute('BEGIN IMMEDIATE')
             row = c.execute('SELECT value FROM settings WHERE key=?', (key,)).fetchone()
             if row and json.loads(row[0])['until'] > time.time():
-                raise ValueError('Другой участник уже создаёт КРИС_ТИ для этой задачи.')
+                raise ValueError(busy_message)
             value = json.dumps({'token': token, 'until': time.time() + 600})
             c.execute('INSERT OR REPLACE INTO settings VALUES(?,?)', (key, value))
             c.commit()
@@ -2323,7 +2330,7 @@ class Store:
                     c.execute('DELETE FROM settings WHERE key=? AND value=?', (key, value))
                     c.commit()
             except (OSError, sqlite3.Error, Busy):
-                logging.exception('Could not release the KRIS TI creation reservation')
+                logging.exception('Could not release the Redmine write reservation')
 
     def ti_status_target_in(self, c, board_id, issue_id, expected, column_id, column):
         row = self.ti_editable_link_in(c, board_id, issue_id)
@@ -2391,6 +2398,24 @@ class Store:
             return approvals, revision + 1
 
         return self.write('redmine_ti_approval', [board_id, issue_id, revision, url], apply, request_id)
+
+    def save_ti_bug_links(self, board_id, issue_id, revision, bugs, url, request_id):
+        def apply(c, uid):
+            row = self.ti_editable_link_in(c, board_id, issue_id)
+            config = self.redmine_settings_in(c)
+            if config is not None and config['url'] != url:
+                raise ValueError('Настройки Redmine изменились.')
+            if row['revision'] != revision:
+                raise ValueError('Карточка ТИ изменилась. Откройте её заново.')
+            references = json.loads(row['issue_references'])
+            if references.get('bugs') != bugs:
+                references['bugs'] = bugs
+                c.execute('''UPDATE redmine_links SET issue_references=?,revision=revision+1
+                             WHERE board_id=? AND issue_id=?''',
+                          (json.dumps(references, ensure_ascii=False), board_id, issue_id))
+                self.record_project_sync(c, board_id, 'ti')
+
+        return self.write('redmine_ti_bug_links', [board_id, issue_id, revision, bugs, url], apply, request_id)
 
     def board_task_id(self, board_id, number):
         with self.connection() as c:

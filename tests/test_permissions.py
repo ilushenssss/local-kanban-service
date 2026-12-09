@@ -92,6 +92,20 @@ class PermissionsTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'вне архива'):
             self.manager.ti_approval_context(board, 42)
 
+    def test_ti_bug_links_require_external_edit_rights_and_an_active_card(self):
+        board = self.manager.board_action('Проект / Версия', column_names=['ТИ открыто'])
+        self.admin.set_board_access(board, [self.eid], self.mid, task_editors=[self.eid])
+        self.manager.link_redmine_issue(board, 42, 'ТИ', 'ТИ открыто', 'ТИ открыто')
+        current, = self.manager.redmine_tasks(board, issue_id=42, editable=True)
+        with self.assertRaises(AccessDenied):
+            self.employee.redmine_tasks(board, issue_id=42, editable=True)
+        with self.assertRaises(AccessDenied):
+            self.employee.save_ti_bug_links(board, 42, current['revision'], ['7'], '', 'forbidden')
+        self.manager.save_ti_bug_links(board, 42, current['revision'], ['7'], '', 'linked')
+        self.manager.set_ti_archived(board, 42, current['revision'] + 1, True)
+        with self.assertRaisesRegex(ValueError, 'вне архива'):
+            self.manager.redmine_tasks(board, issue_id=42, editable=True)
+
     def test_restrict_and_restore_app_access(self):
         tid = self.task['id']
         admin_id = self.admin.profile()['id']

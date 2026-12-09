@@ -4831,9 +4831,28 @@ class MainWindow(QMainWindow, Async):
             bug_deadline_badge = ti_text(bug_deadline_text(current), 'FactChip')
             bug_deadline_badge.setProperty('tone', current['bug_deadline_tone'])
             bug_panel.addWidget(bug_deadline_badge, alignment=Qt.AlignLeft)
-            numbers = dict.fromkeys(number for raw in references.get('bugs', ()) for number in bugzilla.reference_ids(raw))
-            mismatches = current.get('mismatched_bugs', {})
+            linked_entries = QVBoxLayout()
+            bug_panel.addLayout(linked_entries)
+            unlinked_panel = ti_panel(overview.records, 'Непривязанные баги')
+            unlinked_entries = QVBoxLayout()
+            unlinked_panel.addLayout(unlinked_entries)
+            link_bugs_button = None
+            if (self.board_id == current['board_id'] and not current['archived']
+                    and self.permissions.get('edit_external', False) and source_url is not None):
+                link_bugs_button = button('Привязать баги', lambda: link_bugs(), unlinked_panel, 'chip')
             alert_buttons = []
+            timer = QTimer(dialog)
+
+            def blink_bugs():
+                phase = not alert_buttons[0].property('bugAlert')
+                for chip in alert_buttons:
+                    chip.setProperty('bugAlert', phase)
+                    chip.style().unpolish(chip)
+                    chip.style().polish(chip)
+                    chip.update()
+
+            timer.timeout.connect(blink_bugs)
+            dialog.finished.connect(timer.stop)
 
             def bug_chip(panel, number):
                 def open_bug():
@@ -4843,42 +4862,42 @@ class MainWindow(QMainWindow, Async):
                 panel.setAlignment(chip, Qt.AlignLeft)
                 return chip
 
-            for number in numbers:
-                chip = bug_chip(bug_panel, number)
-                if number in mismatches:
-                    warning = bug_mismatch_text(number, mismatches[number])
-                    chip.setToolTip(warning)
-                    chip.setAccessibleDescription(warning)
-                    chip.setProperty('bugAlert', True)
-                    alert_buttons.append(chip)
-                else:
-                    chip.setToolTip(f'Баг #{number} · Bugzilla')
-            if alert_buttons:
-                timer = QTimer(dialog)
-
-                def blink_bugs():
-                    phase = not alert_buttons[0].property('bugAlert')
-                    for chip in alert_buttons:
-                        chip.setProperty('bugAlert', phase)
-                        chip.style().unpolish(chip)
-                        chip.style().polish(chip)
-                        chip.update()
-
-                timer.timeout.connect(blink_bugs)
-                dialog.finished.connect(timer.stop)
-                timer.start(BUG_ALERT_INTERVAL_MS)
-            if not numbers:
-                bug_panel.addWidget(ti_text('Нет связанных багов', 'Muted'))
-            elif (self.can_comment_bug() and self.board_id == current['board_id'] and not current['archived']
-                  and all(self.bugzilla_config.get(key) for key in ('url', 'domain'))):
-                button('Изменить все баги ТИ…', lambda: self.edit_ti_bugs(current, dialog), bug_panel, 'chip')
-
-            if current.get('unlinked_bugs'):
-                unlinked_panel = ti_panel(overview.records, 'Непривязанные баги')
-                for number in current['unlinked_bugs']:
-                    chip = bug_chip(unlinked_panel, number)
+            def render_bug_links():
+                timer.stop()
+                alert_buttons.clear()
+                for entries in (linked_entries, unlinked_entries):
+                    while entries.count():
+                        widget = entries.takeAt(0).widget()
+                        widget.hide()
+                        widget.deleteLater()
+                numbers = dict.fromkeys(number for raw in current['issue_references'].get('bugs', ())
+                                        for number in bugzilla.reference_numbers(raw))
+                mismatches = current.get('mismatched_bugs', {})
+                for number in numbers:
+                    chip = bug_chip(linked_entries, number)
+                    if number in mismatches:
+                        warning = bug_mismatch_text(number, mismatches[number])
+                        chip.setToolTip(warning)
+                        chip.setAccessibleDescription(warning)
+                        chip.setProperty('bugAlert', True)
+                        alert_buttons.append(chip)
+                    else:
+                        chip.setToolTip(f'Баг #{number} · Bugzilla')
+                if alert_buttons:
+                    timer.start(BUG_ALERT_INTERVAL_MS)
+                if not numbers:
+                    linked_entries.addWidget(ti_text('Нет связанных багов', 'Muted'))
+                elif (self.can_comment_bug() and self.board_id == current['board_id'] and not current['archived']
+                      and all(self.bugzilla_config.get(key) for key in ('url', 'domain'))):
+                    button('Изменить все баги ТИ…', lambda: self.edit_ti_bugs(current, dialog), linked_entries, 'chip')
+                unlinked = current.get('unlinked_bugs', ())
+                for number in unlinked:
+                    chip = bug_chip(unlinked_entries, number)
                     chip.setToolTip(f'Баг #{number} · Найден по номеру ТИ в Bugzilla')
                     chip.setProperty('bugAlert', True)
+                unlinked_panel.parentWidget().setVisible(bool(unlinked))
+
+            render_bug_links()
 
             dialog_open = True
             parent_id = (progress or {}).get('parent_id')
@@ -4909,6 +4928,8 @@ class MainWindow(QMainWindow, Async):
                     status_combo.setEnabled(not busy)
                     approve.setEnabled(not busy)
                     update_status_button()
+                if link_bugs_button is not None:
+                    link_bugs_button.setEnabled(not busy)
                 for row, subtask in enumerate(subtasks):
                     enabled = bool(parent_id and subtask.get('id') and not busy)
                     table.cellWidget(row, 2).setEnabled(enabled)
@@ -5017,6 +5038,34 @@ class MainWindow(QMainWindow, Async):
                     message.setText(error or 'Согласование ЦЗ сохранено.')
 
                 if not self.save_ti_approval(dialog, current, saved):
+                    saved(None, self.status.text())
+
+            def link_bugs():
+                numbers = tuple(current.get('unlinked_bugs', ()))
+                if not numbers:
+                    return
+                set_busy(True)
+                message.setText('Привязка багов в Redmine…')
+
+                def saved(result, error):
+                    if not dialog_open or self.access_restricted:
+                        return
+                    if result is not None:
+                        updated, count = result
+                        current['unlinked_bugs'] = updated.get('unlinked_bugs', [])
+                        current['mismatched_bugs'] = updated.get('mismatched_bugs', {})
+                        current.update(issue_references=updated['issue_references'], revision=updated['revision'],
+                                       bug_deadline=updated['bug_deadline'], bug_deadline_tone=updated['bug_deadline_tone'])
+                        bug_deadline_badge.setText(bug_deadline_text(current))
+                        bug_deadline_badge.setProperty('tone', current['bug_deadline_tone'])
+                        bug_deadline_badge.style().unpolish(bug_deadline_badge)
+                        bug_deadline_badge.style().polish(bug_deadline_badge)
+                        render_bug_links()
+                        error = error or (f'Привязано багов: {count}.' if count else
+                                          'Список обновлён. Выбранные баги уже не требуют привязки.')
+                    finished(error)
+
+                if not self.link_ti_bugs(dialog, current, numbers, saved):
                     saved(None, self.status.text())
 
             if status_combo is not None:
@@ -5503,6 +5552,29 @@ class MainWindow(QMainWindow, Async):
 
         return self.redmine_operation(apply, 'Согласование ЦЗ сохранено', completed=completed,
                                       busy_message='Сохранение согласования ЦЗ…', owner=dialog)
+
+    def link_ti_bugs(self, dialog, task, numbers, completed):
+        board_id, issue_id = task['board_id'], task['issue_id']
+        store, url = self.store, self.redmine_url
+
+        def apply(client, rid, _statuses):
+            store.ti_approval_context(board_id, issue_id)
+            with store.reserve_redmine_write(f'ti_bug_links:{issue_id}', 'Другой участник уже привязывает баги к этой ТИ.'):
+                current, = store.redmine_tasks(board_id, issue_id=issue_id, include_bug_deadline=True, editable=True)
+                available = set(current.get('unlinked_bugs', ()))
+                pending = [number for number in numbers if number in available]
+                if not pending:
+                    return (current, 0), []
+                bugs = redmine.append_ti_bugs(client, issue_id, pending)
+                try:
+                    store.save_ti_bug_links(board_id, issue_id, current['revision'], bugs, url, rid)
+                    updated, = store.redmine_tasks(board_id, issue_id=issue_id, include_bug_deadline=True)
+                except (ValueError, OSError, sqlite3.Error, Busy):
+                    return None, ['Баги привязаны в Redmine. Не удалось обновить доску. Обновите карточку по #ID.']
+                return (updated, len(pending)), []
+
+        return self.redmine_operation(apply, 'Баги привязаны', completed=completed,
+                                      busy_message='Привязка багов в Redmine…', owner=dialog)
 
     def poll_kris_queue(self):
         store, url = self.store, self.redmine_url

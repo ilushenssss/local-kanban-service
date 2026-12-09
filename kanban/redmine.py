@@ -111,8 +111,11 @@ def bug_reference_values(value):
     return references
 
 
+TI_BUG_FIELD = '№ bz'
+
+
 def issue_references(fields):
-    names = {'основание для открытия ти': 'basis', '№ bz': 'bugs'}
+    names = {'основание для открытия ти': 'basis', status_key(TI_BUG_FIELD): 'bugs'}
     references = {}
     for field in fields:
         if not isinstance(field, dict):
@@ -976,6 +979,48 @@ def approve_ti_cz(client, issue_id):
         raise
     except Exception:
         raise RedmineError('Не удалось подтвердить согласование ТИ. Обновите карточку перед повтором.') from None
+
+
+def append_ti_bugs(client, issue_id, numbers):
+    from redminelib.exceptions import AuthError, ForbiddenError, ResourceNotFoundError, ValidationError
+
+    def field_in(issue):
+        fields = [field for field in issue.get('custom_fields') or []
+                  if status_key(field.get('name') or '') == status_key(TI_BUG_FIELD)]
+        if len(fields) != 1 or not fields[0].get('id'):
+            raise RedmineError(f'Redmine не вернул однозначное поле «{TI_BUG_FIELD}».')
+        return fields[0]
+
+    try:
+        field = field_in(client.issue.get(issue_id).raw())
+        value = field.get('value')
+        references = bug_reference_values(value)
+        original = {number for reference in references for number in reference_numbers(reference)}
+        missing = [number for number in dict.fromkeys(numbers) if number not in original]
+        if not missing:
+            return references
+        if isinstance(value, list) or value is None and field.get('multiple'):
+            updated = [*(value or []), *missing]
+        elif value is None or isinstance(value, (str, int)):
+            updated = ', '.join(part for part in (str(value or ''), ', '.join(missing)) if part)
+        else:
+            raise RedmineError(f'Не удалось прочитать текущее значение поля «{TI_BUG_FIELD}».')
+        if not client.issue.update(issue_id, custom_fields=[{'id': field['id'], 'value': updated}]):
+            raise RedmineError('Redmine не подтвердил привязку багов.')
+        saved = field_in(client.issue.get(issue_id).raw())
+        references = bug_reference_values(saved.get('value'))
+        confirmed = {number for reference in references for number in reference_numbers(reference)}
+        if saved['id'] != field['id'] or not (original | set(missing)) <= confirmed:
+            raise RedmineError('Redmine не подтвердил полный список багов. Проверьте поле в задаче.')
+        return references
+    except AuthError:
+        raise RedmineAuthError('Сеанс Redmine недействителен. Войдите заново и проверьте список багов.') from None
+    except (ForbiddenError, ResourceNotFoundError, ValidationError):
+        raise RedmineError(f'Redmine отклонил изменение поля «{TI_BUG_FIELD}». Проверьте права на изменение задачи.') from None
+    except RedmineError:
+        raise
+    except Exception:
+        raise RedmineError('Не удалось подтвердить привязку багов. Проверьте список багов в Redmine.') from None
 
 
 def read_kris_progress(client, issue_ids, project_id, *, cache=None, known_parents=None):

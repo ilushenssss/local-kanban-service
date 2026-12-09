@@ -14,6 +14,33 @@ from kanban.redmine import (APPROVAL_COLORS, department_approvals, issue_referen
 
 
 class RedmineTest(unittest.TestCase):
+    @unittest.skipUnless(find_spec('redminelib'), 'python-redmine is optional')
+    def test_append_ti_bugs_keeps_existing_references_and_is_safe_to_repeat(self):
+        for value, expected in (('https://bugs.test/show_bug.cgi?id=7\n19',
+                                 'https://bugs.test/show_bug.cgi?id=7\n19, 42'),
+                                (['7', '19'], ['7', '19', '42'])):
+            with self.subTest(value=value):
+                client = Mock()
+                field = {'id': 5, 'name': '№ bz', 'value': value}
+                client.issue.get.return_value.raw.return_value = {'custom_fields': [field]}
+
+                def save(issue_id, *, custom_fields):
+                    field['value'] = custom_fields[0]['value']
+                    return True
+
+                client.issue.update.side_effect = save
+                self.assertIn('42', redmine.append_ti_bugs(client, 101, ('7', '42', '42')))
+                client.issue.update.assert_called_once_with(101, custom_fields=[{'id': 5, 'value': expected}])
+                redmine.append_ti_bugs(client, 101, ('42',))
+                self.assertEqual(client.issue.update.call_count, 1)
+
+    @unittest.skipUnless(find_spec('redminelib'), 'python-redmine is optional')
+    def test_append_ti_bugs_detects_when_redmine_ignores_the_update(self):
+        client = Mock()
+        client.issue.get.return_value.raw.return_value = {'custom_fields': [{'id': 5, 'name': '№ bz', 'value': '7'}]}
+        with self.assertRaisesRegex(redmine.RedmineError, 'не подтвердил полный список'):
+            redmine.append_ti_bugs(client, 101, ('42',))
+
     def test_save_kris_assignees_merges_unrelated_projects_and_rejects_stale_edits(self):
         from kanban.installation import save_kris_assignee_project
 
