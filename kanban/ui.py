@@ -3662,7 +3662,10 @@ class MainWindow(QMainWindow, Async):
         elif (bid := item.data(0, Qt.UserRole)) in self.manageable_project_boards:
             name = item.data(0, Qt.UserRole + 2)
             archive = menu.addAction('Архивировать доску…', lambda: self.archive_board(bid, name))
-            archive.setEnabled(not self.mutating and not self.pending_action)
+            delete = menu.addAction('Удалить доску…', lambda: self.delete_project_board(bid, name))
+            ready = not self.mutating and not self.pending_action
+            archive.setEnabled(ready)
+            delete.setEnabled(ready)
         if menu.actions():
             menu.exec_(self.board_tree.viewport().mapToGlobal(point))
         menu.deleteLater()
@@ -6852,6 +6855,30 @@ class MainWindow(QMainWindow, Async):
 
         self.mutate(lambda rid: store.board_action(name, board_id, archive=True, request_id=rid),
                     'Доска архивирована', completed=archived)
+
+    def delete_project_board(self, board_id, name):
+        store = self.store
+        if store is None or self.access_restricted or board_id not in self.manageable_project_boards:
+            return
+        notice = (f'Удалить «{name}» без возможности восстановления? '
+                  'Будут удалены задачи и чат этой доски в TeamSync. Задачи в Redmine и Bugzilla сохранятся.')
+        if QMessageBox.warning(self, 'Удаление доски', notice, QMessageBox.Yes | QMessageBox.No,
+                               QMessageBox.No) != QMessageBox.Yes:
+            return
+        if self.store is not store or self.access_restricted:
+            return
+
+        def deleted(remaining, error):
+            if error is not None:
+                return
+            if self.board_id == board_id:
+                self.project_sections.setCurrentIndex(0)
+            if remaining:
+                self.redmine_refresh_message = f'Доска удалена. Осталось файлов в общей папке: {remaining}.'
+                self.status.setText(self.redmine_refresh_message)
+
+        self.mutate(lambda rid: store.delete_project_board(board_id, name, request_id=rid),
+                    'Доска удалена', busy_message='Удаление доски…', completed=deleted)
 
     def edit_columns(self):
         if not self.board_id:

@@ -1261,7 +1261,9 @@ class Store:
                 raise
 
     def history(self, c, task_id, uid, op, changes):
-        hid = c.execute('INSERT INTO task_history(task_id,user_id,created_at,operation,changes) VALUES(?,?,?,?,?)', (task_id, uid, now(), op, json.dumps(changes, ensure_ascii=False))).lastrowid
+        hid = self.next_row_id(c, 'task_history')
+        c.execute('INSERT INTO task_history(id,task_id,user_id,created_at,operation,changes) VALUES(?,?,?,?,?,?)',
+                  (hid, task_id, uid, now(), op, json.dumps(changes, ensure_ascii=False)))
         if not (set(changes) - {'position'}):
             return
         recipients = {r[0] for r in c.execute('SELECT user_id FROM task_assignees WHERE task_id=?', (task_id,))}
@@ -1278,9 +1280,11 @@ class Store:
         eligible = c.execute('SELECT u.id,u.login FROM users u JOIN tasks t ON t.id=:tid'
                              ' JOIN boards b ON b.id=t.board_id WHERE b.archived=0 AND u.restricted=0 AND ('
                              + self.board_visibility('u.id', 'u.role') + ')', {'tid': task_id})
-        c.executemany('INSERT OR IGNORE INTO task_notifications(history_id,user_id) VALUES(?,?)',
-                      [(hid, r['id']) for r in eligible if r['id'] != uid and
-                       (r['id'] in recipients or r['login'] in mentions)])
+        notified = [r['id'] for r in eligible if r['id'] != uid and (r['id'] in recipients or r['login'] in mentions)]
+        if notified:
+            first = self.next_row_id(c, 'task_notifications')
+            c.executemany('INSERT INTO task_notifications(id,history_id,user_id) VALUES(?,?,?)',
+                          ((first + offset, hid, recipient) for offset, recipient in enumerate(notified)))
 
     def subscribe(self, task_id, enabled):
         def apply(c, uid):
@@ -1625,7 +1629,10 @@ class Store:
         with self.connection() as c:
             board_id = self.chat_board(c, board_id)
         def apply(c, uid):
-            return c.execute('INSERT INTO team_messages(user_id,body,created_at,board_id) VALUES(?,?,?,?)', (uid, text.strip(), now(), board_id)).lastrowid
+            mid = self.next_row_id(c, 'team_messages')
+            c.execute('INSERT INTO team_messages(id,user_id,body,created_at,board_id) VALUES(?,?,?,?,?)',
+                      (mid, uid, text.strip(), now(), board_id))
+            return mid
         return self.write('team_message', [board_id, text], apply, request_id)
 
     def team_send_sticker(self, png, request_id=None, board_id=None):
@@ -1635,8 +1642,9 @@ class Store:
         png, width, height = prepare_sticker(png)
         digest = hashlib.sha256(png).hexdigest()
         def apply(c, uid):
-            mid = c.execute("INSERT INTO team_messages(user_id,body,created_at,kind,board_id) "
-                            "VALUES(?,'',?,'sticker',?)", (uid, now(), board_id)).lastrowid
+            mid = self.next_row_id(c, 'team_messages')
+            c.execute("INSERT INTO team_messages(id,user_id,body,created_at,kind,board_id) "
+                      "VALUES(?,?,'',?,'sticker',?)", (mid, uid, now(), board_id))
             c.execute('INSERT INTO team_stickers(message_id,stored_name,sha256,size,width,height,image_png) '
                       'VALUES(?,?,?,?,?,?,?)', (mid, f'inline:{mid}', digest, len(png), width, height, png))
             return mid
@@ -1733,6 +1741,12 @@ class Store:
         c.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('column_sequence',?)", (str(value),))
         return value
 
+    @staticmethod
+    def next_row_id(c, table):
+        return c.execute(f'''SELECT MAX(COALESCE((SELECT MAX(id) FROM {table}),0),
+                                  COALESCE((SELECT CAST(value AS INTEGER) FROM settings WHERE key=?),0))+1''',
+                         (f'deleted_id_floor:{table}',)).fetchone()[0]
+
     def board_action(self, name, board_id=None, archive=False, request_id=None, column_names=None, personal=False):
         if not name.strip() and not archive:
             raise ValueError('Введите название доски')
@@ -1740,7 +1754,8 @@ class Store:
             raise ValueError('Укажите названия колонок')
         def apply(c, uid):
             if board_id is None:
-                bid = c.execute('INSERT INTO boards(name,created_at) VALUES(?,?)', (name.strip(), now())).lastrowid
+                bid = self.next_row_id(c, 'boards')
+                c.execute('INSERT INTO boards(id,name,created_at) VALUES(?,?,?)', (bid, name.strip(), now()))
                 c.execute('UPDATE boards SET owner_id=?,personal=? WHERE id=?', (uid, int(personal), bid))
                 names = column_names if column_names is not None else ['Входящие', 'Запланировано', 'В работе', 'На проверке', 'Завершено']
                 for i, title in enumerate(names):
@@ -1754,6 +1769,80 @@ class Store:
                 c.execute('UPDATE boards SET name=? WHERE id=?', (name.strip(), board_id))
             return board_id
         return self.write('board', [name, board_id, archive, column_names, bool(personal)], apply, request_id)
+
+    def delete_project_board(self, board_id, expected_name, request_id=None):
+        def apply(c, uid):
+            self.require(c, 'manage', board_id)
+            board = c.execute('SELECT * FROM boards WHERE id=?', (board_id,)).fetchone()
+            if not board or not self.project_board(board) or board['name'] != expected_name:
+                raise ValueError('Доска проекта изменилась или недоступна. Обновите список досок.')
+
+            tasks = 'SELECT id FROM tasks WHERE board_id=?'
+            histories = f'SELECT id FROM task_history WHERE task_id IN ({tasks})'
+            messages = 'SELECT id FROM team_messages WHERE board_id=?'
+            ti_comments = 'SELECT id FROM ti_comments WHERE board_id=?'
+            files = [row[0] for row in c.execute(
+                f'SELECT stored_name FROM attachments WHERE task_id IN ({tasks}) UNION '
+                f'SELECT stored_name FROM team_stickers WHERE image_png IS NULL AND message_id IN ({messages})',
+                (board_id, board_id))]
+            for table in ('boards', 'tasks', 'task_history', 'task_notifications', 'team_messages', 'ti_comments',
+                          'attachments', 'comments', 'checklist_items'):
+                floor = self.next_row_id(c, table) - 1
+                c.execute('INSERT OR REPLACE INTO settings VALUES(?,?)', (f'deleted_id_floor:{table}', str(floor)))
+
+            notification_queries = {
+                'task_notice_read': tasks,
+                'notice_read:task': f'SELECT id FROM task_notifications WHERE history_id IN ({histories})',
+                'notice_read:chat': messages,
+                'notice_read:ti': 'SELECT id FROM ti_open_notifications WHERE board_id=?',
+                'notice_read:ti_mention': f'SELECT id FROM ti_mention_notifications WHERE comment_id IN ({ti_comments})',
+            }
+            for prefix, rows in notification_queries.items():
+                ids = {str(row[0]) for row in c.execute(rows, (board_id,))}
+                keys = c.execute('SELECT key FROM settings WHERE key GLOB ?', (f'{prefix}:*',)).fetchall()
+                c.executemany('DELETE FROM settings WHERE key=?',
+                              ((key,) for key, in keys if key.rsplit(':', 1)[-1] in ids))
+            c.execute('DELETE FROM settings WHERE key GLOB ? OR key GLOB ?',
+                      (f'board_read:*[,][ ]{board_id}]', f'chat_typing:board:{board_id}:*'))
+            c.executemany('DELETE FROM settings WHERE key GLOB ?',
+                          ((f'chat_typing:task:{tid}:*',) for tid, in c.execute(tasks, (board_id,)).fetchall()))
+            sections = ('bugzilla_cards', 'redmine_basis_project', 'redmine_sppi_project', 'redmine_identification',
+                        'redmine_summary', 'ti_archive', 'ti_hidden_details', 'project_sync:ti', 'project_sync:id',
+                        'project_sync:bugs')
+            c.executemany('DELETE FROM settings WHERE key=?', ((f'{section}:{board_id}',) for section in sections))
+            references = [('task_notifications', 'history_id', histories),
+                          ('team_stickers', 'message_id', messages),
+                          ('ti_mention_notifications', 'comment_id', ti_comments),
+                          ('ti_comment_reads', 'comment_id', ti_comments)]
+            references.extend((table, 'task_id', tasks) for table in (
+                'task_assignees', 'task_labels', 'checklist_items', 'comments', 'attachments',
+                'task_subscriptions'))
+            for table, field, rows in references:
+                c.execute(f'DELETE FROM {table} WHERE {field} IN ({rows})', (board_id,))
+            history_guard = c.execute("SELECT sql FROM sqlite_master WHERE type='trigger' "
+                                      "AND name='immutable_history_delete'").fetchone()[0]
+            c.execute('DROP TRIGGER immutable_history_delete')
+            c.execute(f'DELETE FROM task_history WHERE task_id IN ({tasks})', (board_id,))
+            c.execute(history_guard)
+            for table in ('ti_comments', 'team_messages', 'redmine_links', 'tasks', 'retired_labels',
+                          'labels', 'columns', 'board_members'):
+                c.execute(f'DELETE FROM {table} WHERE board_id=?', (board_id,))
+            c.execute('DELETE FROM boards WHERE id=?', (board_id,))
+            self.audit_access(c, 'board_deleted', [board_id, expected_name])
+            return files
+
+        files = self.write('board_delete', [board_id, expected_name], apply, request_id)
+        remaining = 0
+        for name in files:
+            if not name or Path(name).name != name or '\\' in name or ':' in name or name in ('.', '..'):
+                remaining += 1
+                continue
+            try:
+                (self.folder / 'attachments' / name).unlink(missing_ok=True)
+            except OSError:
+                remaining += 1
+                logging.warning('Could not remove a file belonging to deleted board %s', board_id, exc_info=True)
+        return remaining
 
     def columns(self, board_id):
         with self.connection() as c:
@@ -2110,8 +2199,9 @@ class Store:
             raise ValueError('Введите сообщение.')
 
         def apply(c, uid):
-            comment_id = c.execute('INSERT INTO ti_comments(board_id,issue_id,user_id,body,created_at) VALUES(?,?,?,?,?)',
-                                   (board_id, issue_id, uid, text, now())).lastrowid
+            comment_id = self.next_row_id(c, 'ti_comments')
+            c.execute('INSERT INTO ti_comments(id,board_id,issue_id,user_id,body,created_at) VALUES(?,?,?,?,?,?)',
+                      (comment_id, board_id, issue_id, uid, text, now()))
             if logins := mention_logins(text):
                 c.executemany('INSERT INTO ti_mention_notifications(comment_id,user_id) VALUES(?,?)',
                               ((comment_id, user['id']) for user in self.ti_discussion_users_in(c, board_id, uid)
@@ -2692,7 +2782,8 @@ class Store:
                 c.execute('UPDATE tasks SET column_id=?,title=?,description=?,priority=?,due_date=?,position=?,updated_at=?,completed_at=?,archived=?,version=version+1 WHERE id=?', values + (tid,))
             else:
                 number = c.execute('SELECT COALESCE(MAX(number),0)+1 FROM tasks WHERE board_id=?', (bid,)).fetchone()[0]
-                tid = c.execute('INSERT INTO tasks(column_id,title,description,priority,due_date,position,updated_at,completed_at,archived,board_id,number,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)', values + (bid, number, now())).lastrowid
+                tid = self.next_row_id(c, 'tasks')
+                c.execute('INSERT INTO tasks(id,column_id,title,description,priority,due_date,position,updated_at,completed_at,archived,board_id,number,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)', (tid,) + values + (bid, number, now()))
             if not card_only:
                 c.execute('DELETE FROM task_assignees WHERE task_id=?', (tid,))
                 for name in sorted(set(changes_to_save.get('assignees', []))):
@@ -2717,7 +2808,8 @@ class Store:
                 c.execute('DELETE FROM checklist_items WHERE task_id=?', (tid,))
                 for i, item in enumerate(changes_to_save.get('checklist', [])):
                     if item['text'].strip():
-                        c.execute('INSERT INTO checklist_items(task_id,text,done,position) VALUES(?,?,?,?)', (tid, item['text'], int(item['done']), i))
+                        c.execute('INSERT INTO checklist_items(id,task_id,text,done,position) VALUES(?,?,?,?,?)',
+                                  (self.next_row_id(c, 'checklist_items'), tid, item['text'], int(item['done']), i))
             current = self.detail_in(c, tid)
             fields = ['title', 'description', 'column_id', 'position', 'priority', 'due_date', 'completed_at', 'archived', 'assignees', 'labels', 'checklist']
             changes = {k: [old[k] if old else None, current[k]] for k in fields if not old or old[k] != current[k]}
@@ -2731,7 +2823,9 @@ class Store:
         def apply(c, uid):
             d = self.detail_in(c, task_id)
             self.active_board(c, d['board_id'])
-            cid = c.execute('INSERT INTO comments(task_id,user_id,body,created_at) VALUES(?,?,?,?)', (task_id, uid, text.strip(), now())).lastrowid
+            cid = self.next_row_id(c, 'comments')
+            c.execute('INSERT INTO comments(id,task_id,user_id,body,created_at) VALUES(?,?,?,?,?)',
+                      (cid, task_id, uid, text.strip(), now()))
             self.history(c, task_id, uid, 'Комментарий', {'text': text.strip()})
             return cid
         return self.write('comment', [task_id, text], apply, request_id)
@@ -2759,7 +2853,9 @@ class Store:
                     dst.flush()
                     os.fsync(dst.fileno())
                 os.replace(str(temp), str(target))
-                aid = c.execute('INSERT INTO attachments(task_id,user_id,original_name,stored_name,size,sha256,created_at) VALUES(?,?,?,?,?,?,?)', (task_id, uid, source.name, internal, size, digest.hexdigest(), now())).lastrowid
+                aid = self.next_row_id(c, 'attachments')
+                c.execute('INSERT INTO attachments(id,task_id,user_id,original_name,stored_name,size,sha256,created_at) VALUES(?,?,?,?,?,?,?,?)',
+                          (aid, task_id, uid, source.name, internal, size, digest.hexdigest(), now()))
                 self.history(c, task_id, uid, 'Вложение', {'name': source.name, 'sha256': digest.hexdigest()})
                 return aid
             finally:

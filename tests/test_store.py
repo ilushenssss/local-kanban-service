@@ -1116,6 +1116,43 @@ class StoreTest(unittest.TestCase):
             self.s.save_task(d)
         self.assertEqual(self.s.detail(d['id'])['version'], 1)
         self.assertEqual(len(self.s.detail(d['id'])['history']), 1)
+    def test_delete_project_board_removes_its_data_and_preserves_ids_and_other_boards(self):
+        kept = self.create()
+        bob = Store(self.s.folder, 'bob')
+        board = self.s.board_action('Проект / Версия', column_names=['Проект ТИ'])
+        self.s.set_board_access(board, [bob.profile()['id']], self.s.profile()['id'])
+        task = self.s.save_task(dict(self.base, board_id=board, column_id=self.s.columns(board)[0]['id']))
+        tid = task['id']
+        self.s.comment(tid, 'Комментарий')
+        self.s.subscribe(tid, True)
+        path = self.root / 'file.txt'
+        path.write_text('Данные', encoding='utf-8')
+        self.s.attach(tid, path)
+        file = self.s.folder / 'attachments' / self.s.detail(tid)['attachments'][0]['stored_name']
+        message = self.s.team_send('Обсуждение', board_id=board)
+        self.s.team_mark_read(message, board_id=board)
+        self.s.link_redmine_issue(board, 42, 'ТИ', 'Проект ТИ', 'Проект ТИ')
+        self.s.add_ti_comment(board, 42, '@bob Проверьте')
+        self.s.set_redmine_sppi_project(board, 'СППИ')
+        with self.assertRaises(AccessDenied):
+            bob.delete_project_board(board, 'Проект / Версия')
+        self.assertEqual(self.s.delete_project_board(board, 'Проект / Версия', 'delete-version'), 0)
+        self.assertEqual(self.s.delete_project_board(board, 'Проект / Версия', 'delete-version'), 0)
+        self.assertFalse(file.exists())
+        with self.s.connection() as c:
+            self.assertEqual(c.execute('PRAGMA foreign_key_check').fetchall(), [])
+            with self.assertRaisesRegex(sqlite3.IntegrityError, 'history is immutable'):
+                c.execute('DELETE FROM task_history WHERE task_id=?', (kept['id'],))
+            for table, field in (('boards', 'id'), ('redmine_links', 'board_id'), ('ti_comments', 'board_id'),
+                                 ('team_messages', 'board_id'), ('tasks', 'board_id')):
+                self.assertIsNone(c.execute(f'SELECT 1 FROM {table} WHERE {field}=?', (board,)).fetchone())
+            self.assertIsNone(c.execute('SELECT 1 FROM settings WHERE key IN (?,?)',
+                                       (f'redmine_sppi_project:{board}', 'board_read:' + json.dumps(['alice', board]))).fetchone())
+        self.assertEqual(self.s.detail(kept['id'])['title'], self.base['title'])
+        self.assertGreater(self.s.board_action('Проект / Другая версия'), board)
+        self.assertGreater(self.create()['id'], tid)
+        self.assertGreater(self.s.team_send('Новая запись', board_id=self.bid), message)
+
     def test_attachment_unique_retry_and_no_overwrite(self):
         d = self.create()
         path = self.root / 'договор.txt'

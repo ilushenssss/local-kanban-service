@@ -3011,8 +3011,9 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
         self.assertIn(board, window.manageable_project_boards)
 
         def menu_opened(menu, _position):
-            action, = menu.actions()
+            action, delete = menu.actions()
             self.assertEqual(action.text(), 'Архивировать доску…')
+            self.assertEqual(delete.text(), 'Удалить доску…')
             self.assertTrue(action.isEnabled())
             action.trigger()
 
@@ -3034,6 +3035,38 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
         with self.store.connection() as c:
             self.assertEqual(c.execute('SELECT archived FROM boards WHERE id=?', (board,)).fetchone()[0], 1)
             self.assertEqual(c.execute('SELECT issue_id FROM redmine_links WHERE board_id=?', (board,)).fetchone()[0], 42)
+
+    def test_project_board_context_menu_confirms_deletion_of_the_target_board(self):
+        from PyQt5.QtWidgets import QMenu
+
+        board = self.store.board_action('Разработка / Версия', column_names=['Проект ТИ'])
+        self.store.link_redmine_issue(board, 42, 'ТИ', 'Проект ТИ', 'Проект ТИ')
+        with patch('kanban.ui.Store', return_value=self.store):
+            window = MainWindow(str(self.store.folder))
+            self.windows.append(window)
+            window.resize(1100, 700)
+            window.show()
+            wait_for(lambda: not window.loading and board in window.board_items)
+        tree = window.board_tree
+        node = window.board_items[board]
+        tree.scrollToItem(node)
+        point = tree.visualRect(tree.indexFromItem(node, 0)).center()
+
+        def delete(menu, _position):
+            action = next(action for action in menu.actions() if action.text() == 'Удалить доску…')
+            action.trigger()
+
+        with patch.object(QMenu, 'exec_', new=delete), \
+                patch.object(QMessageBox, 'warning', side_effect=[QMessageBox.No, QMessageBox.Yes]) as confirm:
+            tree.customContextMenuRequested.emit(point)
+            self.assertIn(board, window.board_items)
+            tree.customContextMenuRequested.emit(point)
+            wait_for(lambda: not window.loading and not window.mutating and board not in window.board_items)
+        self.assertIn('Разработка / Версия', confirm.call_args.args[2])
+        self.assertEqual(window.board_id, self.bid)
+        with self.store.connection() as c:
+            self.assertIsNone(c.execute('SELECT id FROM boards WHERE id=?', (board,)).fetchone())
+            self.assertIsNone(c.execute('SELECT issue_id FROM redmine_links WHERE board_id=?', (board,)).fetchone())
 
     def test_project_context_menu_edits_fpo_using_the_projects_redmine_members(self):
         from importlib.util import find_spec

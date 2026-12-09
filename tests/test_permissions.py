@@ -57,6 +57,15 @@ class PermissionsTest(unittest.TestCase):
             archived = c.execute('SELECT name,archived FROM boards WHERE id=?', (own,)).fetchone()
         self.assertEqual(tuple(archived), ('Проект / Доска менеджера', 1))
 
+    def test_project_board_deletion_can_be_retried_by_its_manager(self):
+        name = 'Проект / Версия'
+        own = self.manager.board_action(name)
+        other = self.admin.board_action('Проект / Чужая доска')
+        with self.assertRaises(AccessDenied):
+            self.manager.delete_project_board(other, 'Проект / Чужая доска')
+        self.assertEqual(self.manager.delete_project_board(own, name, 'delete-board'), 0)
+        self.assertEqual(self.manager.delete_project_board(own, name, 'delete-board'), 0)
+
     def test_kris_project_settings_require_management_and_an_active_project(self):
         project = 'Разработка'
         self.manager.board_action(f'{project} / Версия')
