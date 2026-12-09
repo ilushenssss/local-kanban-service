@@ -1,5 +1,4 @@
 import copy
-from contextlib import nullcontext
 import csv
 import datetime as dt
 import getpass
@@ -4248,7 +4247,7 @@ class MainWindow(QMainWindow, Async):
             direct = self.permissions.get('sync_integrations', False)
             self.create_kris_item.setHidden(not (direct or delegated))
             self.create_kris_item.setDisabled(not self.kris_projects)
-            self.kris_requests_item.setHidden(not delegated)
+            self.kris_requests_item.setHidden(not (direct or delegated))
             wanted = [(b['id'], b['name']) for b in boards]
             current = [(self.board_tabs.tabData(i), self.board_tabs.tabText(i)) for i in range(self.board_tabs.count())]
             self.board_tabs.blockSignals(True)
@@ -5265,15 +5264,6 @@ class MainWindow(QMainWindow, Async):
                 if not self.save_kris_changes(dialog, current, parent_id, pending, saved):
                     finished(self.status.text())
 
-            def show_kris_progress(result):
-                nonlocal parent_id, progress, subtasks
-                progress = result
-                parent_id = progress['parent_id']
-                subtasks = progress['subtasks']
-                overview.set_progress(progress)
-                render_subtasks()
-                update_ti_actions()
-
             def create_kris():
                 prompt = QDialog(dialog)
                 prompt.setWindowTitle(kris_create.text())
@@ -5310,20 +5300,11 @@ class MainWindow(QMainWindow, Async):
                     finished('Подключение к Redmine изменилось. Откройте карточку ТИ заново.')
                     return
                 set_busy(True)
-                message.setText('Создание задачи КРИС_ТИ…')
+                def queued(request_id, error):
+                    if dialog_open and not self.access_restricted:
+                        finished(error or f'Заявка #{request_id} отправлена выбранному менеджеру.')
 
-                def created(result, error):
-                    if not dialog_open or self.access_restricted:
-                        return
-                    notice = ''
-                    if result is not None:
-                        updated_progress, new_id = result
-                        show_kris_progress(updated_progress)
-                        notice = f'Создана задача #{new_id}.' if new_id else f'Найдена КРИС_ТИ #{parent_id}.'
-                    finished('\n'.join(filter(None, (notice, error))))
-
-                if not self.create_ti_kris(dialog, current, parent_id, title, created):
-                    finished(self.status.text())
+                self.enqueue_ti_kris(dialog, current, queued, manual=dict(title=title, parent_id=parent_id))
 
             def preview_kris():
                 def ready():
@@ -5339,18 +5320,12 @@ class MainWindow(QMainWindow, Async):
                         return
                     set_busy(True)
 
-                    def created(result, error):
+                    def queued(request_id, error):
                         if dialog_open and not self.access_restricted:
-                            if result is not None:
-                                updated_progress, count = result
-                                show_kris_progress(updated_progress)
-                                finished(error or f'КРИС_ТИ #{parent_id} · новых подзадач: {count}.')
-                            else:
-                                finished(error)
+                            finished(error or f'Заявка #{request_id} отправлена выбранному менеджеру.')
                         completed(error)
 
-                    if not self.create_ti_kris(owner, current, parent_id, '', created, plan=(rows, points, reviewed)):
-                        created(None, self.status.text() or 'Создание задач отменено.')
+                    self.enqueue_ti_kris(owner, current, queued, rows=rows, points=points)
 
                 set_busy(True)
                 self.open_kris_plan(dialog, current['issue_id'], context, ready, finished, submit_plan)
@@ -5798,20 +5773,11 @@ class MainWindow(QMainWindow, Async):
         issue = QLineEdit()
         form.addRow('Проект TeamSync', project)
         form.addRow('ID ТИ или редакции в Redmine', issue)
-        delegation = None
-        if direct and can_delegate:
-            delegation = QCheckBox('Отправить заявку выбранному менеджеру')
-            delegation.setChecked(True)
-            form.addRow(delegation)
         layout.addLayout(form)
         notice = ti_text('', 'Muted')
         layout.addWidget(notice)
         actions = QHBoxLayout()
-        result_url = QUrl()
-        link = button('Открыть КРИС ТИ в Redmine', lambda: QDesktopServices.openUrl(result_url), actions)
-        link.hide()
-        history = button('Мои заявки', self.open_kris_request_history, actions)
-        history.setVisible(can_delegate)
+        button('Мои заявки', self.open_kris_request_history, actions)
         actions.addStretch()
         load = button('Загрузить ТИ', lambda: start(), actions, 'primary')
         button('Закрыть', dialog.reject, actions)
@@ -5830,14 +5796,10 @@ class MainWindow(QMainWindow, Async):
                 notice.setText('Введите положительный ID ТИ или редакции из Redmine.')
                 return
             issue_id, name = int(value), project.currentText()
-            delegated = not direct or (delegation is not None and delegation.isChecked())
-            link.hide()
             load.setEnabled(False)
 
             def context():
-                if delegated:
-                    return KrisQueue(store).creation_context(name)
-                return store.require_kris_project_settings(name, include_people=True)
+                return KrisQueue(store).creation_context(name)
 
             def analysed(error):
                 notice.setText(error)
@@ -5848,44 +5810,18 @@ class MainWindow(QMainWindow, Async):
                     completed('Подключение или доступ изменились. Откройте форму заново.')
                     return
 
-                if delegated:
-                    def queued(request_id, error):
-                        if error is not None:
-                            completed(error_text(error))
-                            return
-                        if ready():
-                            notice.setText(f'Заявка #{request_id} отправлена. Результат появится в «Моих заявках».')
-                        completed('')
+                def queued(request_id, error):
+                    if error is not None:
+                        completed(error_text(error))
+                        return
+                    if ready():
+                        notice.setText(f'Заявка #{request_id} отправлена. Результат появится в «Моих заявках».')
+                    completed('')
 
-                    self.work_with_loading(lambda: KrisQueue(store).enqueue(name, issue_id, url, rows, points),
-                                           queued, 'Отправка заявки…', owner=owner)
-                    return
+                self.work_with_loading(lambda: KrisQueue(store).enqueue(name, issue_id, url, rows, points),
+                                       queued, 'Отправка заявки…', owner=owner)
 
-                def create(client, _rid, _statuses):
-                    current = context()
-                    self.validate_kris_plan_people(current, rows)
-                    project_id = self.redmine_project_id(current['project'])
-                    with store.reserve_kris_parent(project_id, issue_id):
-                        root_id, count, error = KrisQueue(store).run_direct(
-                            current['project'], issue_id, url, lambda: kris_creation.create_plan(
-                                client, project_id, current['board_name'], issue_id, url, rows, points,
-                                reviewed=reviewed))
-                    return (root_id, count) if root_id else None, [error] if error else []
-
-                def created(result, error):
-                    nonlocal result_url
-                    if ready() and result is not None:
-                        root_id, count = result
-                        result_url = QUrl(f'{url.rstrip("/")}/issues/{root_id}')
-                        link.show()
-                        notice.setText(error or f'КРИС_ТИ #{root_id} · новых подзадач: {count}.')
-                    completed(error)
-
-                if not self.redmine_operation(create, 'КРИС_ТИ создана', completed=created, owner=owner,
-                                              refresh_board=False, busy_message='Создание задачи КРИС_ТИ…'):
-                    completed(self.status.text() or 'Создание задач отменено.')
-
-            self.open_kris_plan(dialog, issue_id, context, ready, analysed, submit_plan, delegated=delegated)
+            self.open_kris_plan(dialog, issue_id, context, ready, analysed, submit_plan)
 
         issue.returnPressed.connect(load.click)
         issue.setFocus()
@@ -5893,12 +5829,11 @@ class MainWindow(QMainWindow, Async):
         opened = False
         dialog.deleteLater()
 
-    def open_kris_plan(self, parent, issue_id, read_context, ready, analysed, submit_plan, *, delegated=False):
+    def open_kris_plan(self, parent, issue_id, read_context, ready, analysed, submit_plan):
         access_error = 'Подключение или доступ изменились. Откройте форму заново.'
         if not ready():
             analysed(access_error)
             return
-        url = self.redmine_url
         base = self.redmine_config_base()
 
         def read(client, _rid, _statuses):
@@ -5932,8 +5867,8 @@ class MainWindow(QMainWindow, Async):
             analysed(error)
             if result is not None:
                 self.show_kris_creation_preview(parent, issue_id, result, load_plan, submit_plan,
-                                                load_memberships=None if delegated else load_memberships,
-                                                delegated=delegated)
+                                                load_memberships=load_memberships if self.permissions.get('sync_integrations') else None,
+                                                delegated=True)
 
         def load_memberships(owner, completed):
             if not ready():
@@ -5957,26 +5892,8 @@ class MainWindow(QMainWindow, Async):
                 completed(None, access_error)
                 return
 
-            if delegated:
-                details = '\n'.join(
-                    f'Пункт {row["point"]} · {row["tracker"]} · {row["name"]}' for row in rows)
-                completed(details, '')
-                return
-
-            def review(client, _rid, _statuses):
-                context = read_context()
-                self.validate_kris_plan_people(context, rows)
-                project_id = self.redmine_project_id(context['project'])
-                try:
-                    plan = kris_creation.review_plan(client, project_id, context['board_name'], issue_id,
-                                                     url, rows, points)
-                except kris_creation.AssigneeMatchError as error:
-                    return {'membership_report': error.report}, [str(error)]
-                return plan, []
-
-            if not self.redmine_operation(review, 'Список задач подготовлен', completed=completed, owner=owner,
-                                          refresh_board=False, busy_message='Подготовка списка задач КРИС_ТИ…'):
-                completed(None, self.status.text() or 'Подготовка списка отменена.')
+            details = '\n'.join(f'Пункт {row["point"]} · {row["tracker"]} · {row["name"]}' for row in rows)
+            completed(details, '')
 
         if not self.redmine_operation(read, 'Анализ ТИ выполнен', completed=loaded, owner=parent,
                                       refresh_board=False, busy_message='Анализ ТИ…'):
@@ -6155,62 +6072,15 @@ class MainWindow(QMainWindow, Async):
         opened = False
         dialog.deleteLater()
 
-    @staticmethod
-    def validate_kris_plan_people(context, rows):
-        active = {person['id']: person['login'] for person in context['people']}
-        if any(row['employee_id'] is not None and active.get(row['employee_id']) != row['login'] for row in rows):
-            raise ValueError('Список сотрудников изменился. Откройте план заново.')
+    def enqueue_ti_kris(self, dialog, task, completed, *, rows=(), points=(), manual=None):
+        store, url = self.store, self.redmine_url
 
-    def create_ti_kris(self, dialog, task, parent_id, title, completed, *, plan=None):
-        store = self.store
-        board_id, ti_id = task['board_id'], task['issue_id']
-        url = self.redmine_url
+        def enqueue():
+            return KrisQueue(store).enqueue(None, task['issue_id'], url, rows, points,
+                                            board_id=task['board_id'], manual=manual)
 
-        def create(client, rid, _statuses):
-            context = store.kris_creation_context(board_id, ti_id, include_people=plan is not None)
-            if plan is not None:
-                self.validate_kris_plan_people(context, plan[0])
-            known_parent = context['parent_id']
-            if plan is None and parent_id and known_parent not in (None, parent_id):
-                raise ValueError('Связь с КРИС_ТИ изменилась. Откройте карточку ТИ заново.')
-            project_id = self.redmine_project_id(context['project'])
-            reservation = nullcontext() if parent_id and plan is None else store.reserve_kris_parent(project_id, ti_id)
-            with reservation:
-                errors = []
-                if plan is None:
-                    root_id, value = KrisQueue(store).run_direct(context['project'], ti_id, url,
-                        lambda: redmine.create_kris_issue(client, project_id, ti_id, title,
-                                                         parent_id=parent_id or known_parent,
-                                                         add_child=bool(parent_id)), manual=True)
-                    reference = f'Задача #{value} создана.' if value else f'Найдена КРИС_ТИ #{root_id}.'
-                else:
-                    rows, points, reviewed = plan
-                    root_id, value, error = KrisQueue(store).run_direct(context['project'], ti_id, url,
-                        lambda: kris_creation.create_plan(client, project_id, context['board_name'],
-                                                          ti_id, url, rows, points, reviewed=reviewed))
-                    if error:
-                        errors.append(error)
-                    if root_id is None:
-                        return None, errors
-                    reference = f'КРИС_ТИ #{root_id} · новых подзадач: {value}.'
-                try:
-                    parent = client.issue.get(root_id, include='children').raw()
-                    if str(ti_id) not in redmine.kris_ti_ids(parent):
-                        return None, [*errors, f'{reference} Проверьте поле «Расположение ТИ» в Redmine.']
-                    if plan is None and parent_id and not any(child.get('id') == value for child in parent.get('children', ())):
-                        return None, [*errors, f'{reference} Redmine ещё не вернул её в подзадачах. Обновите карточку ТИ.']
-                    progress = redmine.read_kris_children(client, root_id, {}, parent=parent)
-                except Exception:
-                    return None, [*errors, f'{reference} Не удалось перечитать КРИС_ТИ. Обновите карточку ТИ.']
-                try:
-                    if store.save_kris_progress(board_id, ti_id, context['revision'], progress, rid):
-                        return (progress, value), errors
-                except (OSError, sqlite3.Error, ValueError, Busy):
-                    pass
-                return (progress, value), [*errors, 'Не удалось сохранить обновление на доске. Обновите карточку ТИ.']
-
-        return self.redmine_operation(create, 'КРИС_ТИ обновлена', completed=completed, owner=dialog,
-                                      busy_message='Создание задачи КРИС_ТИ…')
+        self.work_with_loading(enqueue, lambda request_id, error: completed(
+            request_id, error_text(error) if error else ''), 'Отправка заявки…', owner=dialog)
 
     def load_kris_status_options(self, dialog, task, parent_id, subtask_id, completed):
         board_id, ti_id = task['board_id'], task['issue_id']

@@ -1,3 +1,4 @@
+import json
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -31,7 +32,7 @@ class KrisQueueTest(unittest.TestCase):
         return self.employee.enqueue('Проект', 42, self.url, self.rows, self.points)
 
     def test_staff_permissions_manager_selection_and_history(self):
-        with self.assertRaises(AccessDenied):
+        with self.assertRaisesRegex(ValueError, 'выбрать менеджера'):
             self.enqueue()
         with self.assertRaises(AccessDenied):
             self.employee.configure(self.manager_id, [self.employee_id])
@@ -72,7 +73,7 @@ class KrisQueueTest(unittest.TestCase):
         self.assertEqual(self.admin.history()[0]['state'], 'queued')
         with self.manager.store.connection() as c:
             self.assertNotIn('local-secret', ''.join(c.iterdump()))
-            c.execute('UPDATE kris_requests SET next_attempt=0')
+            c.execute('UPDATE kris_requests SET next_attempt=0,plan=?', (json.dumps([self.rows, self.points]),))
             c.commit()
         reviewed = {'version_id': 87}
         with patch('kanban.kris_queue.redmine.connect') as connect, \
@@ -85,10 +86,16 @@ class KrisQueueTest(unittest.TestCase):
         create.assert_called_once_with(*review.call_args.args, reviewed=reviewed)
         self.assertEqual(self.admin.history()[0]['state'], 'done')
 
-    def test_direct_creation_is_audited(self):
-        self.assertEqual(self.manager.run_direct('Проект', 42, self.url, lambda: (72, 1, '')), (72, 1, ''))
-        self.assertEqual(self.admin.history()[0]['root_id'], 72)
-        self.assertEqual(self.employee.history(own=True), [])
+    def test_admin_uses_selected_manager_without_a_personal_grant(self):
+        with self.assertRaisesRegex(ValueError, 'выбрать менеджера'):
+            self.admin.enqueue('Проект', 42, self.url, self.rows, self.points)
+        self.admin.configure(self.manager_id, [])
+        request_id = self.admin.enqueue('Проект', 42, self.url, self.rows, self.points)
+        self.assertIsNone(self.admin.claim(self.url))
+        request = self.manager.claim(self.url)
+        self.assertEqual(request['id'], request_id)
+        self.assertEqual(self.manager.validate(request)['board_name'], '')
+        self.assertEqual(self.admin.history()[0]['manager'], 'Менеджер')
 
     def test_waiting_request_survives_restart_and_abandoned_claim_is_not_replayed(self):
         self.admin.configure(self.manager_id, [self.employee_id])

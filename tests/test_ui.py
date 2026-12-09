@@ -2711,6 +2711,7 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
         from types import SimpleNamespace
         from unittest.mock import Mock, call
         from PyQt5.QtWidgets import QLabel
+        from kanban.kris_queue import KrisQueue
 
         if not find_spec('redminelib'):
             self.skipTest('python-redmine is optional')
@@ -2720,6 +2721,8 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
         self.store.link_redmine_issue(board, 42, 'Новая ТИ', 'Проект ТИ', 'Проект ТИ')
         manager = Store(self.store.folder, 'colleague')
         self.store.set_role(manager.profile()['id'], 'manager')
+        queue = KrisQueue(manager)
+        KrisQueue(self.store).configure(manager.profile()['id'], [])
         designer = Store(self.store.folder, 'designer')
         self.store.save_user('designer', 'Документов Иван', designer.profile()['id'])
 
@@ -2833,38 +2836,42 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
             dialog.show()
             tabs = dialog.findChild(QTabWidget, 'TiDetailTabs')
             tabs.setCurrentIndex(1)
-            create = next(button for button in tabs.widget(1).findChildren(QPushButton) if button.text() == 'Создать КРИС_ТИ')
-            table = tabs.widget(1).findChild(QTableWidget, 'KrisApprovalTable')
-            self.assertTrue(table.isHidden())
-            create.click()
-            wait_for(lambda: previews)
-            config.write_text('''{"Разработка": {
-                "КС РСО": ["a", "b", "c", "d"],
-                "КС РСО РЕЗ": ["Документов Иван", "test-doc", "developer", "reviewer"],
-                "БД ПИВ": "database", "СОК": "sok-owner"}}''', encoding='utf-8')
-            create.click()
-            wait_for(lambda: len(previews) == 2)
-            manual = next(action for button in dialog.findChildren(QPushButton) if button.menu()
-                          for action in button.menu().actions() if action.text() == 'Создать КРИС_ТИ вручную…')
-            manual.trigger()
-            client.issue.create.assert_not_called()
-            manual.trigger()
-            wait_for(lambda: create.text() == 'Добавить подзадачу' and create.isEnabled())
-            self.assertEqual(self.store.redmine_tasks(board)[0]['kris_progress']['parent_id'], 72)
-            for count in (1, 2):
+            page = tabs.widget(1)
+            table = page.findChild(QTableWidget, 'KrisApprovalTable')
+            if not inspected:
+                self.assertTrue(table.isHidden())
+                create = next(button for button in page.findChildren(QPushButton) if button.text() == 'Создать КРИС_ТИ')
                 create.click()
-                wait_for(lambda: table.rowCount() == count and create.isEnabled())
-                self.assertTrue(table.isVisible())
-                self.assertEqual(table.item(count - 1, 0).text(), titles[count])
+                wait_for(lambda: previews)
+                config.write_text('''{"Разработка": {
+                    "КС РСО": ["a", "b", "c", "d"],
+                    "КС РСО РЕЗ": ["Документов Иван", "test-doc", "developer", "reviewer"],
+                    "БД ПИВ": "database", "СОК": "sok-owner"}}''', encoding='utf-8')
+                create.click()
+                wait_for(lambda: len(previews) == 2)
+                manual = next(action for button in dialog.findChildren(QPushButton) if button.menu()
+                              for action in button.menu().actions() if action.text() == 'Создать КРИС_ТИ вручную…')
+                manual.trigger()
+                client.issue.create.assert_not_called()
+                manual.trigger()
+            else:
+                self.assertEqual(table.rowCount(), len(inspected) - 1)
+                create = next(button for button in page.findChildren(QPushButton) if button.text() == 'Добавить подзадачу')
+                create.click()
+            wait_for(lambda: any('отправлена выбранному менеджеру' in label.text() for label in dialog.findChildren(QLabel)))
             inspected.append(True)
             return QDialog.Accepted
 
         task = {'board_id': board, 'redmine_id': 42}
-        with patch.object(window, 'redmine_project_id', return_value=49) as project_id, \
-             patch.object(window, 'redmine_config_base', return_value=base), patch.object(QDialog, 'exec_', new=inspect):
-            window.show_redmine_task(task)
-            wait_for(lambda: inspected and not window.loading and not window.mutating)
-        self.assertEqual(project_id.call_args_list, [call('Разработка')] * 3)
+        with patch('kanban.installation.load_redmine_project_id', return_value=49) as project_id, \
+                patch('kanban.kris_queue.redmine.connect', return_value=client), \
+                patch.object(window, 'redmine_config_base', return_value=base), patch.object(QDialog, 'exec_', new=inspect):
+            for count in range(3):
+                window.show_redmine_task(task)
+                wait_for(lambda: len(inspected) == count + 1 and not window.loading and not window.mutating)
+                self.assertEqual(client.issue.create.call_count, count)
+                queue.process_one(window.redmine_url, ('rm-manager', 'local'), base)
+        self.assertEqual(project_id.call_args_list, [call(base, 'Разработка')] * 3)
         self.assertEqual(client.issue.create.call_args_list,
                          [call(project_id=49, subject=titles[0], custom_fields=[{'id': 12, 'value': '42'}]),
                           call(project_id=49, parent_issue_id=72, subject=titles[1]),
@@ -2884,7 +2891,7 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
 
         with patch.object(QDialog, 'exec_', new=inspect_employee):
             employee.show_redmine_task(task)
-            wait_for(lambda: len(inspected) == 2)
+            wait_for(lambda: len(inspected) == 4)
 
     def test_kris_plan_submits_the_selected_employees_and_keeps_choices_on_error(self):
         from PyQt5.QtWidgets import QLabel, QWidget
@@ -3227,11 +3234,12 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
     def test_project_kris_creation_loads_a_revision_without_adding_it_to_a_board(self):
         from types import SimpleNamespace
         from unittest.mock import Mock
-        from PyQt5.QtCore import QUrl
-        from PyQt5.QtGui import QDesktopServices
+        from kanban.kris_queue import KrisQueue
 
         board = self.store.board_action('Разработка / Доска')
         self.store.set_redmine_settings('https://redmine.example.test', {})
+        manager = Store(self.store.folder, 'colleague')
+        KrisQueue(self.store).configure(manager.profile()['id'], [])
         with patch('kanban.ui.Store', return_value=self.store):
             window = MainWindow(str(self.store.folder))
             self.windows.append(window)
@@ -3258,7 +3266,7 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
                 combo.setCurrentIndex(combo.findText('designer'))
                 submit = find_button(dialog, 'Проверить задачи')
                 submit.click()
-                wait_for(lambda: submit.text() == 'Подтвердить создание')
+                wait_for(lambda: submit.text() == 'Отправить заявку')
                 create.assert_not_called()
                 submit.click()
                 wait_for(lambda: dialog.result() == QDialog.Accepted)
@@ -3270,21 +3278,24 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
             client.issue.get.assert_not_called()
             dialog.findChild(QLineEdit).setText('#725648')
             load.click()
-            link = find_button(dialog, 'Открыть КРИС ТИ в Redmine')
-            wait_for(link.isVisible)
-            with patch.object(QDesktopServices, 'openUrl') as open_url:
-                link.click()
-                open_url.assert_called_once_with(QUrl('https://redmine.example.test/issues/72'))
+            wait_for(lambda: any('отправлена' in label.text() for label in dialog.findChildren(QLabel)))
             return QDialog.Accepted
 
-        with patch.object(window, 'redmine_project_id', return_value=49), \
-                patch('kanban.installation.load_kris_assignee_project', return_value=defaults), \
-                patch('kanban.kris_creation.review_plan', return_value=reviewed) as review, \
+        with patch('kanban.installation.load_kris_assignee_project', return_value=defaults), \
                 patch('kanban.kris_creation.create_plan', return_value=(72, 6, '')) as create, \
                 patch.object(QDialog, 'exec_', new=inspect):
             self.assertFalse(window.create_kris_item.isHidden())
             window.board_tree.itemActivated.emit(window.create_kris_item, 0)
-        client.issue.get.assert_called_once_with(725648)
+            client.issue.get.assert_called_once_with(725648)
+            create.assert_not_called()
+        queue = KrisQueue(manager)
+        with patch('kanban.kris_queue.redmine.connect') as connect, \
+                patch('kanban.installation.load_redmine_project_id', return_value=49), \
+                patch('kanban.kris_creation.review_plan', return_value=reviewed) as review, \
+                patch('kanban.kris_creation.create_plan', return_value=(72, 6, '')) as create:
+            queue.process_one(window.redmine_url, ('rm-manager', 'local'), '.')
+        self.assertIs(create.call_args.args[0], connect.return_value)
+        client.issue.create.assert_not_called()
         self.assertEqual(review.call_args.args[1:4], (49, '', 725648))
         self.assertEqual(create.call_args.args[1:4], (49, '', 725648))
         self.assertEqual(create.call_args.args[5][4]['login'], 'designer')
@@ -3368,14 +3379,14 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
         from importlib.util import find_spec
         from types import SimpleNamespace
         from unittest.mock import Mock
-        from PyQt5.QtCore import QUrl
-        from PyQt5.QtGui import QDesktopServices
-        from kanban.kris_creation import AssigneeMatchError
+        from kanban.kris_queue import KrisQueue
 
         if not find_spec('redminelib'):
             self.skipTest('python-redmine is optional')
         board = self.store.board_action('Разработка / 2.0-218', column_names=['Проект ТИ'])
         self.store.set_redmine_settings('https://redmine.example.test', {})
+        manager = Store(self.store.folder, 'colleague')
+        KrisQueue(self.store).configure(manager.profile()['id'], [])
         self.store.link_redmine_issue(board, 42, 'Новая ТИ', 'Проект ТИ', 'Проект ТИ')
         with patch('kanban.ui.Store', return_value=self.store):
             window = MainWindow(str(self.store.folder))
@@ -3418,12 +3429,7 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
                 create_plan.assert_not_called()
                 submit = next(button for button in dialog.findChildren(QPushButton) if button.text() == 'Проверить задачи')
                 submit.click()
-                wait_for(lambda: len(reports) == 2)
-                self.assertIn('Совпадения по имени: нет', reports[1])
-                self.assertEqual(submit.text(), 'Проверить задачи')
-                create_plan.assert_not_called()
-                submit.click()
-                wait_for(lambda: submit.text() == 'Подтвердить создание')
+                self.assertEqual(submit.text(), 'Отправить заявку')
                 create_plan.assert_not_called()
                 submit.click()
                 wait_for(lambda: dialog.result() == QDialog.Accepted)
@@ -3433,24 +3439,22 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
             tabs.setCurrentIndex(1)
             next(button for button in tabs.widget(1).findChildren(QPushButton)
                  if button.text() == 'Создать КРИС_ТИ').click()
-            table = tabs.widget(1).findChild(QTableWidget, 'KrisApprovalTable')
-            wait_for(lambda: table.rowCount() == 1)
-            self.assertEqual(table.item(0, 0).text(), 'п.1 Код')
-            link = tabs.widget(1).findChild(QPushButton, 'KrisParentLink')
-            self.assertTrue(link.isVisible())
-            with patch.object(QDesktopServices, 'openUrl', return_value=True) as open_url:
-                link.click()
-                open_url.assert_called_once_with(QUrl('https://redmine.example.test/issues/72'))
+            wait_for(lambda: any('отправлена выбранному менеджеру' in label.text()
+                                 for label in dialog.findChildren(QLabel)))
             shown.append(True)
             return QDialog.Accepted
 
         with patch.object(window, 'redmine_project_id', return_value=49), \
-                patch('kanban.kris_creation.review_plan', side_effect=[
-                    AssigneeMatchError('Исполнитель не найден', 'Совпадения по имени: нет'), reviewed]), \
-                patch('kanban.kris_creation.create_plan', return_value=(72, 1, '')) as create_plan, \
-                patch.object(QDialog, 'exec_', new=inspect):
+                patch('kanban.kris_creation.create_plan') as create_plan, patch.object(QDialog, 'exec_', new=inspect):
             window.show_redmine_task({'board_id': board, 'redmine_id': 42})
             wait_for(lambda: shown and not window.loading and not window.mutating)
+            create_plan.assert_not_called()
+        client.issue.create.assert_not_called()
+        with patch('kanban.kris_queue.redmine.connect', return_value=client), \
+                patch('kanban.installation.load_redmine_project_id', return_value=49), \
+                patch('kanban.kris_creation.review_plan', return_value=reviewed), \
+                patch('kanban.kris_creation.create_plan', return_value=(72, 1, '')) as create_plan:
+            KrisQueue(manager).process_one(window.redmine_url, ('rm-manager', 'local'), '.')
         self.assertEqual(create_plan.call_args.args[1:4], (49, '2.0-218', 42))
         self.assertEqual(create_plan.call_args.kwargs['reviewed'], reviewed)
         rows = create_plan.call_args.args[5]
