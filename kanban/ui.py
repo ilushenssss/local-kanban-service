@@ -12,7 +12,7 @@ import tempfile
 import uuid
 from functools import partial
 from PyQt5 import sip
-from PyQt5.QtCore import Qt, QTimer, QObject, QRunnable, QThreadPool, pyqtSignal, QUrl, QDate, QPoint, QSize, QEvent, QElapsedTimer, QTimeZone, QSignalBlocker, QSaveFile, QIODevice, QStandardPaths
+from PyQt5.QtCore import Qt, QTimer, QObject, QRunnable, QThreadPool, pyqtSignal, pyqtSlot, QUrl, QDate, QPoint, QSize, QEvent, QElapsedTimer, QTimeZone, QSignalBlocker, QSaveFile, QIODevice, QStandardPaths
 from PyQt5.QtGui import QDesktopServices, QDrag, QIcon, QPixmap
 from PyQt5.QtWidgets import (QApplication, QMainWindow, QWidget, QHBoxLayout, QVBoxLayout, QBoxLayout,
     QListWidget, QListWidgetItem, QPushButton, QLabel, QLineEdit, QTextEdit, QTextBrowser, QPlainTextEdit, QComboBox,
@@ -148,6 +148,16 @@ class KrisApprovalTable(QTableWidget):
 class Signals(QObject):
     result = pyqtSignal(object, object)
 
+    def __init__(self):
+        super().__init__()
+        self.callback = None
+
+    @pyqtSlot(object, object)
+    def deliver(self, result, error):
+        callback, self.callback = self.callback, None
+        self.deleteLater()
+        callback(result, error)
+
 
 class Job(QRunnable):
     def __init__(self, fn):
@@ -180,7 +190,9 @@ class Async:
             self.jobs.discard(job)
             if not sip.isdeleted(self):
                 callback(result, error)
-        job.signals.result.connect(done)
+        job.signals.setParent(self)
+        job.signals.callback = done
+        job.signals.result.connect(job.signals.deliver, Qt.QueuedConnection)
         QThreadPool.globalInstance().start(job)
 
 
@@ -4123,6 +4135,7 @@ class MainWindow(QMainWindow, Async):
         view = ('board', 'list', 'timeline', 'statistics', 'personal', 'uot')[page]
         generation = self.generation
         bid = self.board_id
+        store = self.store
         if page == 0 and self.project_sections.currentWidget() is self.identification_page and self.project_sections_board == bid:
             view = 'identification'
         elif page == 0 and self.project_sections.currentWidget() is self.bugzilla_page and self.project_sections_board == bid:
@@ -4133,11 +4146,17 @@ class MainWindow(QMainWindow, Async):
         if live_sppi:
             self.sppi_view_dirty = False
         def read():
-            return self.store.board_snapshot(bid, f, view)
+            return store.board_snapshot(bid, f, view)
         def done(result, error):
             self.loading = False
-            if live_sppi and (self.sppi_view_dirty or not self.mutating):
+            if self.store is not store:
                 self.debounce.start(0)
+                return
+            if live_sppi and not self.mutating:
+                self.debounce.start(0)
+            elif (self.mutating and self.sppi_view_board == self.board_id and self.sppi_view_dirty
+                  and not self.debounce.isActive()):
+                self.debounce.start(300)
             if self.drag_active:
                 self.refresh_deferred = True
                 return
@@ -6503,8 +6522,8 @@ class MainWindow(QMainWindow, Async):
         if self.mutating and not self.access_restricted:
             self.sppi_view_board = board_id
             self.sppi_view_dirty = True
-            if self.board_id == board_id:
-                self.debounce.start(0)
+            if self.board_id == board_id and not self.loading and not self.debounce.isActive():
+                self.debounce.start(300)
 
     def stream_sppi_tasks(self, client, board_id, board_name, project, statuses, redmine_url, *, store=None, publish=True):
         store = store or self.store
@@ -7033,6 +7052,7 @@ class MainWindow(QMainWindow, Async):
         if self.uot_dialog is not None:
             self.uot_dialog.close()
         QApplication.instance().removeEventFilter(self)
+        self.debounce.stop()
         self.timer.stop()
         self.auto_refresh_timer.stop()
         for chat in self.board_chats.values():

@@ -269,6 +269,27 @@ class DesktopFeaturesTest(unittest.TestCase):
             job.run()
             fn.assert_called_once_with()
 
+    def test_worker_does_not_deliver_a_queued_result_to_a_deleted_window(self):
+        from PyQt5 import sip
+        from PyQt5.QtCore import QThreadPool
+        from PyQt5.QtWidgets import QWidget
+        from kanban.ui import Async
+
+        class Window(QWidget, Async):
+            pass
+
+        window = Window()
+        window.init_async()
+        callback = Mock()
+        with patch.object(QThreadPool, 'globalInstance') as pool:
+            window.work(lambda: 7, callback)
+        job, = pool.return_value.start.call_args.args
+        self.assertIs(job.signals.parent(), window)
+        job.run()
+        sip.delete(window)
+        APP.processEvents()
+        callback.assert_not_called()
+
     def test_line_edit_paints_and_keeps_undo(self):
         engine = spell_engine()
         wait_for(lambda: engine.dictionaries is not None or engine.error, timeout=15)

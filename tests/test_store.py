@@ -585,6 +585,23 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(totals, {columns[1]['id']: 1})
         self.assertEqual(member.board_snapshot(board, {'query': 'Основная задача КРИС'}, 'board')[3], tasks)
 
+    def test_project_snapshot_releases_database_before_building_ti_cards(self):
+        board = self.s.board_action('Проект / ТИ', column_names=['Проект ТИ'])
+        self.s.link_redmine_issue(board, 23, 'Исходная ТИ', 'Проект ТИ', 'Проект ТИ')
+        original = self.s.redmine_entry
+        self.s.timeout = 0.1
+
+        def build_card(entry, basis_project):
+            errors = self.s.update_redmine_tasks(
+                board, [(23, 1, 'Обновлённая ТИ', 'Проект ТИ', 'Проект ТИ', '', [], {}, None)])
+            self.assertEqual(errors, [])
+            return original(entry, basis_project)
+
+        with patch.object(self.s, 'redmine_entry', side_effect=build_card):
+            snapshot = self.s.board_snapshot(board, {}, 'board')
+        self.assertEqual(snapshot[3][0]['title'], 'Исходная ТИ')
+        self.assertEqual(self.s.board_snapshot(board, {}, 'board')[3][0]['title'], 'Обновлённая ТИ')
+
     def test_auto_refresh_claims_are_shared_and_follow_the_admin_interval(self):
         manager = Store(self.s.folder, 'bob')
         with self.assertRaises(AccessDenied):

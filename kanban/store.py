@@ -2686,11 +2686,12 @@ class Store:
                     entries = c.execute('SELECT * FROM redmine_links WHERE board_id=? ORDER BY issue_id',
                                         (selected,)).fetchall()
                     archived_ti = self.archived_ti_in(c, selected)
+                    uot_index = self.ti_uot_index(c, actor) if entries and view == 'board' else {}
+                    c.rollback()
                     archive_view = bool(filters.get('archived'))
                     hidden_details = {column['id'] for column in columns if not column.get('show_ti_details', True)}
                     unlinked = self.unlinked_ti_bug_index(bugs, entries) if bugs else {}
                     redmine_cards = []
-                    uot_index = self.ti_uot_index(c, actor) if entries and view == 'board' else {}
                     ti_people, ti_departments = set(), set()
                     for entry in entries:
                         if (entry['issue_id'] in archived_ti) != archive_view:

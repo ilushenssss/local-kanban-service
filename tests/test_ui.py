@@ -1169,6 +1169,10 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
         a = w.messenger
         a.open_chat()
         wait_for(lambda: not w.jobs)
+        with patch.object(a, 'render', wraps=a.render) as render:
+            a.poll()
+            wait_for(lambda: not a.loading)
+            render.assert_not_called()
         from PyQt5.QtCore import QUrl
         task_number = self.store.detail(self.result['id'])['number']
         with patch.object(w, 'open_personal_task') as opened:
@@ -4184,8 +4188,7 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
         self.assertFalse(w.board_tabs.isVisible())
         self.assertFalse(w.pages.tabBar().isVisible())
         w.view_switch.setCurrentIndex(w.pages.indexOf(w.list_view))
-        self.assertTrue(w.list_view.isVisible())
-        wait_for(lambda: not w.loading and w.list_view.table.rowCount() == 1)
+        wait_for(lambda: w.list_view.isVisible() and not w.loading and w.list_view.table.rowCount() == 1)
         w.pages.setCurrentWidget(w.gantt_view)
         wait_for(lambda: not w.loading and w.gantt_view.table.rowCount() == 1)
         w.view_switch.setCurrentIndex(0)
@@ -4405,6 +4408,24 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
         self.assertIs(window.board_content.currentWidget(), window.pages)
         self.assertFalse(window.board_loading_sphere.isVisible())
         self.assertEqual(len(window.card_lists), 1)
+
+    def test_sppi_saves_share_one_pending_board_refresh(self):
+        window = MainWindow(str(self.store.folder))
+        self.windows.append(window)
+        wait_for(lambda: not window.loading and window.board_id == self.bid)
+        window.timer.stop()
+        window.debounce.stop()
+        window.mutating = True
+        try:
+            with patch.object(window.debounce, 'start', wraps=window.debounce.start) as schedule:
+                for _ in range(20):
+                    window.refresh_sppi_board(self.bid)
+                self.assertEqual(schedule.call_count, 1)
+                self.assertTrue(window.sppi_view_dirty)
+                self.assertTrue(window.debounce.isActive())
+        finally:
+            window.mutating = False
+            window.debounce.stop()
 
     def test_unchanged_refresh_preserves_widgets_and_cancelled_drag(self):
         from kanban.ui import QDrag
@@ -5325,6 +5346,8 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
         self.assertTrue(source.hasFocus())
         self.assertTrue(item.isSelected())
         self.assertTrue(item.data(EXPANDED_ROLE))
+        w.notifications.poll_timer.stop()
+        wait_for(lambda: not w.notifications.loading)
         w.update_unread_notifications([{'task_id': self.result['id']}], [], 'UTC')
         initial_theme = theme_settings().value('dark', False, type=bool)
         try:
@@ -5424,8 +5447,7 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
         wait_for(lambda: not w.loading and not w.debounce.isActive() and not any(c.count() for c in w.card_lists))
         self.assertIn('Выберите доску', w.statistics.summary.text())
         w.pages.setCurrentWidget(w.statistics)
-        self.assertTrue(w.statistics.isVisible())
-        wait_for(lambda: not w.loading and 'Всего: 1' in w.statistics.summary.text())
+        wait_for(lambda: w.statistics.isVisible() and not w.loading and 'Всего: 1' in w.statistics.summary.text())
         evidence = Path(__file__).resolve().parent.parent / 'docs/screenshots'
         evidence.mkdir(parents=True, exist_ok=True)
         w.grab().save(str(evidence / 'statistics-light-linux.png'))

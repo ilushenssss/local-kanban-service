@@ -224,14 +224,19 @@ class Messenger(QWidget):
                 return
             if not self.retry and not self.sticker_retry and not self.preparing:
                 self.status.setText('Некоторые стикеры недоступны. Загрузка повторится автоматически.' if result.get('image_errors') else '')
+            stickers = result.get('stickers', {})
+            missing_stickers = result['missing_stickers']
+            changed = (self.markup is None or result['messages'] or self.avatars != result['avatars']
+                       or stickers or missing_stickers - self.missing_stickers)
             self.messages.extend(result['messages'])
             self.avatars = result['avatars']
-            self.stickers.update(result.get('stickers', {}))
-            self.missing_stickers.update(result['missing_stickers'])
+            self.stickers.update(stickers)
+            self.missing_stickers.update(missing_stickers)
             self.update_unread(result['unread'])
             if self.isVisible():
                 self.typing.show_people(result.get('typing', ()))
-            self.render()
+            if changed:
+                self.render()
             self.mark_read()
         missing = [m['id'] for m in self.messages if m.get('kind') == 'sticker'
                    and m['id'] not in self.stickers and m['id'] not in self.missing_stickers]
