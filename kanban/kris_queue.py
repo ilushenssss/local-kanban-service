@@ -105,14 +105,22 @@ class KrisQueue:
                 raise AccessDenied('Делегированное создание КРИС_ТИ недоступно.')
             if project not in self.store.kris_projects_in(c):
                 raise ValueError('Проект TeamSync больше недоступен.')
-            return {'project': project, 'people': self.store.kris_people_in(c)}
+            return {'project': project}
 
-    def enqueue(self, project, issue_id, url, rows, points, *, board_id=None, manual=None):
+    def enqueue(self, project, issue_id, url, rows, points, *, board_id=None, manual=None, append_parent=None):
         if type(issue_id) is not int or not 0 < issue_id <= 2**63 - 1 or (not rows and manual is None):
             raise ValueError('Укажите ID ТИ и заполните план подзадач.')
         if manual is not None and (board_id is None or not 1 <= len(manual['title'].strip()) <= redmine.KRIS_TITLE_LIMIT):
             raise ValueError('Укажите название КРИС_ТИ для карточки на доске.')
         plan = dict(rows=rows, points=points, board_id=board_id, manual=manual)
+        if append_parent is not None:
+            component = rows[0]['component'] if rows else None
+            kinds = installation.KRIS_COMPONENT_TASKS.get(component, ())
+            if (not board_id or manual is not None or component not in ('Приложение', 'БД ПИВ')
+                    or len(rows) != len(kinds) or {row['tracker'] for row in rows} != set(kinds)
+                    or any(row['point'] != 1 or row['component'] != component for row in rows)):
+                raise ValueError('Выберите полный комплект подзадач для «Приложение» или «БД ПИВ».')
+            plan['append_parent'] = append_parent
 
         def apply(c, uid):
             manager = self.manager_in(c)
@@ -124,6 +132,8 @@ class KrisQueue:
             if board_id is not None:
                 context = self.store.kris_creation_context_in(c, board_id, issue_id)
                 target = context['project']
+                if append_parent is not None and context['parent_id'] != append_parent:
+                    raise ValueError('Связь с КРИС_ТИ изменилась. Откройте карточку заново.')
             if target not in self.store.kris_projects_in(c):
                 raise ValueError('Проект TeamSync больше недоступен.')
             if (self.store.redmine_settings_in(c) or {}).get('url') != url:
@@ -285,10 +295,18 @@ class KrisQueue:
                         parent_id=parent or known, add_child=bool(parent))
                     count, error = int(bool(created_issue and created_issue != root_id)), ''
                 else:
+                    append_parent = plan.get('append_parent')
+                    options = {}
+                    if append_parent is not None:
+                        if context['parent_id'] != append_parent:
+                            raise ValueError('Связь с КРИС_ТИ изменилась. Откройте карточку заново.')
+                        options['append_parent'] = append_parent
+                        rows = [dict(row, description=f'{row["component"]}\n\nЗаявка TeamSync #{request["id"]}.')
+                                for row in rows]
                     args = (client, project_id, context['board_name'], request['issue_id'], url, rows, points)
-                    reviewed = kris_creation.review_plan(*args)
+                    reviewed = kris_creation.review_plan(*args, **options)
                     self.validate(request, board_id)
-                    root_id, count, error = kris_creation.create_plan(*args, reviewed=reviewed)
+                    root_id, count, error = kris_creation.create_plan(*args, reviewed=reviewed, **options)
         except redmine.RedmineAuthError:
             finish('interrupted', 'Сеанс Redmine прерван. Проверьте уже созданные задачи.')
         except (Busy, sqlite3.Error, OSError):

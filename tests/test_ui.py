@@ -66,6 +66,14 @@ def choose_option(combo, value, mouse=False):
     wait_for(lambda: not combo.view().isVisible())
 
 
+def set_kris_members(client, names):
+    from types import SimpleNamespace
+    client.project_membership.filter.return_value = [
+        SimpleNamespace(raw=lambda name=name, uid=uid: {'user': {'id': uid, 'name': name, 'login': name}})
+        for uid, name in enumerate(names, 100)
+    ]
+
+
 class UITest(unittest.TestCase):
     def test_auto_refresh_runs_all_projects_and_uot_without_changing_the_open_board(self):
         from threading import Event
@@ -2706,7 +2714,7 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
         self.assertEqual(saved['issue_references']['check_sheet'], 'Да')
         self.assertEqual(saved['issue_references']['summary']['updated_at'], '2026-11-30T10:00:00Z')
 
-    def test_manager_creates_kris_parent_and_then_adds_subtasks(self):
+    def test_manager_previews_and_creates_kris_parent(self):
         from importlib.util import find_spec
         from types import SimpleNamespace
         from unittest.mock import Mock, call
@@ -2738,6 +2746,8 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
 
         window = open_workspace(manager)
         client = window.redmine_client = Mock()
+        set_kris_members(client, ['Документов Иван', 'test-doc', 'developer', 'reviewer', 'database',
+                                  'sok-owner', 'another', 'colleague'])
         records = {}
         client.issue.filter.return_value = []
         client.project.get.return_value.raw.return_value = {'issue_custom_fields': [{'id': 12, 'name': 'Расположение ТИ'}]}
@@ -2767,8 +2777,8 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
         previews = []
         base = Path(self.tmp.name)
         config = base / 'kris_assignees.json'
-        titles = ['Карточка согласования', 'Проверить комплект', 'Согласовать изменения']
-        requested = iter([None, *titles])
+        title = 'Карточка согласования'
+        requested = iter([None, title])
 
         def inspect(dialog):
             if dialog.windowTitle() == 'Анализ ТИ #42':
@@ -2785,14 +2795,14 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
                 if previews:
                     for start, roles, names in (
                         (0, ['ДОК_Р', 'ДОК_В', 'КОД_Р', 'КОД_В'],
-                         ['Документов Иван', 'test-doc (из словаря)', 'developer (из словаря)', 'reviewer (из словаря)']),
-                        (4, ['КОД_Р', 'КОД_В'], ['database (из словаря)'] * 2),
-                        (6, ['ДОК_Р', 'ДОК_В', 'КОД_Р', 'КОД_В'], ['sok-owner (из словаря)'] * 4),
+                         ['Документов Иван', 'test-doc', 'developer', 'reviewer']),
+                        (4, ['КОД_Р', 'КОД_В'], ['database'] * 2),
+                        (6, ['ДОК_Р', 'ДОК_В', 'КОД_Р', 'КОД_В'], ['sok-owner'] * 4),
                     ):
                         self.assertEqual([table.item(start + offset, 1).text() for offset in range(len(roles))],
                                          ['КРИС_' + role for role in roles])
                         self.assertEqual([combo.currentText() for combo in combos[start:start + len(names)]], names)
-                    self.assertEqual(combos[0].currentData(), designer.profile()['id'])
+                    self.assertEqual(combos[0].currentData(Qt.UserRole + 1), ('Документов Иван', '#100'))
                     employee_option = combos[0].findText('another')
                     self.assertGreater(employee_option, 0)
                     combos[0].setCurrentIndex(employee_option)
@@ -2810,7 +2820,7 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
                     combos[16].setCurrentIndex(employee_option)
                     self.assertEqual([row for row, combo in enumerate(combos) if combo.property('duplicate')],
                                      [0, 4, 10, 12, 16])
-                    self.assertEqual(combos[5].currentText(), 'database (из словаря)')
+                    self.assertEqual(combos[5].currentText(), 'database')
                 else:
                     self.assertIn('Положите kris_assignees.json рядом с main.pyw.', text)
                     self.assertTrue(all(combo.currentIndex() == 0 for combo in combos))
@@ -2838,26 +2848,21 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
             tabs.setCurrentIndex(1)
             page = tabs.widget(1)
             table = page.findChild(QTableWidget, 'KrisApprovalTable')
-            if not inspected:
-                self.assertTrue(table.isHidden())
-                create = next(button for button in page.findChildren(QPushButton) if button.text() == 'Создать КРИС_ТИ')
-                create.click()
-                wait_for(lambda: previews)
-                config.write_text('''{"Разработка": {
-                    "КС РСО": ["a", "b", "c", "d"],
-                    "КС РСО РЕЗ": ["Документов Иван", "test-doc", "developer", "reviewer"],
-                    "БД ПИВ": "database", "СОК": "sok-owner"}}''', encoding='utf-8')
-                create.click()
-                wait_for(lambda: len(previews) == 2)
-                manual = next(action for button in dialog.findChildren(QPushButton) if button.menu()
-                              for action in button.menu().actions() if action.text() == 'Создать КРИС_ТИ вручную…')
-                manual.trigger()
-                client.issue.create.assert_not_called()
-                manual.trigger()
-            else:
-                self.assertEqual(table.rowCount(), len(inspected) - 1)
-                create = next(button for button in page.findChildren(QPushButton) if button.text() == 'Добавить подзадачу')
-                create.click()
+            self.assertTrue(table.isHidden())
+            create = next(button for button in page.findChildren(QPushButton) if button.text() == 'Создать КРИС_ТИ')
+            create.click()
+            wait_for(lambda: previews)
+            config.write_text('''{"Разработка": {
+                "КС РСО": ["a", "b", "c", "d"],
+                "КС РСО РЕЗ": ["Документов Иван", "test-doc", "developer", "reviewer"],
+                "БД ПИВ": "database", "СОК": "sok-owner"}}''', encoding='utf-8')
+            create.click()
+            wait_for(lambda: len(previews) == 2)
+            manual = next(action for button in dialog.findChildren(QPushButton) if button.menu()
+                          for action in button.menu().actions() if action.text() == 'Создать КРИС_ТИ вручную…')
+            manual.trigger()
+            client.issue.create.assert_not_called()
+            manual.trigger()
             wait_for(lambda: any('отправлена выбранному менеджеру' in label.text() for label in dialog.findChildren(QLabel)))
             inspected.append(True)
             return QDialog.Accepted
@@ -2866,17 +2871,14 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
         with patch('kanban.installation.load_redmine_project_id', return_value=49) as project_id, \
                 patch('kanban.kris_queue.redmine.connect', return_value=client), \
                 patch.object(window, 'redmine_config_base', return_value=base), patch.object(QDialog, 'exec_', new=inspect):
-            for count in range(3):
-                window.show_redmine_task(task)
-                wait_for(lambda: len(inspected) == count + 1 and not window.loading and not window.mutating)
-                self.assertEqual(client.issue.create.call_count, count)
-                queue.process_one(window.redmine_url, ('rm-manager', 'local'), base)
+            window.show_redmine_task(task)
+            wait_for(lambda: inspected and not window.loading and not window.mutating)
+            client.issue.create.assert_not_called()
+            queue.process_one(window.redmine_url, ('rm-manager', 'local'), base)
         self.assertEqual(project_id.call_args_list, [call(base, 'Разработка')] * 3)
-        self.assertEqual(client.issue.create.call_args_list,
-                         [call(project_id=49, subject=titles[0], custom_fields=[{'id': 12, 'value': '42'}]),
-                          call(project_id=49, parent_issue_id=72, subject=titles[1]),
-                          call(project_id=49, parent_issue_id=72, subject=titles[2])])
-        self.assertEqual([entry['id'] for entry in self.store.redmine_tasks(board)[0]['kris_progress']['subtasks']], [73, 74])
+        client.issue.create.assert_called_once_with(
+            project_id=49, subject=title, custom_fields=[{'id': 12, 'value': '42'}])
+        self.assertEqual(self.store.redmine_tasks(board)[0]['kris_progress']['parent_id'], 72)
 
         employee_store = Store(self.store.folder, 'designer')
         self.store.set_role(employee_store.profile()['id'], 'employee')
@@ -2891,7 +2893,73 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
 
         with patch.object(QDialog, 'exec_', new=inspect_employee):
             employee.show_redmine_task(task)
-            wait_for(lambda: len(inspected) == 4)
+            wait_for(lambda: len(inspected) == 2)
+
+    def test_add_kris_subtasks_offers_two_complete_groups_with_redmine_assignees(self):
+        import json
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from PyQt5.QtWidgets import QInputDialog
+        from kanban.kris_queue import KrisQueue
+
+        board = self.store.board_action('Проект / Версия', column_names=['Проект ТИ'])
+        self.store.set_redmine_settings('https://redmine.example.test', {})
+        manager = Store(self.store.folder, 'colleague')
+        KrisQueue(self.store).configure(manager.profile()['id'], [])
+        groups = [(42, 72, 'Приложение', ['КРИС_ДОК_Р', 'КРИС_ДОК_В', 'КРИС_КОД_Р', 'КРИС_КОД_В']),
+                  (43, 73, 'БД ПИВ', ['КРИС_КОД_Р', 'КРИС_КОД_В'])]
+        for issue, parent_id, _, _ in groups:
+            self.store.link_redmine_issue(board, issue, 'ТИ', 'Проект ТИ', 'Проект ТИ')
+            self.store.save_kris_progress(board, issue, 1, {
+                'parent_id': parent_id, 'subtasks': [], 'done': 0, 'total': 0})
+
+        with patch('kanban.ui.Store', return_value=self.store):
+            window = MainWindow(str(self.store.folder))
+            self.windows.append(window)
+            window.show()
+            wait_for(lambda: not window.loading and board in window.board_items)
+        client = window.redmine_client = Mock()
+        client.issue.get.return_value = SimpleNamespace(raw=lambda: {'subject': 'ТИ', 'custom_fields': []})
+        set_kris_members(client, ['Исполнитель из Redmine'])
+        finished = []
+
+        for issue, parent_id, component, trackers in groups:
+            def inspect(dialog):
+                if dialog.windowTitle().startswith('Добавить '):
+                    table = dialog.findChild(QTableWidget, 'KrisPlanTable')
+                    self.assertEqual([table.item(row, 1).text() for row in range(table.rowCount())], trackers)
+                    for row in range(table.rowCount()):
+                        combo = table.cellWidget(row, 2)
+                        self.assertEqual(combo.count(), 2)
+                        self.assertEqual(combo.itemText(1), 'Исполнитель из Redmine')
+                        combo.setCurrentIndex(1)
+                    submit = next(b for b in dialog.findChildren(QPushButton) if b.text() == 'Проверить задачи')
+                    submit.click()
+                    self.assertEqual(submit.text(), 'Отправить заявку')
+                    submit.click()
+                    wait_for(lambda: dialog.result() == QDialog.Accepted)
+                else:
+                    dialog.show()
+                    tabs = dialog.findChild(QTabWidget, 'TiDetailTabs')
+                    tabs.setCurrentIndex(1)
+                    next(b for b in tabs.widget(1).findChildren(QPushButton) if b.text() == 'Добавить подзадачу').click()
+                    wait_for(lambda: any('отправлена выбранному менеджеру' in label.text()
+                                         for label in dialog.findChildren(QLabel)))
+                    finished.append(issue)
+                return QDialog.Accepted
+
+            with patch.object(window, 'redmine_project_id', return_value=49), \
+                    patch.object(QInputDialog, 'getItem', return_value=(component, True)) as choose, \
+                    patch.object(QDialog, 'exec_', new=inspect):
+                window.show_redmine_task({'board_id': board, 'redmine_id': issue})
+                wait_for(lambda: issue in finished and not window.jobs)
+            self.assertEqual(choose.call_args.args[3], ['Приложение', 'БД ПИВ'])
+            with self.store.connection() as c:
+                data = c.execute('SELECT plan FROM kris_requests WHERE issue_id=?', (issue,)).fetchone()
+            plan = json.loads(data['plan'])
+            self.assertEqual(plan['append_parent'], parent_id)
+            self.assertEqual([row['login'] for row in plan['rows']], ['#100'] * len(trackers))
+        client.issue.create.assert_not_called()
 
     def test_kris_plan_submits_the_selected_employees_and_keeps_choices_on_error(self):
         from PyQt5.QtWidgets import QLabel, QWidget
@@ -3246,6 +3314,7 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
             window.show()
             wait_for(lambda: not window.loading and board in window.board_items)
         client = window.redmine_client = Mock()
+        set_kris_members(client, ['colleague', 'designer', 'another', 'tester', 'Только Redmine'])
         source = {'subject': 'Редакция. Корректировка ФПО КС РСО в части настроек', 'custom_fields': [
             {'name': 'Содержание изменения', 'value': '1. Изменить прил. 1.\n2. Обновить БД ПИВ.'}]}
         client.issue.get.return_value = SimpleNamespace(raw=lambda: source)
@@ -3263,7 +3332,8 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
                 self.assertEqual(table.rowCount(), 6)
                 self.assertEqual(table.cellWidget(0, 2).currentText(), 'colleague')
                 combo = table.cellWidget(4, 2)
-                combo.setCurrentIndex(combo.findText('designer'))
+                self.assertGreater(combo.findText('Только Redmine'), 0)
+                combo.setCurrentIndex(combo.findText('Только Redmine'))
                 submit = find_button(dialog, 'Проверить задачи')
                 submit.click()
                 wait_for(lambda: submit.text() == 'Отправить заявку')
@@ -3281,7 +3351,8 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
             wait_for(lambda: any('отправлена' in label.text() for label in dialog.findChildren(QLabel)))
             return QDialog.Accepted
 
-        with patch('kanban.installation.load_kris_assignee_project', return_value=defaults), \
+        with patch.object(window, 'redmine_project_id', return_value=49), \
+                patch('kanban.installation.load_kris_assignee_project', return_value=defaults), \
                 patch('kanban.kris_creation.create_plan', return_value=(72, 6, '')) as create, \
                 patch.object(QDialog, 'exec_', new=inspect):
             self.assertFalse(window.create_kris_item.isHidden())
@@ -3298,7 +3369,7 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
         client.issue.create.assert_not_called()
         self.assertEqual(review.call_args.args[1:4], (49, '', 725648))
         self.assertEqual(create.call_args.args[1:4], (49, '', 725648))
-        self.assertEqual(create.call_args.args[5][4]['login'], 'designer')
+        self.assertEqual(create.call_args.args[5][4]['login'], '#104')
         self.assertEqual(window.board_id, self.bid)
         self.assertEqual(self.store.redmine_tasks(board), [])
 
@@ -3356,6 +3427,7 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
             window.show()
             wait_for(lambda: not window.loading and window.kris_projects == ['Разработка'])
         client = window.redmine_client = Mock()
+        set_kris_members(client, ['queue-employee'])
         client.issue.get.return_value = SimpleNamespace(raw=lambda: {'subject': 'Редакция к ТИ',
             'custom_fields': [{'name': 'Содержание изменения', 'value': '1. Обновить БД ПИВ.'}]})
 
@@ -3380,7 +3452,8 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
             find_button(dialog, 'Мои заявки').click()
             return QDialog.Accepted
 
-        with patch('kanban.installation.load_kris_assignee_project', return_value={'БД ПИВ': 'queue-employee'}), \
+        with patch.object(window, 'redmine_project_id', return_value=49), \
+                patch('kanban.installation.load_kris_assignee_project', return_value={'БД ПИВ': 'queue-employee'}), \
                 patch('kanban.kris_creation.create_plan') as create, patch.object(QDialog, 'exec_', new=inspect):
             self.assertFalse(window.create_kris_item.isHidden())
             window.board_tree.itemActivated.emit(window.create_kris_item, 0)
@@ -3443,6 +3516,8 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
         client.project_membership.filter.return_value = [
             SimpleNamespace(raw=lambda: {'user': {'id': 37, 'name': 'Иван Петров'}}),
             SimpleNamespace(raw=lambda: {'group': {'id': 45, 'name': 'Разработка'}}),
+            SimpleNamespace(raw=lambda: {'user': {'id': 101, 'name': 'designer'}}),
+            SimpleNamespace(raw=lambda: {'user': {'id': 102, 'name': 'colleague'}}),
         ]
         reviewed = {'project_name': 'Разработка', 'version_id': 87, 'version_name': '2.0-218',
                     'root_id': 72, 'root_subject': 'ТИ-0028', 'tasks': []}
@@ -3495,7 +3570,7 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
         self.assertEqual(create_plan.call_args.kwargs['reviewed'], reviewed)
         rows = create_plan.call_args.args[5]
         self.assertEqual([(row['tracker'], row['login']) for row in rows],
-                         [('КРИС_КОД_Р', 'designer'), ('КРИС_КОД_В', 'colleague')])
+                         [('КРИС_КОД_Р', '#101'), ('КРИС_КОД_В', '#102')])
         self.assertEqual(self.store.redmine_tasks(board)[0]['kris_progress']['parent_id'], 72)
 
     def test_checked_kris_subtasks_receive_shared_status_and_date(self):

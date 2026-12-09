@@ -75,7 +75,7 @@ class KrisPlanTable(QTableWidget):
             logins[redmine.status_key(login)] = index
             caption = f'{name} ({login})' if name_counts[redmine.status_key(name)] > 1 else name
             item = QStandardItem(caption)
-            item.setData(person['id'], Qt.UserRole)
+            item.setData(person.get('id'), Qt.UserRole)
             item.setData((name, login), Qt.UserRole + 1)
             model.appendRow(item)
 
@@ -96,7 +96,8 @@ class KrisPlanTable(QTableWidget):
         self.assignee_indexes = {}
         for component, values in assignees.items():
             for kind, person in zip(installation.KRIS_COMPONENT_TASKS[component], values):
-                self.assignee_indexes[self.assignment_key(component, kind)] = find_assignee(person)
+                if person:
+                    self.assignee_indexes[self.assignment_key(component, kind)] = find_assignee(person)
         self.points = {number: dict(text=point['text'], component=point['component'],
                                    kinds=list(installation.KRIS_COMPONENT_TASKS[point['component']]), manual=False)
                        for number, point in enumerate(points, 1)}
@@ -140,9 +141,9 @@ class KrisPlanTable(QTableWidget):
                 row += 1
         self.update_duplicates()
 
-    def add_point(self, text):
-        self.points[self.next_point] = dict(text=text, component='Приложение',
-                                           kinds=list(installation.KRIS_COMPONENT_TASKS['Приложение']), manual=True)
+    def add_point(self, text, *, component='Приложение'):
+        self.points[self.next_point] = dict(text=text, component=component,
+                                           kinds=list(installation.KRIS_COMPONENT_TASKS[component]), manual=True)
         self.next_point += 1
         first_row = self.rowCount()
         self.render_points()

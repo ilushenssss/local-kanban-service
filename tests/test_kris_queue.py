@@ -1,6 +1,7 @@
 import json
 import tempfile
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from support import add_active_user
@@ -135,6 +136,30 @@ class KrisQueueTest(unittest.TestCase):
             c.commit()
         self.assertIsNone(restarted.claim(self.url))
         self.assertEqual(restarted.history()[0]['state'], 'interrupted')
+
+    def test_append_queue_uses_existing_parent_and_records_new_group(self):
+        board = self.admin.store.board_action('Проект / Интеграция', column_names=['Проект ТИ'])
+        self.admin.store.link_redmine_issue(board, 42, 'ТИ', 'Проект ТИ', 'Проект ТИ')
+        self.admin.store.save_kris_progress(board, 42, 1, {
+            'parent_id': 72, 'subtasks': [], 'done': 0, 'total': 0})
+        self.admin.configure(self.manager_id, [])
+        rows = [dict(self.rows[0], login='#82', employee_id=None, tracker=tracker)
+                for tracker in ('КРИС_КОД_Р', 'КРИС_КОД_В')]
+        request = self.admin.enqueue(None, 42, self.url, rows, self.points, board_id=board, append_parent=72)
+        progress = {'parent_id': 72, 'subtasks': [], 'done': 0, 'total': 2}
+        with patch('kanban.kris_queue.redmine.connect') as connect, \
+                patch('kanban.kris_queue.installation.load_redmine_project_id', return_value=49), \
+                patch('kanban.kris_queue.kris_creation.review_plan', return_value={}) as review, \
+                patch('kanban.kris_queue.kris_creation.create_plan', return_value=(72, 2, '')) as create, \
+                patch('kanban.kris_queue.redmine.read_kris_children', return_value=progress):
+            parent = {'custom_fields': [{'name': 'Расположение ТИ', 'value': '#42'}]}
+            connect.return_value.issue.get.return_value = SimpleNamespace(raw=lambda: parent)
+            self.manager.process_one(self.url, ('manager', 'local-secret'), '.')
+        self.assertEqual(review.call_args.kwargs, {'append_parent': 72})
+        self.assertEqual(create.call_args.kwargs['append_parent'], 72)
+        self.assertTrue(all(f'Заявка TeamSync #{request}.' in row['description'] for row in create.call_args.args[5]))
+        saved = self.admin.store.redmine_tasks(board)[0]['kris_progress']
+        self.assertEqual(saved['total'], 2)
 
     def test_migrates_a_version_sixteen_database(self):
         with self.admin.store.connection() as c:

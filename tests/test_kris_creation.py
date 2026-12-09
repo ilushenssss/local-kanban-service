@@ -149,6 +149,23 @@ class KrisCreationTest(unittest.TestCase):
         self.assertEqual(self.create(reviewed=reviewed), (root, 4, ''))
         self.assertEqual(self.create(), (root, 0, ''))
 
+    def test_appends_complete_groups_to_existing_parent_with_distinct_point_numbers(self):
+        root, _, _ = self.create()
+        self.records[root]['subject'] = 'Родитель с ручным названием'
+        for child in self.records.values():
+            if child.get('parent', {}).get('id') == root:
+                child['subject'] = self.records[root]['subject'] + ' п.' + child['subject'].split(' п.', 1)[1]
+        for request_id, template, point in ((7, self.rows[:4], 3), (8, self.rows[4:], 4), (9, self.rows[4:], 5)):
+            rows = [dict(row, point=1, login='#82', description=f'Заявка TeamSync #{request_id}.') for row in template]
+            args = (self.client, 49, '2.0-218', 42, 'https://redmine.test', rows, self.points)
+            plan = kris_creation.review_plan(*args, append_parent=root)
+            self.assertIsNone(plan['parent'])
+            self.assertEqual([task['point'] for task in plan['tasks']], [point] * len(rows))
+            self.assertTrue(all(task['payload']['assigned_to_id'] == 82 for task in plan['tasks']))
+            self.assertEqual(kris_creation.create_plan(*args, reviewed=plan, append_parent=root), (root, len(rows), ''))
+            retry = kris_creation.review_plan(*args, append_parent=root)
+            self.assertEqual(kris_creation.create_plan(*args, reviewed=retry, append_parent=root), (root, 0, ''))
+
     def test_creates_revision_then_its_children_with_project_assignees_and_dependencies(self):
         self.rows[1] = dict(self.rows[1], name='Анна Орлова', login='orlova')
         self.rows[5] = dict(self.rows[5], name='Анна Орлова', login='orlova')

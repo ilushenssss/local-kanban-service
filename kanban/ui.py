@@ -5355,13 +5355,14 @@ class MainWindow(QMainWindow, Async):
 
                 self.enqueue_ti_kris(dialog, current, queued, manual=dict(title=title, parent_id=parent_id))
 
-            def preview_kris():
+            def preview_kris(append_component=None):
+                append_parent = parent_id if append_component else None
                 def ready():
                     return (dialog_open and not self.access_restricted
                             and self.store is store and self.redmine_url == card_redmine_url)
 
                 def context():
-                    return store.kris_creation_context(current['board_id'], current['issue_id'], include_people=True)
+                    return store.kris_creation_context(current['board_id'], current['issue_id'])
 
                 def submit_plan(owner, rows, points, reviewed, completed):
                     if not ready():
@@ -5374,10 +5375,18 @@ class MainWindow(QMainWindow, Async):
                             finished(error or f'Заявка #{request_id} отправлена выбранному менеджеру.')
                         completed(error)
 
-                    self.enqueue_ti_kris(owner, current, queued, rows=rows, points=points)
+                    self.enqueue_ti_kris(owner, current, queued, rows=rows, points=points,
+                                         append_parent=append_parent)
 
                 set_busy(True)
-                self.open_kris_plan(dialog, current['issue_id'], context, ready, finished, submit_plan)
+                self.open_kris_plan(dialog, current['issue_id'], context, ready, finished, submit_plan,
+                                    append_component=append_component)
+
+            def add_kris_group():
+                component, accepted = QInputDialog.getItem(dialog, 'Добавить подзадачу', 'Что добавить',
+                                                           ['Приложение', 'БД ПИВ'], 0, False)
+                if accepted:
+                    preview_kris(append_component=component)
 
             subtask_page = QWidget()
             subtask_layout = QVBoxLayout(subtask_page)
@@ -5400,7 +5409,8 @@ class MainWindow(QMainWindow, Async):
             toolbar.addWidget(active_only)
             toolbar.addStretch()
             if self.permissions.get('sync_integrations', False) and not current['archived']:
-                kris_create = button('Создать КРИС_ТИ', lambda: create_kris() if parent_id else preview_kris(), toolbar, 'primary')
+                kris_create = button('Создать КРИС_ТИ', lambda: add_kris_group() if parent_id else preview_kris(),
+                                     toolbar, 'primary')
                 if not card_redmine_url:
                     kris_create.setToolTip('Адрес Redmine не настроен')
             subtask_panel.addLayout(toolbar)
@@ -5914,7 +5924,7 @@ class MainWindow(QMainWindow, Async):
         opened = False
         dialog.deleteLater()
 
-    def open_kris_plan(self, parent, issue_id, read_context, ready, analysed, submit_plan):
+    def open_kris_plan(self, parent, issue_id, read_context, ready, analysed, submit_plan, *, append_component=None):
         access_error = 'Подключение или доступ изменились. Откройте форму заново.'
         if not ready():
             analysed(access_error)
@@ -5925,12 +5935,23 @@ class MainWindow(QMainWindow, Async):
             context = read_context()
             project = context['project']
             result = redmine.read_kris_creation_preview(client, issue_id)
-            result.update(project=project, people=context['people'], assignees={}, assignee_notes=[])
-            components = {point['component'] for point in result['points'] if point['component']}
-            if result['fpo']:
-                components.add('Приложение')
+            project_id = self.redmine_project_id(project)
+            membership = kris_creation.project_members(client, project_id)
+            members, _ = membership
+            if not members:
+                raise redmine.RedmineError('Redmine не вернул пользователей проекта КРИС_ТИ.')
+            people = [{'display_name': user.get('name') or f'#{uid}', 'login': f'#{uid}'}
+                      for uid, user in sorted(members.items(), key=lambda entry: (entry[1].get('name') or '').casefold())]
+            result.update(project=project, people=people, assignees={}, assignee_notes=[])
+            if append_component:
+                components = {append_component}
             else:
-                components.discard('Приложение')
+                components = {point['component'] for point in result['points'] if point['component']}
+                if result['fpo']:
+                    components.add('Приложение')
+                else:
+                    components.discard('Приложение')
+            defaults = {}
             if components:
                 try:
                     systems = installation.load_kris_assignee_project(base, project)
@@ -5940,10 +5961,17 @@ class MainWindow(QMainWindow, Async):
                     for component in installation.KRIS_COMPONENT_TASKS:
                         if component in components:
                             try:
-                                result['assignees'][component] = installation.kris_assignees_for(
+                                    defaults[component] = installation.kris_assignees_for(
                                     systems, project, result['fpo'], component)
                             except ValueError as error:
                                 result['assignee_notes'].append(str(error))
+            names = list(dict.fromkeys((name, name) for values in defaults.values() for name in values))
+            mapped = kris_creation.assignee_ids(client, project_id, names, membership=membership, skip_unknown=True)
+            for component, values in defaults.items():
+                result['assignees'][component] = [
+                    f'#{mapped[name, name]}' if (name, name) in mapped else '' for name in values]
+                if any((name, name) not in mapped for name in values):
+                    result['assignee_notes'].append(f'«{component}». Выберите исполнителей из участников проекта Redmine.')
             return result, []
 
         def loaded(result, error):
@@ -5953,7 +5981,7 @@ class MainWindow(QMainWindow, Async):
             if result is not None:
                 self.show_kris_creation_preview(parent, issue_id, result, load_plan, submit_plan,
                                                 load_memberships=load_memberships if self.permissions.get('sync_integrations') else None,
-                                                delegated=True)
+                                                delegated=True, append_component=append_component)
 
         def load_memberships(owner, completed):
             if not ready():
@@ -5977,7 +6005,9 @@ class MainWindow(QMainWindow, Async):
                 completed(None, access_error)
                 return
 
-            details = '\n'.join(f'Пункт {row["point"]} · {row["tracker"]} · {row["name"]}' for row in rows)
+            details = '\n'.join(
+                f'{append_component or ("Пункт " + str(row["point"]))} · {row["tracker"]} · {row["name"]}'
+                for row in rows)
             completed(details, '')
 
         if not self.redmine_operation(read, 'Анализ ТИ выполнен', completed=loaded, owner=parent,
@@ -5985,9 +6015,10 @@ class MainWindow(QMainWindow, Async):
             analysed(self.status.text() or 'Загрузка ТИ отменена.')
 
     def show_kris_creation_preview(self, parent, issue_id, result, load_plan, submit_plan, *, load_memberships=None,
-                                   delegated=False):
+                                   delegated=False, append_component=None):
         dialog = QDialog(parent)
-        dialog.setWindowTitle(f'Анализ ТИ #{issue_id}')
+        title = {'Приложение': 'Добавить приложение', 'БД ПИВ': 'Добавить БД ПИВ'}.get(append_component)
+        dialog.setWindowTitle(title or f'Анализ ТИ #{issue_id}')
         screen = parent.screen().availableGeometry()
         dialog.resize(min(820, screen.width() - 24), min(560, screen.height() - 48))
         layout = QVBoxLayout(dialog)
@@ -5995,16 +6026,22 @@ class MainWindow(QMainWindow, Async):
         points = result['points']
         attachments = sum(point['attachment'] for point in points)
         databases = sum(point['bd_piv'] for point in points)
-        table = KrisPlanTable([point for point in points if point['component']], result['assignees'], result['people'])
+        table_points = [] if append_component else [point for point in points if point['component']]
+        table = KrisPlanTable(table_points, result['assignees'], result['people'])
+        if append_component:
+            table.add_point(append_component, component=append_component)
+            table.item(0, 0).setText(append_component)
+            table.item(0, 0).setToolTip(append_component)
         lines = [f'Проект TeamSync: {result["project"]}',
-                 f'ФПО: {result["fpo"] or "не найдено"}',
-                 f'Пунктов в содержании изменения: {len(points)}',
-                 f'Пунктов с приложениями: {attachments}',
-                 f'Пунктов с БД ПИВ: {databases}']
+                 f'ФПО: {result["fpo"] or "не найдено"}']
+        if not append_component:
+            lines.extend((f'Пунктов в содержании изменения: {len(points)}',
+                          f'Пунктов с приложениями: {attachments}',
+                          f'Пунктов с БД ПИВ: {databases}'))
         notes = []
         if result['assignee_notes']:
             notes.extend(('', *result['assignee_notes']))
-        if not result['has_content']:
+        if not append_component and not result['has_content']:
             notes.extend(('', 'Поле «Содержание изменения» пустое или недоступно.'))
         analysis = ti_text('')
         layout.addWidget(analysis)
@@ -6017,6 +6054,7 @@ class MainWindow(QMainWindow, Async):
         remove_point = button('Убрать весь пункт', lambda: table.remove_selected(entire_point=True), edit_buttons)
         edit_buttons.addStretch()
         layout.addWidget(editor_actions)
+        editor_actions.setVisible(not append_component)
         layout.addWidget(table, 1)
         details = QPlainTextEdit()
         details.setReadOnly(True)
@@ -6102,7 +6140,7 @@ class MainWindow(QMainWindow, Async):
             back.hide()
             analysis.show()
             table.show()
-            editor_actions.show()
+            editor_actions.setVisible(not append_component)
             if diagnostics is not None:
                 diagnostics.show()
             submit.setText('Проверить задачи')
@@ -6157,12 +6195,12 @@ class MainWindow(QMainWindow, Async):
         opened = False
         dialog.deleteLater()
 
-    def enqueue_ti_kris(self, dialog, task, completed, *, rows=(), points=(), manual=None):
+    def enqueue_ti_kris(self, dialog, task, completed, *, rows=(), points=(), manual=None, append_parent=None):
         store, url = self.store, self.redmine_url
 
         def enqueue():
             return KrisQueue(store).enqueue(None, task['issue_id'], url, rows, points,
-                                            board_id=task['board_id'], manual=manual)
+                                            board_id=task['board_id'], manual=manual, append_parent=append_parent)
 
         self.work_with_loading(enqueue, lambda request_id, error: completed(
             request_id, error_text(error) if error else ''), 'Отправка заявки…', owner=dialog)
