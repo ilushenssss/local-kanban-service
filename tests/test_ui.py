@@ -3041,6 +3041,7 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
             self.assertEqual(c.execute('SELECT issue_id FROM redmine_links WHERE board_id=?', (board,)).fetchone()[0], 42)
 
     def test_project_board_context_menu_confirms_deletion_of_the_target_board(self):
+        from threading import Event
         from PyQt5.QtWidgets import QMenu
 
         board = self.store.board_action('Разработка / Версия', column_names=['Проект ТИ'])
@@ -3060,12 +3061,36 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
             action = next(action for action in menu.actions() if action.text() == 'Удалить доску…')
             action.trigger()
 
+        release = Event()
+        remove_board = self.store.delete_project_board
+
+        def delayed(*args, **kwargs):
+            if not release.wait(5):
+                raise TimeoutError('deletion not released')
+            return remove_board(*args, **kwargs)
+
         with patch.object(QMenu, 'exec_', new=delete), \
-                patch.object(QMessageBox, 'warning', side_effect=[QMessageBox.No, QMessageBox.Yes]) as confirm:
+                patch.object(QMessageBox, 'warning', side_effect=[QMessageBox.No, QMessageBox.Yes]) as confirm, \
+                patch.object(self.store, 'delete_project_board', side_effect=[OSError('SMB')]):
             tree.customContextMenuRequested.emit(point)
             self.assertIn(board, window.board_items)
+            self.assertFalse(window.loading_overlay.isVisible())
             tree.customContextMenuRequested.emit(point)
-            wait_for(lambda: not window.loading and not window.mutating and board not in window.board_items)
+            self.assertTrue(window.loading_overlay.isVisible())
+            wait_for(lambda: not window.mutating)
+            self.assertFalse(window.loading_overlay.isVisible())
+            self.assertIn(board, window.board_items)
+        with patch.object(self.store, 'delete_project_board', side_effect=delayed):
+            window.retry_button.click()
+            try:
+                self.assertTrue(window.loading_overlay.isVisible())
+                self.assertTrue(window.loading_overlay.timer.isActive())
+                self.assertEqual(window.loading_overlay.accessibleName(), 'Удаление доски…')
+                self.assertFalse(window.settings_button.isEnabled())
+            finally:
+                release.set()
+            wait_for(lambda: not window.loading_overlay.isVisible() and board not in window.board_items)
+        self.assertTrue(window.settings_button.isEnabled())
         self.assertIn('Разработка / Версия', confirm.call_args.args[2])
         self.assertEqual(window.board_id, self.bid)
         with self.store.connection() as c:

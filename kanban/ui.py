@@ -6722,7 +6722,7 @@ class MainWindow(QMainWindow, Async):
             self.status.setText('Дождитесь текущей операции')
             return
         if not retry:
-            self.pending_action = (fn, success, uuid.uuid4().hex, completed, refresh_board, show_loading)
+            self.pending_action = (fn, success, uuid.uuid4().hex, completed, refresh_board, show_loading, busy_message)
         rid = self.pending_action[2]
         self.generation += 1
         self.mutating = True
@@ -6786,8 +6786,9 @@ class MainWindow(QMainWindow, Async):
 
     def retry_mutation(self):
         if self.pending_action:
-            fn, success, _, completed, refresh_board, show_loading = self.pending_action
-            self.mutate(fn, success, retry=True, completed=completed, refresh_board=refresh_board, show_loading=show_loading)
+            fn, success, _, completed, refresh_board, show_loading, busy_message = self.pending_action
+            self.mutate(fn, success, retry=True, completed=completed, refresh_board=refresh_board,
+                        show_loading=show_loading, busy_message=busy_message)
         else:
             self.status.setText('Нет незавершённой записи')
 
@@ -6897,7 +6898,7 @@ class MainWindow(QMainWindow, Async):
                 self.status.setText(self.redmine_refresh_message)
 
         self.mutate(lambda rid: store.delete_project_board(board_id, name, request_id=rid),
-                    'Доска удалена', busy_message='Удаление доски…', completed=deleted)
+                    'Доска удалена', busy_message='Удаление доски…', completed=deleted, show_loading=True)
 
     def edit_columns(self):
         if not self.board_id:
