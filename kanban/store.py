@@ -2255,13 +2255,20 @@ class Store:
             raise ValueError('Карточка ТИ изменилась. Откройте её заново.')
         return row
 
-    def require_kris_project_settings(self, project):
+    @staticmethod
+    def kris_people_in(c):
+        return [dict(user) for user in c.execute('''SELECT id,login,display_name FROM users
+            WHERE restricted=0 ORDER BY display_name COLLATE NOCASE,login''')]
+
+    def require_kris_project_settings(self, project, *, include_people=False):
         with self.connection() as c:
             c.execute('BEGIN')
             self.require(c, 'sync_integrations')
             if not c.execute("""SELECT 1 FROM boards WHERE archived=0 AND personal=0 AND instr(name, ' / ')>1
                                 AND substr(name, 1, instr(name, ' / ')-1)=? LIMIT 1""", (project,)).fetchone():
                 raise AccessDenied('Проект TeamSync больше недоступен.')
+            if include_people:
+                return {'project': project, 'board_name': '', 'people': self.kris_people_in(c)}
 
     def kris_creation_context(self, board_id, issue_id, *, include_people=False):
         with self.connection() as c:
@@ -2273,8 +2280,7 @@ class Store:
             result = {'project': name.partition(' / ')[0], 'revision': row['revision'], 'parent_id': parent_id}
             if include_people:
                 result['board_name'] = name.partition(' / ')[2]
-                result['people'] = [dict(user) for user in c.execute('''SELECT id,login,display_name FROM users
-                    WHERE restricted=0 ORDER BY display_name COLLATE NOCASE,login''')]
+                result['people'] = self.kris_people_in(c)
             return result
 
     @contextlib.contextmanager

@@ -1623,6 +1623,7 @@ class MainWindow(QMainWindow, Async):
         self.my_tasks_item = None
         self.uot_item = None
         self.create_project_item = None
+        self.create_kris_item = None
         self.board_tree.itemClicked.connect(self.select_tree_board)
         self.board_tree.itemActivated.connect(self.select_tree_board)
         self.board_tree.setContextMenuPolicy(Qt.CustomContextMenu)
@@ -3783,6 +3784,9 @@ class MainWindow(QMainWindow, Async):
         if action in ('create_personal', 'create_project'):
             self.create_board('personal' if action == 'create_personal' else 'projects')
             return
+        if action == 'create_kris':
+            self.open_project_kris_creation()
+            return
         if action == 'personal_archive':
             self.restore_personal_board()
             return
@@ -4213,6 +4217,7 @@ class MainWindow(QMainWindow, Async):
                 for stored_board in self.bugzilla_links.keys() - self.board_items.keys():
                     del self.bugzilla_links[stored_board]
             self.create_project_item.setDisabled(not self.permissions.get('create_board', False))
+            self.create_kris_item.setHidden(not self.permissions.get('sync_integrations', False))
             wanted = [(b['id'], b['name']) for b in boards]
             current = [(self.board_tabs.tabData(i), self.board_tabs.tabText(i)) for i in range(self.board_tabs.count())]
             self.board_tabs.blockSignals(True)
@@ -4354,6 +4359,10 @@ class MainWindow(QMainWindow, Async):
         self.create_project_item.setFirstColumnSpanned(True)
         self.create_project_item.setData(0, Qt.UserRole + 1, 'create_project')
         self.create_project_item.setToolTip(0, 'Создание доски в проекте доступно менеджеру и администратору')
+        self.create_kris_item = QTreeWidgetItem(projects, ['Создать КРИС ТИ'])
+        self.create_kris_item.setFirstColumnSpanned(True)
+        self.create_kris_item.setData(0, Qt.UserRole + 1, 'create_kris')
+        self.create_kris_item.setDisabled(not groups)
 
         archive = QTreeWidgetItem(private, ['Архив личных досок…'])
         archive.setFirstColumnSpanned(True)
@@ -5284,83 +5293,15 @@ class MainWindow(QMainWindow, Async):
                     finished(self.status.text())
 
             def preview_kris():
-                set_busy(True)
-                message.setText('Анализ ТИ…')
+                def ready():
+                    return (dialog_open and not self.access_restricted
+                            and self.store is store and self.redmine_url == card_redmine_url)
 
-                def read(client, _rid, _statuses):
-                    context = store.kris_creation_context(current['board_id'], current['issue_id'], include_people=True)
-                    project = context['project']
-                    result = redmine.read_kris_creation_preview(client, current['issue_id'])
-                    result['project'] = project
-                    result['people'] = context['people']
-                    result['assignees'], result['assignee_notes'] = {}, []
-                    components = {point['component'] for point in result['points'] if point['component']}
-                    if result['fpo']:
-                        components.add('Приложение')
-                    else:
-                        components.discard('Приложение')
-                    if components:
-                        try:
-                            systems = installation.load_kris_assignee_project(self.redmine_config_base(), project)
-                        except ValueError as error:
-                            result['assignee_notes'].append(str(error))
-                        else:
-                            for component in installation.KRIS_COMPONENT_TASKS:
-                                if component in components:
-                                    try:
-                                        result['assignees'][component] = installation.kris_assignees_for(
-                                            systems, project, result['fpo'], component)
-                                    except ValueError as error:
-                                        result['assignee_notes'].append(str(error))
-                    return result, []
-
-                def loaded(result, error):
-                    if not dialog_open or self.access_restricted:
-                        return
-                    finished(error)
-                    if result is not None:
-                        self.show_kris_creation_preview(dialog, current['issue_id'], result, load_plan, submit_plan,
-                                                        load_memberships=load_memberships)
-
-                def load_memberships(owner, completed):
-                    if not dialog_open or self.access_restricted or self.store is not store or self.redmine_url != card_redmine_url:
-                        completed(None, 'Подключение или доступ изменились. Откройте карточку ТИ заново.')
-                        return
-
-                    def read(client, _rid, _statuses):
-                        context = store.kris_creation_context(current['board_id'], current['issue_id'])
-                        project_id = self.redmine_project_id(context['project'])
-                        try:
-                            people, groups = kris_creation.project_members(client, project_id)
-                        except kris_creation.AssigneeMatchError as error:
-                            return error.report, []
-                        return kris_creation.membership_report(project_id, people, groups), []
-
-                    if not self.redmine_operation(read, 'Список участников получен', completed=completed, owner=owner,
-                                                  refresh_board=False, busy_message='Загрузка участников Redmine…'):
-                        completed(None, self.status.text())
-
-                def load_plan(owner, rows, points, completed):
-                    if not dialog_open or self.access_restricted or self.store is not store or self.redmine_url != card_redmine_url:
-                        completed(None, 'Подключение или доступ изменились. Откройте карточку ТИ заново.')
-                        return
-
-                    def read_plan(client, _rid, _statuses):
-                        context = self.kris_plan_context(store, current['board_id'], current['issue_id'], rows)
-                        project_id = self.redmine_project_id(context['project'])
-                        try:
-                            plan = kris_creation.review_plan(client, project_id, context['board_name'], current['issue_id'],
-                                                             card_redmine_url, rows, points)
-                        except kris_creation.AssigneeMatchError as error:
-                            return {'membership_report': error.report}, [str(error)]
-                        return plan, []
-
-                    if not self.redmine_operation(read_plan, 'Список задач подготовлен', completed=completed, owner=owner,
-                                                  refresh_board=False, busy_message='Подготовка списка задач КРИС_ТИ…'):
-                        completed(None, self.status.text() or 'Подготовка списка отменена.')
+                def context():
+                    return store.kris_creation_context(current['board_id'], current['issue_id'], include_people=True)
 
                 def submit_plan(owner, rows, points, reviewed, completed):
-                    if not dialog_open or self.access_restricted or self.store is not store or self.redmine_url != card_redmine_url:
+                    if not ready():
                         completed('Подключение или доступ изменились. Откройте карточку ТИ заново.')
                         return
                     set_busy(True)
@@ -5378,9 +5319,8 @@ class MainWindow(QMainWindow, Async):
                     if not self.create_ti_kris(owner, current, parent_id, '', created, plan=(rows, points, reviewed)):
                         created(None, self.status.text() or 'Создание задач отменено.')
 
-                if not self.redmine_operation(read, 'Анализ ТИ выполнен', completed=loaded, owner=dialog,
-                                              refresh_board=False, busy_message='Анализ ТИ…'):
-                    finished(self.status.text())
+                set_busy(True)
+                self.open_kris_plan(dialog, current['issue_id'], context, ready, finished, submit_plan)
 
             subtask_page = QWidget()
             subtask_layout = QVBoxLayout(subtask_page)
@@ -5556,6 +5496,181 @@ class MainWindow(QMainWindow, Async):
         return self.redmine_operation(apply, 'Согласование ЦЗ сохранено', completed=completed,
                                       busy_message='Сохранение согласования ЦЗ…', owner=dialog)
 
+    def open_project_kris_creation(self):
+        store, url = self.store, self.redmine_url
+        if store is None or self.access_restricted or not self.permissions.get('sync_integrations'):
+            return
+        projects = self.create_kris_item.parent()
+        names = [projects.child(i).text(0) for i in range(projects.childCount())
+                 if projects.child(i).data(0, Qt.UserRole + 1) == 'project']
+        if not names:
+            return
+
+        dialog = QDialog(self)
+        dialog.setWindowTitle('Создать КРИС ТИ')
+        dialog.setMinimumWidth(420)
+        layout = QVBoxLayout(dialog)
+        form = QFormLayout()
+        project = QComboBox()
+        project.addItems(names)
+        node = self.board_items.get(self.project_sections_board)
+        if node is not None:
+            project.setCurrentText(node.parent().text(0))
+        issue = QLineEdit()
+        form.addRow('Проект TeamSync', project)
+        form.addRow('ID ТИ или редакции в Redmine', issue)
+        layout.addLayout(form)
+        notice = ti_text('', 'Muted')
+        layout.addWidget(notice)
+        actions = QHBoxLayout()
+        result_url = QUrl()
+        link = button('Открыть КРИС ТИ в Redmine', lambda: QDesktopServices.openUrl(result_url), actions)
+        link.hide()
+        actions.addStretch()
+        load = button('Загрузить ТИ', lambda: start(), actions, 'primary')
+        button('Закрыть', dialog.reject, actions)
+        layout.addLayout(actions)
+        opened = True
+
+        def ready():
+            return (opened and not self.access_restricted and self.store is store and self.redmine_url == url)
+
+        def start():
+            if not ready():
+                notice.setText('Подключение или доступ изменились. Откройте форму заново.')
+                return
+            value = issue.text().strip().lstrip('#').strip()
+            if not value.isascii() or not value.isdecimal() or len(value) > 19 or not 0 < int(value) <= 2**63 - 1:
+                notice.setText('Введите положительный ID ТИ или редакции из Redmine.')
+                return
+            issue_id, name = int(value), project.currentText()
+            link.hide()
+            load.setEnabled(False)
+
+            def context():
+                return store.require_kris_project_settings(name, include_people=True)
+
+            def analysed(error):
+                notice.setText(error)
+                load.setEnabled(True)
+
+            def submit_plan(owner, rows, points, reviewed, completed):
+                if not ready():
+                    completed('Подключение или доступ изменились. Откройте форму заново.')
+                    return
+
+                def create(client, _rid, _statuses):
+                    current = context()
+                    self.validate_kris_plan_people(current, rows)
+                    project_id = self.redmine_project_id(current['project'])
+                    with store.reserve_kris_parent(project_id, issue_id):
+                        root_id, count, error = kris_creation.create_plan(
+                            client, project_id, current['board_name'], issue_id, url, rows, points, reviewed=reviewed)
+                    return (root_id, count) if root_id else None, [error] if error else []
+
+                def created(result, error):
+                    nonlocal result_url
+                    if ready() and result is not None:
+                        root_id, count = result
+                        result_url = QUrl(f'{url.rstrip("/")}/issues/{root_id}')
+                        link.show()
+                        notice.setText(error or f'КРИС_ТИ #{root_id} · новых подзадач: {count}.')
+                    completed(error)
+
+                if not self.redmine_operation(create, 'КРИС_ТИ создана', completed=created, owner=owner,
+                                              refresh_board=False, busy_message='Создание задачи КРИС_ТИ…'):
+                    completed(self.status.text() or 'Создание задач отменено.')
+
+            self.open_kris_plan(dialog, issue_id, context, ready, analysed, submit_plan)
+
+        issue.returnPressed.connect(load.click)
+        issue.setFocus()
+        dialog.exec_()
+        opened = False
+        dialog.deleteLater()
+
+    def open_kris_plan(self, parent, issue_id, read_context, ready, analysed, submit_plan):
+        access_error = 'Подключение или доступ изменились. Откройте форму заново.'
+        if not ready():
+            analysed(access_error)
+            return
+        url = self.redmine_url
+        base = self.redmine_config_base()
+
+        def read(client, _rid, _statuses):
+            context = read_context()
+            project = context['project']
+            result = redmine.read_kris_creation_preview(client, issue_id)
+            result.update(project=project, people=context['people'], assignees={}, assignee_notes=[])
+            components = {point['component'] for point in result['points'] if point['component']}
+            if result['fpo']:
+                components.add('Приложение')
+            else:
+                components.discard('Приложение')
+            if components:
+                try:
+                    systems = installation.load_kris_assignee_project(base, project)
+                except ValueError as error:
+                    result['assignee_notes'].append(str(error))
+                else:
+                    for component in installation.KRIS_COMPONENT_TASKS:
+                        if component in components:
+                            try:
+                                result['assignees'][component] = installation.kris_assignees_for(
+                                    systems, project, result['fpo'], component)
+                            except ValueError as error:
+                                result['assignee_notes'].append(str(error))
+            return result, []
+
+        def loaded(result, error):
+            if not ready():
+                return
+            analysed(error)
+            if result is not None:
+                self.show_kris_creation_preview(parent, issue_id, result, load_plan, submit_plan,
+                                                load_memberships=load_memberships)
+
+        def load_memberships(owner, completed):
+            if not ready():
+                completed(None, access_error)
+                return
+
+            def read(client, _rid, _statuses):
+                project_id = self.redmine_project_id(read_context()['project'])
+                try:
+                    people, groups = kris_creation.project_members(client, project_id)
+                except kris_creation.AssigneeMatchError as error:
+                    return error.report, []
+                return kris_creation.membership_report(project_id, people, groups), []
+
+            if not self.redmine_operation(read, 'Список участников получен', completed=completed, owner=owner,
+                                          refresh_board=False, busy_message='Загрузка участников Redmine…'):
+                completed(None, self.status.text())
+
+        def load_plan(owner, rows, points, completed):
+            if not ready():
+                completed(None, access_error)
+                return
+
+            def review(client, _rid, _statuses):
+                context = read_context()
+                self.validate_kris_plan_people(context, rows)
+                project_id = self.redmine_project_id(context['project'])
+                try:
+                    plan = kris_creation.review_plan(client, project_id, context['board_name'], issue_id,
+                                                     url, rows, points)
+                except kris_creation.AssigneeMatchError as error:
+                    return {'membership_report': error.report}, [str(error)]
+                return plan, []
+
+            if not self.redmine_operation(review, 'Список задач подготовлен', completed=completed, owner=owner,
+                                          refresh_board=False, busy_message='Подготовка списка задач КРИС_ТИ…'):
+                completed(None, self.status.text() or 'Подготовка списка отменена.')
+
+        if not self.redmine_operation(read, 'Анализ ТИ выполнен', completed=loaded, owner=parent,
+                                      refresh_board=False, busy_message='Анализ ТИ…'):
+            analysed(self.status.text() or 'Загрузка ТИ отменена.')
+
     def show_kris_creation_preview(self, parent, issue_id, result, load_plan, submit_plan, *, load_memberships=None):
         dialog = QDialog(parent)
         dialog.setWindowTitle(f'Анализ ТИ #{issue_id}')
@@ -5728,12 +5843,10 @@ class MainWindow(QMainWindow, Async):
         dialog.deleteLater()
 
     @staticmethod
-    def kris_plan_context(store, board_id, ti_id, rows):
-        context = store.kris_creation_context(board_id, ti_id, include_people=True)
+    def validate_kris_plan_people(context, rows):
         active = {person['id']: person['login'] for person in context['people']}
         if any(row['employee_id'] is not None and active.get(row['employee_id']) != row['login'] for row in rows):
             raise ValueError('Список сотрудников изменился. Откройте план заново.')
-        return context
 
     def create_ti_kris(self, dialog, task, parent_id, title, completed, *, plan=None):
         store = self.store
@@ -5741,8 +5854,9 @@ class MainWindow(QMainWindow, Async):
         url = self.redmine_url
 
         def create(client, rid, _statuses):
-            context = (self.kris_plan_context(store, board_id, ti_id, plan[0]) if plan is not None
-                       else store.kris_creation_context(board_id, ti_id))
+            context = store.kris_creation_context(board_id, ti_id, include_people=plan is not None)
+            if plan is not None:
+                self.validate_kris_plan_people(context, plan[0])
             known_parent = context['parent_id']
             if plan is None and parent_id and known_parent not in (None, parent_id):
                 raise ValueError('Связь с КРИС_ТИ изменилась. Откройте карточку ТИ заново.')

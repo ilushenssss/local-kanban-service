@@ -1110,6 +1110,7 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
         root = next(w.board_tree.topLevelItem(i) for i in range(w.board_tree.topLevelItemCount()) if w.board_tree.topLevelItem(i).text(0) == 'Личное')
         self.assertTrue(w.create_board_button.isEnabled())
         self.assertTrue(w.create_project_item.isDisabled())
+        self.assertTrue(w.create_kris_item.isHidden())
         self.assertEqual(root.child(1).text(0), 'УОТ')
         self.assertEqual(root.child(2).data(0, Qt.UserRole + 1), 'create_personal')
 
@@ -3222,6 +3223,73 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
         self.assertEqual(stored['Другой проект'], before['Другой проект'])
         self.assertEqual(stored['Разработка'], dict(before['Разработка'], **{
             'БД ПИВ': ['Петров Иван (#42)', 'Анна Орлова (#43)'], 'Навигация': ['Анна Орлова (#43)'] * 4}))
+
+    def test_project_kris_creation_loads_a_revision_without_adding_it_to_a_board(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from PyQt5.QtCore import QUrl
+        from PyQt5.QtGui import QDesktopServices
+
+        board = self.store.board_action('Разработка / Доска')
+        self.store.set_redmine_settings('https://redmine.example.test', {})
+        with patch('kanban.ui.Store', return_value=self.store):
+            window = MainWindow(str(self.store.folder))
+            self.windows.append(window)
+            window.show()
+            wait_for(lambda: not window.loading and board in window.board_items)
+        client = window.redmine_client = Mock()
+        source = {'subject': 'Редакция. Корректировка ФПО КС РСО в части настроек', 'custom_fields': [
+            {'name': 'Содержание изменения', 'value': '1. Изменить прил. 1.\n2. Обновить БД ПИВ.'}]}
+        client.issue.get.return_value = SimpleNamespace(raw=lambda: source)
+        defaults = {'КС РСО': ['colleague', 'designer', 'another', 'tester'], 'БД ПИВ': 'colleague'}
+        reviewed = {'project_name': 'Разработка', 'version_id': 87, 'version_name': '2.0-218',
+                    'root_id': 72, 'root_subject': 'ТИ-0028р4', 'tasks': []}
+
+        def find_button(dialog, text):
+            return next(button for button in dialog.findChildren(QPushButton) if button.text() == text)
+
+        def inspect(dialog):
+            dialog.show()
+            if dialog.windowTitle() == 'Анализ ТИ #725648':
+                table = dialog.findChild(QTableWidget, 'KrisPlanTable')
+                self.assertEqual(table.rowCount(), 6)
+                self.assertEqual(table.cellWidget(0, 2).currentText(), 'colleague')
+                combo = table.cellWidget(4, 2)
+                combo.setCurrentIndex(combo.findText('designer'))
+                submit = find_button(dialog, 'Проверить задачи')
+                submit.click()
+                wait_for(lambda: submit.text() == 'Подтвердить создание')
+                create.assert_not_called()
+                submit.click()
+                wait_for(lambda: dialog.result() == QDialog.Accepted)
+                return dialog.result()
+            self.assertEqual(dialog.windowTitle(), 'Создать КРИС ТИ')
+            self.assertEqual(dialog.findChild(QComboBox).currentText(), 'Разработка')
+            load = find_button(dialog, 'Загрузить ТИ')
+            load.click()
+            client.issue.get.assert_not_called()
+            dialog.findChild(QLineEdit).setText('#725648')
+            load.click()
+            link = find_button(dialog, 'Открыть КРИС ТИ в Redmine')
+            wait_for(link.isVisible)
+            with patch.object(QDesktopServices, 'openUrl') as open_url:
+                link.click()
+                open_url.assert_called_once_with(QUrl('https://redmine.example.test/issues/72'))
+            return QDialog.Accepted
+
+        with patch.object(window, 'redmine_project_id', return_value=49), \
+                patch('kanban.installation.load_kris_assignee_project', return_value=defaults), \
+                patch('kanban.kris_creation.review_plan', return_value=reviewed) as review, \
+                patch('kanban.kris_creation.create_plan', return_value=(72, 6, '')) as create, \
+                patch.object(QDialog, 'exec_', new=inspect):
+            self.assertFalse(window.create_kris_item.isHidden())
+            window.board_tree.itemActivated.emit(window.create_kris_item, 0)
+        client.issue.get.assert_called_once_with(725648)
+        self.assertEqual(review.call_args.args[1:4], (49, '', 725648))
+        self.assertEqual(create.call_args.args[1:4], (49, '', 725648))
+        self.assertEqual(create.call_args.args[5][4]['login'], 'designer')
+        self.assertEqual(window.board_id, self.bid)
+        self.assertEqual(self.store.redmine_tasks(board), [])
 
     def test_submitted_kris_plan_updates_the_ti_card(self):
         from importlib.util import find_spec

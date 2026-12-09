@@ -93,6 +93,12 @@ class KrisCreationTest(unittest.TestCase):
         self.assertIn('План изменился', self.create(reviewed=reviewed)[2])
         self.client.issue.create.assert_not_called()
         self.client.issue.update.assert_not_called()
+
+    def test_selects_target_version_from_source_priority_without_a_board(self):
+        reviewed = kris_creation.review_plan(self.client, 49, '', 42, 'https://redmine.test/redmine',
+                                             self.rows, self.points)
+        self.assertEqual(reviewed['version_id'], 87)
+        self.assertEqual(len(reviewed['tasks']), 6)
         self.client.issue_relation.create.assert_not_called()
 
     def test_sets_approval_on_new_tasks_and_preserves_existing_status(self):
