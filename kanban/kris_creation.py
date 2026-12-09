@@ -9,6 +9,8 @@ from . import redmine
 ROOT_TRACKER = 'КРИС_ТИ'
 TITLE_ENDINGS = {'КРИС_ДОК_Р': 'Док', 'КРИС_ДОК_В': 'Док Вер',
                  'КРИС_КОД_Р': 'Код', 'КРИС_КОД_В': 'Код Вер'}
+APPROVAL_TRACKERS = {'КРИС_ДОК_В', 'КРИС_КОД_Р'}
+APPROVAL_STATUS = 'Согласование'
 DEPENDENCIES = (('КРИС_ДОК_В', 'КРИС_ДОК_Р'), ('КРИС_КОД_Р', 'КРИС_ДОК_Р'),
                 ('КРИС_КОД_В', 'КРИС_КОД_Р'))
 ROOT_FIELDS = ('СП-основания', 'Автор ТИ', 'ТИ-', 'Заголовок', 'Расположение ТИ')
@@ -361,6 +363,16 @@ def _prepare_plan(client, project_id, board_name, issue_id, url, rows, points):
             raise redmine.RedmineError(f'Найдено несколько подзадач «{payload["subject"]}».')
         planned.append(dict(point=point, tracker=tracker, payload=payload, assignee=row['name'],
                             existing_id=matches[0] if matches else None))
+    approvals = [task for task in planned if not task['existing_id'] and task['tracker'] in APPROVAL_TRACKERS]
+    if approvals:
+        status_ids = {entry['id'] for status in client.issue_status.all() if (entry := status.raw()).get('id')
+                      and redmine.status_key(entry.get('name') or '') == redmine.status_key(APPROVAL_STATUS)}
+        if len(status_ids) != 1:
+            raise redmine.RedmineError(f'Redmine не вернул однозначный статус «{APPROVAL_STATUS}».')
+        status_id = status_ids.pop()
+        for task in approvals:
+            task['payload']['status_id'] = status_id
+            task['status_name'] = APPROVAL_STATUS
     return dict(project_id=project_id, project_name=project.get('name') or '', version_id=version_id, version_name=version_name,
                 root_id=root_id, root_subject=subject, parent=parent, tasks=planned)
 
@@ -423,6 +435,15 @@ def create_plan(client, project_id, board_name, issue_id, url, rows, points, *, 
                 child_id, child = resource.id, resource.raw()
                 created += 1
             confirmed = confirm_custom_fields(client, child_id, child, payload['custom_fields'], existing=bool(existing_id))
+            if status_id := payload.get('status_id'):
+                if (confirmed.get('status') or {}).get('id') != status_id:
+                    confirmed = client.issue.get(child_id).raw()
+                if (confirmed.get('status') or {}).get('id') != status_id:
+                    stage = f'подзадача #{child_id}, статус «{APPROVAL_STATUS}»'
+                    client.issue.update(child_id, status_id=status_id)
+                    confirmed = client.issue.get(child_id).raw()
+                    if (confirmed.get('status') or {}).get('id') != status_id:
+                        raise redmine.RedmineError(f'Redmine не применил статус «{APPROVAL_STATUS}».')
             if ((confirmed.get('assigned_to') or {}).get('id') != payload['assigned_to_id']
                     or (confirmed.get('fixed_version') or {}).get('id') != version_id):
                 confirmed = client.issue.get(child_id).raw()

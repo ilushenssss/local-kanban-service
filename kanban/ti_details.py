@@ -217,6 +217,8 @@ def kris_plan_text(plan):
         state = f'Уже существует #{task["existing_id"]}' if task['existing_id'] else 'Создать'
         assignee = f'{task["assignee"]} (#{payload["assigned_to_id"]})'
         lines.extend([f'{state} · {payload["subject"]}', f'{task["tracker"]} · Исполнитель: {assignee}'])
+        if status := task.get('status_name'):
+            lines.append(f'Статус: {status}')
         if description := payload.get('description'):
             lines.append(description)
         lines.append('')

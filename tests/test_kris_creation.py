@@ -31,6 +31,7 @@ class KrisCreationTest(unittest.TestCase):
         trackers = [kris_creation.ROOT_TRACKER, *kris_creation.TITLE_ENDINGS]
         self.trackers = {name: index for index, name in enumerate(trackers, 10)}
         self.client.tracker.all.return_value = [SimpleNamespace(id=uid, name=name) for name, uid in self.trackers.items()]
+        self.client.issue_status.all.return_value = [self.resource({'id': 51, 'name': 'Согласование'})]
         self.client.version.get.return_value.name = '2.0-218 И-01 (СППИ)'
         self.client.version.filter.return_value = [SimpleNamespace(id=87, name='2.0-218 И01'),
                                                    SimpleNamespace(id=88, name='2.0-2180 И01')]
@@ -63,6 +64,7 @@ class KrisCreationTest(unittest.TestCase):
         data = dict(id=issue_id, project={'id': fields['project_id']}, tracker={'id': fields['tracker_id']},
                     fixed_version={'id': fields['fixed_version_id']}, subject=fields['subject'],
                     assigned_to={'id': fields['assigned_to_id']},
+                    status={'id': fields.get('status_id', 1)},
                     description=fields.get('description'),
                     custom_fields=[dict(field, name=by_id.get(field['id'], 'Флаг'))
                                    for field in fields['custom_fields']])
@@ -92,6 +94,37 @@ class KrisCreationTest(unittest.TestCase):
         self.client.issue.create.assert_not_called()
         self.client.issue.update.assert_not_called()
         self.client.issue_relation.create.assert_not_called()
+
+    def test_sets_approval_on_new_tasks_and_preserves_existing_status(self):
+        reviewed = self.review()
+        self.assertEqual([task['payload'].get('status_id') for task in reviewed['tasks']],
+                         [None, 51, 51, None, 51, None])
+        self.assertIsNone(reviewed['parent'].get('status_id'))
+
+        def create_with_default_status(**fields):
+            fields.pop('status_id', None)
+            return self.add_issue(**fields)
+
+        def update(issue_id, *, status_id):
+            self.records[issue_id]['status'] = {'id': status_id}
+
+        self.client.issue.create.side_effect = create_with_default_status
+        self.client.issue.update.side_effect = update
+        root, count, error = self.create(reviewed=reviewed)
+        self.assertEqual((count, error), (6, ''))
+        self.assertEqual(self.client.issue.update.call_count, 3)
+        self.assertEqual([self.records[uid]['status']['id'] for uid in range(root + 1, root + 7)],
+                         [1, 51, 51, 1, 51, 1])
+        self.records[root + 2]['status'] = {'id': 90}
+        self.assertEqual(self.create(), (root, 0, ''))
+        self.assertEqual(self.records[root + 2]['status']['id'], 90)
+        self.assertEqual(self.client.issue.update.call_count, 3)
+
+    def test_requires_an_unambiguous_approval_status_before_creating_tasks(self):
+        self.client.issue_status.all.return_value = []
+        with self.assertRaisesRegex(redmine.RedmineError, 'статус «Согласование»'):
+            self.review()
+        self.client.issue.create.assert_not_called()
 
     def test_creates_only_selected_tasks_and_numbers_new_manual_points_after_existing_ones(self):
         manual = [dict(row, point=3, description='Проверить интеграцию') for row in self.rows[:4]]

@@ -4821,8 +4821,8 @@ class MainWindow(QMainWindow, Async):
             message.setTextFormat(Qt.PlainText)
             message.clear()
 
-            def open_redmine():
-                if source_url is not None and not self.access_restricted and not QDesktopServices.openUrl(source_url):
+            def open_redmine(url=source_url):
+                if url is not None and not self.access_restricted and not QDesktopServices.openUrl(url):
                     message.setText('Не удалось открыть задачу в браузере.')
 
             def update_status_button():
@@ -4970,6 +4970,7 @@ class MainWindow(QMainWindow, Async):
                 root_name = (progress or {}).get('subject')
                 root_label.setText(f'#{parent_id} · {root_name}' if root_name else f'КРИС_ТИ #{parent_id}')
                 root_label.setVisible(bool(parent_id))
+                root_link.setVisible(bool(parent_id and card_redmine_url))
                 if kris_create is not None:
                     kris_create.setText('Добавить подзадачу' if parent_id else 'Создать КРИС_ТИ')
                 with QSignalBlocker(table):
@@ -5358,7 +5359,13 @@ class MainWindow(QMainWindow, Async):
             subtask_panel.setContentsMargins(10, 12, 10, 12)
             card_redmine_url = self.redmine_url
             root_label = ti_text('', 'Muted')
-            subtask_panel.addWidget(root_label)
+            root_row = QHBoxLayout()
+            root_row.addWidget(root_label, 1)
+            root_link = button('Открыть КРИС_ТИ в Redmine',
+                               lambda: open_redmine(QUrl(f'{card_redmine_url.rstrip("/")}/issues/{parent_id}')),
+                               root_row, 'chip')
+            root_link.setObjectName('KrisParentLink')
+            subtask_panel.addLayout(root_row)
             toolbar = QHBoxLayout()
             active_only = QCheckBox('Только активные')
             toolbar.addWidget(active_only)

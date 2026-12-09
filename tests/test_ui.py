@@ -3066,6 +3066,8 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
         from importlib.util import find_spec
         from types import SimpleNamespace
         from unittest.mock import Mock
+        from PyQt5.QtCore import QUrl
+        from PyQt5.QtGui import QDesktopServices
         from kanban.kris_creation import AssigneeMatchError
 
         if not find_spec('redminelib'):
@@ -3130,6 +3132,11 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
             table = tabs.widget(1).findChild(QTableWidget, 'KrisApprovalTable')
             wait_for(lambda: table.rowCount() == 1)
             self.assertEqual(table.item(0, 0).text(), 'п.1 Код')
+            link = tabs.widget(1).findChild(QPushButton, 'KrisParentLink')
+            self.assertTrue(link.isVisible())
+            with patch.object(QDesktopServices, 'openUrl', return_value=True) as open_url:
+                link.click()
+                open_url.assert_called_once_with(QUrl('https://redmine.example.test/issues/72'))
             shown.append(True)
             return QDialog.Accepted
 
