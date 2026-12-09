@@ -4117,15 +4117,17 @@ class MainWindow(QMainWindow, Async):
         if self.drag_active:
             self.refresh_deferred = True
             return
+        pending_write = self.pending_action and not self.access_restricted
         if self.store:
             was_pending = self.board_content.currentWidget() is self.board_loading_page
-            pending = self.show_board_loading()
+            message = 'Запись не завершена. Нажмите «Повторить запись».' if pending_write and not self.mutating else ''
+            pending = self.show_board_loading(message)
             if pending != was_pending:
                 self.update_board_controls()
                 if not pending:
                     self.render_project_sync()
         live_sppi = self.mutating and self.sppi_view_board is not None and self.sppi_view_board == self.board_id
-        if self.loading or (not live_sppi and (self.mutating or (self.pending_action and not self.access_restricted))):
+        if self.loading or (not live_sppi and (self.mutating or pending_write)):
             return
         if not self.store:
             self.connect_store()
@@ -4175,7 +4177,8 @@ class MainWindow(QMainWindow, Async):
                 return
             snapshot = (view, result, dt.date.today().isoformat(),
                         f.get('query') if view in ('identification', 'bugs') else None)
-            if snapshot == self.last_snapshot:
+            if (snapshot == self.last_snapshot and bid == result[1]
+                    and self.board_content.currentWidget() is self.pages):
                 self.redmine_refresh_message = ''
                 return
             self.last_snapshot = snapshot
@@ -6890,6 +6893,9 @@ class MainWindow(QMainWindow, Async):
 
         def deleted(remaining, error):
             if error is not None:
+                self.status.setText('Не удалось удалить доску. ' + self.status.text())
+                if self.board_id == board_id:
+                    self.show_board_loading('Не удалось удалить доску. Подробности в строке состояния.')
                 return
             if self.board_id == board_id:
                 self.project_sections.setCurrentIndex(0)

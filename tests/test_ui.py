@@ -3097,6 +3097,59 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
             self.assertIsNone(c.execute('SELECT id FROM boards WHERE id=?', (board,)).fetchone())
             self.assertIsNone(c.execute('SELECT issue_id FROM redmine_links WHERE board_id=?', (board,)).fetchone())
 
+    def test_deleting_selected_board_with_invalid_settings_restores_previous_board(self):
+        board = self.store.board_action('Разработка / Повреждённая доска', column_names=['Проект ТИ'])
+        with self.store.connection() as c:
+            c.execute('INSERT INTO settings VALUES(?,?)', (f'ti_hidden_details:{board}', '{'))
+            label = c.execute('INSERT INTO labels(board_id,name) VALUES(?,?)', (board, 'Старая метка')).lastrowid
+            c.execute('INSERT INTO task_labels(task_id,label_id) VALUES(?,?)', (self.result['id'], label))
+            c.commit()
+        with patch('kanban.ui.Store', return_value=self.store):
+            window = MainWindow(str(self.store.folder))
+            self.windows.append(window)
+            window.show()
+            wait_for(lambda: window.displayed_boards.get(0) == self.bid and board in window.board_items)
+        window.timer.stop()
+        window.select_tree_board(window.board_items[board], 0)
+        wait_for(lambda: not window.loading and 'Не удалось загрузить' in window.board_loading_message.text())
+        self.assertIs(window.board_content.currentWidget(), window.board_loading_page)
+
+        with patch.object(QMessageBox, 'warning', return_value=QMessageBox.Yes):
+            window.delete_project_board(board, 'Разработка / Повреждённая доска')
+        wait_for(lambda: not window.jobs and not window.loading)
+
+        with self.store.connection() as c:
+            self.assertIsNone(c.execute('SELECT id FROM boards WHERE id=?', (board,)).fetchone())
+        self.assertEqual(window.board_id, self.bid)
+        self.assertNotIn(board, window.board_items)
+        self.assertIs(window.board_content.currentWidget(), window.pages)
+        self.assertEqual(self.store.detail(self.result['id'])['labels'], ['Документы'])
+
+    def test_failed_board_deletion_stops_the_board_loading_indicator(self):
+        import sqlite3
+
+        board = self.store.board_action('Разработка / Доска')
+        with patch('kanban.ui.Store', return_value=self.store):
+            window = MainWindow(str(self.store.folder))
+            self.windows.append(window)
+            window.show()
+            wait_for(lambda: window.displayed_boards.get(0) == self.bid and board in window.board_items)
+        window.timer.stop()
+        with patch.object(self.store, 'board_snapshot', side_effect=ValueError('Ошибка в данных доски')):
+            window.select_tree_board(window.board_items[board], 0)
+            wait_for(lambda: not window.loading and 'Не удалось загрузить' in window.board_loading_message.text())
+
+        with patch.object(QMessageBox, 'warning', return_value=QMessageBox.Yes), \
+                patch.object(self.store, 'delete_project_board', side_effect=sqlite3.DatabaseError('Ошибка SQLite')):
+            window.delete_project_board(board, 'Разработка / Доска')
+            wait_for(lambda: not window.mutating)
+        window.refresh()
+        self.assertIn('Не удалось удалить доску', window.status.text())
+        self.assertIn('Ошибка SQLite', window.status.text())
+        self.assertFalse(window.board_loading_sphere.isVisible())
+        self.assertTrue(window.retry_button.isEnabled())
+        self.assertIn(board, window.board_items)
+
     def test_project_context_menu_edits_fpo_using_the_projects_redmine_members(self):
         from importlib.util import find_spec
         import json

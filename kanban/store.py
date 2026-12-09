@@ -1819,6 +1819,8 @@ class Store:
                 'task_subscriptions'))
             for table, field, rows in references:
                 c.execute(f'DELETE FROM {table} WHERE {field} IN ({rows})', (board_id,))
+            c.execute('DELETE FROM task_labels WHERE label_id IN (SELECT id FROM labels WHERE board_id=?)',
+                      (board_id,))
             history_guard = c.execute("SELECT sql FROM sqlite_master WHERE type='trigger' "
                                       "AND name='immutable_history_delete'").fetchone()[0]
             c.execute('DROP TRIGGER immutable_history_delete')
