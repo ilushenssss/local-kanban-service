@@ -75,17 +75,21 @@ class KrisAssigneesDialog(QDialog):
         item = QTableWidgetItem(component or name)
         item.setToolTip(component or name)
         self.table.setItem(row, 0, item)
-        if component:
+        if component == 'СОК':
             tasks = 'Один исполнитель для ' + ', '.join(installation.KRIS_COMPONENT_TASKS[component])
             item.setToolTip(tasks)
             self.table.setSpan(row, 1, 1, 4)
-            entries = [(tasks, values)]
+            entries = [(1, tasks, values)]
         else:
+            kinds = installation.KRIS_COMPONENT_TASKS[component or 'Приложение']
             previous = values if isinstance(values, list) else ()
-            entries = [(tracker, previous[index] if index < len(previous) else None)
-                       for index, tracker in enumerate(installation.KRIS_TASK_TYPES)]
+            if component == 'БД ПИВ' and isinstance(values, str):
+                previous = (values, values)
+            entries = [(installation.KRIS_TASK_TYPES.index(tracker) + 1, tracker,
+                        previous[index] if index < len(previous) else None)
+                       for index, tracker in enumerate(kinds)]
         fields = []
-        for column, (task, value) in enumerate(entries, 1):
+        for column, task, value in entries:
             combo = KrisPlanAssignee()
             combo.setAccessibleName(f'{name} · {task}')
             combo.setSizeAdjustPolicy(combo.AdjustToMinimumContentsLengthWithIcon)
@@ -135,15 +139,14 @@ class KrisAssigneesDialog(QDialog):
                     continue
             values = [original if combo.currentIndex() == initial else combo.currentData()
                       for combo, initial, original in fields]
-            if component:
-                if values[0]:
-                    revised[name] = values[0]
-                else:
-                    revised.pop(name, None)
+            if component and not any(values):
+                revised.pop(name, None)
+            elif component == 'СОК':
+                revised[name] = values[0]
             elif all(values):
                 revised[name] = values
             else:
-                self.status.setText(f'Выберите исполнителей для всех четырёх задач ФПО «{name}».')
+                self.status.setText(f'Выберите исполнителей для всех задач строки «{name}».')
                 return
         if revised == self.systems:
             self.accept()

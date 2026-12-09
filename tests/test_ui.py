@@ -2801,7 +2801,8 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
                     self.assertFalse(any(combo.property('duplicate') for combo in combos))
                     combos[16].setCurrentIndex(employee_option)
                     self.assertEqual([row for row, combo in enumerate(combos) if combo.property('duplicate')],
-                                     [0, 4, 5, 10, 11, 12, 16, 17])
+                                     [0, 4, 10, 12, 16])
+                    self.assertEqual(combos[5].currentText(), 'database (из словаря)')
                 else:
                     self.assertIn('Положите kris_assignees.json рядом с main.pyw.', text)
                     self.assertTrue(all(combo.currentIndex() == 0 for combo in combos))
@@ -2887,7 +2888,8 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
         result = {'title': 'Корректировка ФПО', 'project': 'Разработка', 'fpo': 'ФПО',
                   'points': [{'component': 'БД ПИВ', 'text': '1. БД ПИВ', 'attachment': False, 'bd_piv': True}],
                   'assignees': {}, 'assignee_notes': [], 'has_content': True,
-                  'people': [{'id': 42, 'login': 'petrov', 'display_name': 'Пётр Петров'}]}
+                  'people': [{'id': 42, 'login': 'petrov', 'display_name': 'Пётр Петров'},
+                             {'id': 43, 'login': 'orlova', 'display_name': 'Анна Орлова'}]}
 
         def load_plan(owner, rows, points, completed):
             tasks = [dict(tracker=row['tracker'], assignee=row['name'], existing_id=None,
@@ -2908,6 +2910,9 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
             self.assertFalse(submit.isEnabled())
             combo = table.cellWidget(0, 2)
             combo.setCurrentIndex(combo.findText('Пётр Петров'))
+            self.assertFalse(submit.isEnabled())
+            verifier = table.cellWidget(1, 2)
+            verifier.setCurrentIndex(verifier.findText('Анна Орлова'))
             self.assertTrue(submit.isEnabled())
             submit.click()
             self.assertEqual(submit.text(), 'Подтвердить создание')
@@ -2932,7 +2937,7 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
             MainWindow.show_kris_creation_preview(None, parent, 85, result, load_plan, submit_plan)
         self.assertEqual(selected[0], selected[1])
         self.assertEqual([(row['tracker'], row['employee_id'], row['login']) for row in selected[1]],
-                         [('КРИС_КОД_Р', 42, 'petrov'), ('КРИС_КОД_В', 42, 'petrov')])
+                         [('КРИС_КОД_Р', 42, 'petrov'), ('КРИС_КОД_В', 43, 'orlova')])
 
     def test_kris_plan_adds_four_tasks_and_removes_selected_work_before_review(self):
         from PyQt5.QtWidgets import QWidget
@@ -3032,7 +3037,10 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
             self.assertEqual(set(rows), {'КС РСО', 'БД ПИВ', 'СОК'})
             self.assertEqual(table.cellWidget(rows['КС РСО'], 1).currentData(), 'Петров Иван (#42)')
             self.assertEqual(table.cellWidget(rows['КС РСО'], 2).currentData(), 'legacy')
-            self.assertEqual(table.columnSpan(rows['БД ПИВ'], 1), 4)
+            self.assertIsNone(table.cellWidget(rows['БД ПИВ'], 1))
+            code, verifier = (table.cellWidget(rows['БД ПИВ'], col) for col in (3, 4))
+            code.setCurrentIndex(code.findData('Петров Иван (#42)'))
+            verifier.setCurrentIndex(verifier.findData('Анна Орлова (#43)'))
             self.assertEqual(table.columnSpan(rows['СОК'], 1), 4)
             with patch.object(QInputDialog, 'getText', return_value=('ФПО  КС РСО', True)):
                 dialog.add_fpo.click()
@@ -3040,11 +3048,10 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
             with patch.object(QInputDialog, 'getText', return_value=('Навигация', True)):
                 dialog.add_fpo.click()
             self.assertEqual(table.rowCount(), 4)
-            for row, columns in ((rows['БД ПИВ'], [1]), (3, range(1, 5))):
-                for column in columns:
-                    combo = table.cellWidget(row, column)
-                    self.assertEqual(combo.count(), 3)
-                    combo.setCurrentIndex(combo.findData('Анна Орлова (#43)'))
+            for column in range(1, 5):
+                combo = table.cellWidget(3, column)
+                self.assertEqual(combo.count(), 3)
+                combo.setCurrentIndex(combo.findData('Анна Орлова (#43)'))
             dialog.save_button.click()
             wait_for(lambda: dialog.result() == QDialog.Accepted)
             finished.append(True)
@@ -3060,7 +3067,7 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
         stored = json.loads(path.read_text(encoding='utf-8'))
         self.assertEqual(stored['Другой проект'], before['Другой проект'])
         self.assertEqual(stored['Разработка'], dict(before['Разработка'], **{
-            'БД ПИВ': 'Анна Орлова (#43)', 'Навигация': ['Анна Орлова (#43)'] * 4}))
+            'БД ПИВ': ['Петров Иван (#42)', 'Анна Орлова (#43)'], 'Навигация': ['Анна Орлова (#43)'] * 4}))
 
     def test_submitted_kris_plan_updates_the_ti_card(self):
         from importlib.util import find_spec
@@ -3106,6 +3113,8 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
                 plan = dialog.findChild(QTableWidget, 'KrisPlanTable')
                 combo = plan.cellWidget(0, 2)
                 combo.setCurrentIndex(combo.findText('designer'))
+                verifier = plan.cellWidget(1, 2)
+                verifier.setCurrentIndex(verifier.findText('colleague'))
                 next(button for button in dialog.findChildren(QPushButton) if button.text() == 'Участники Redmine…').click()
                 wait_for(lambda: len(reports) == 1)
                 self.assertIn('GET /projects/49/memberships.json', reports[0])
@@ -3151,7 +3160,7 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
         self.assertEqual(create_plan.call_args.kwargs['reviewed'], reviewed)
         rows = create_plan.call_args.args[5]
         self.assertEqual([(row['tracker'], row['login']) for row in rows],
-                         [('КРИС_КОД_Р', 'designer'), ('КРИС_КОД_В', 'designer')])
+                         [('КРИС_КОД_Р', 'designer'), ('КРИС_КОД_В', 'colleague')])
         self.assertEqual(self.store.redmine_tasks(board)[0]['kris_progress']['parent_id'], 72)
 
     def test_checked_kris_subtasks_receive_shared_status_and_date(self):

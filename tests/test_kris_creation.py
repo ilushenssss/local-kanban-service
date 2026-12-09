@@ -145,6 +145,7 @@ class KrisCreationTest(unittest.TestCase):
 
     def test_creates_revision_then_its_children_with_project_assignees_and_dependencies(self):
         self.rows[1] = dict(self.rows[1], name='Анна Орлова', login='orlova')
+        self.rows[5] = dict(self.rows[5], name='Анна Орлова', login='orlova')
         root, count, error = self.create()
         self.assertEqual((root, count, error), (1002, 6, ''))
         writes = [entry.kwargs for entry in self.client.issue.create.call_args_list]
@@ -168,7 +169,7 @@ class KrisCreationTest(unittest.TestCase):
         self.assertEqual([task['tracker_id'] for task in [first, *rest]],
                          [self.trackers[row['tracker']] for row in self.rows])
         children = [first, *rest]
-        self.assertEqual([task['assigned_to_id'] for task in children], [78, 82, 78, 78, 78, 78])
+        self.assertEqual([task['assigned_to_id'] for task in children], [78, 82, 78, 78, 78, 82])
         for task in children:
             self.assertEqual((task['parent_issue_id'], task['fixed_version_id']), (root, 87))
         self.assertEqual(rest[-1]['custom_fields'], [{'id': self.fields['Приложение'], 'value': 2},

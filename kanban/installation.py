@@ -141,13 +141,15 @@ def kris_assignees_for(systems, project, fpo, component):
     if len(matches) > 1:
         raise ValueError(f'В проекте «{project}» несколько записей для {label}.')
     assignees = matches[0]
-    if not ordinary:
-        if not isinstance(assignees, str) or not assignees.strip():
-            raise ValueError(f'Для {label} проекта «{project}» укажите одно имя или логин строкой.')
-        return (assignees.strip(),) * len(KRIS_COMPONENT_TASKS[component])
-    if (not isinstance(assignees, list) or len(assignees) != len(KRIS_TASK_TYPES)
+    kinds = KRIS_COMPONENT_TASKS[component]
+    if not ordinary and isinstance(assignees, str) and assignees.strip():
+        return (assignees.strip(),) * len(kinds)
+    if component == 'СОК':
+        raise ValueError(f'Для {label} проекта «{project}» укажите одно имя или логин строкой.')
+    if (not isinstance(assignees, list) or len(assignees) != len(kinds)
             or any(not isinstance(person, str) or not person.strip() for person in assignees)):
-        raise ValueError(f'Для {label} проекта «{project}» нужен список из четырёх имён или логинов.')
+        count = 'четырёх' if ordinary else 'двух'
+        raise ValueError(f'Для {label} проекта «{project}» нужен список из {count} имён или логинов.')
     return tuple(person.strip() for person in assignees)
 
 

@@ -105,7 +105,7 @@ class KrisPlanTable(QTableWidget):
 
     @staticmethod
     def assignment_key(component, kind):
-        return component, kind if component == 'Приложение' else None
+        return component, None if component == 'СОК' else kind
 
     def render_points(self):
         self.clearSpans()
@@ -188,7 +188,9 @@ class KrisPlanTable(QTableWidget):
         self.assignments_changed.emit()
 
     def update_duplicates(self):
-        counts = Counter(combos[0].currentIndex() for combos in self.assignments.values())
+        groups = {(combos[0].currentIndex(), (component, None if component == 'БД ПИВ' else kind))
+                  for (component, kind), combos in self.assignments.items()}
+        counts = Counter(index for index, _ in groups)
         for combos in self.assignments.values():
             index = combos[0].currentIndex()
             duplicate = index > 0 and counts[index] > 1

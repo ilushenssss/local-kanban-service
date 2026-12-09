@@ -55,6 +55,10 @@ class RedmineTest(unittest.TestCase):
             self.assertEqual(kris_assignees_for(development, 'Разработка', 'кс  рсо рез', 'Приложение'), ('e', 'f', 'g', 'h'))
             self.assertEqual(kris_assignees_for(delivery, 'Внедрение', 'КС РСО', 'Приложение'), ('w', 'x', 'y', 'z'))
             self.assertEqual(kris_assignees_for(development, 'Разработка', '', 'БД ПИВ'), ('database', 'database'))
+            separate = {'БД ПИВ': ['developer', 'reviewer']}
+            self.assertEqual(kris_assignees_for(separate, 'Разработка', '', 'БД ПИВ'), ('developer', 'reviewer'))
+            with self.assertRaisesRegex(ValueError, 'двух имён или логинов'):
+                kris_assignees_for({'БД ПИВ': ['developer']}, 'Разработка', '', 'БД ПИВ')
             with self.assertRaisesRegex(ValueError, 'исполнители не настроены'):
                 kris_assignees_for(delivery, 'Внедрение', 'КС РСО РЕЗ', 'Приложение')
             with self.assertRaisesRegex(ValueError, 'четырёх имён или логинов'):
