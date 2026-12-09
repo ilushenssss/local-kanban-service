@@ -37,14 +37,15 @@ class KrisQueue:
     def settings(self):
         with self.store.connection() as c:
             c.execute('BEGIN')
-            self.store.require(c, 'admin')
+            actor = self.store.require(c, 'sync_integrations')
             manager = self.manager_in(c)
             people = [dict(row) for row in c.execute("""SELECT u.id,u.login,u.display_name,u.role,
                 EXISTS(SELECT 1 FROM settings s WHERE s.key='kris_allowed:' || u.id) AS allowed
-                FROM users u WHERE restricted=0 ORDER BY display_name COLLATE NOCASE,login""")]
+                FROM users u WHERE restricted=0 AND (? OR u.role='employee')
+                ORDER BY display_name COLLATE NOCASE,login""", (actor['role'] == 'admin',))]
             return manager['id'] if manager else None, people
 
-    def configure(self, manager_id, allowed):
+    def configure(self, manager_id, allowed, *, expected=None):
         allowed = sorted(set(allowed))
 
         def apply(c, _uid):
@@ -52,6 +53,12 @@ class KrisQueue:
             active = {row['id']: row['role'] for row in c.execute('SELECT id,role FROM users WHERE restricted=0')}
             if (manager_id is not None and active.get(manager_id) != 'manager') or not set(allowed) <= active.keys():
                 raise ValueError('Список сотрудников или их роли изменились. Откройте настройки заново.')
+            if expected is not None:
+                manager = self.manager_in(c)
+                granted = {uid for uid, in c.execute("""SELECT u.id FROM users u JOIN settings s
+                    ON s.key='kris_allowed:' || u.id WHERE u.restricted=0""")}
+                if (manager['id'] if manager else None) != expected[0] or granted != set(expected[1]):
+                    raise ValueError('Разрешения КРИС_ТИ изменились. Откройте настройки заново.')
             c.execute("DELETE FROM settings WHERE key='kris_manager' OR key GLOB 'kris_allowed:*'")
             if manager_id is not None:
                 c.execute("INSERT INTO settings VALUES('kris_manager',?)", (str(manager_id),))
@@ -64,7 +71,29 @@ class KrisQueue:
                       (now(), 'Изменился менеджер или отозвано разрешение.', manager_id))
             self.store.audit_access(c, 'kris_queue_settings', {'manager_id': manager_id, 'allowed': allowed})
 
-        self.store.write('kris_queue_settings', [manager_id, allowed], apply)
+        self.store.write('kris_queue_settings', [manager_id, allowed, expected], apply)
+
+    def set_employee_permissions(self, changes):
+        changes = sorted(changes.items())
+
+        def apply(c, _uid):
+            self.store.require(c, 'sync_integrations')
+            employees = {row[0] for row in c.execute("SELECT id FROM users WHERE role='employee' AND restricted=0")}
+            if any(uid not in employees for uid, _ in changes):
+                raise ValueError('Список сотрудников или их роли изменились. Откройте настройки заново.')
+            for uid, allowed in changes:
+                key = f'kris_allowed:{uid}'
+                if allowed:
+                    c.execute("INSERT OR IGNORE INTO settings VALUES(?,'1')", (key,))
+                else:
+                    c.execute('DELETE FROM settings WHERE key=?', (key,))
+                    c.execute("""UPDATE kris_requests SET state='cancelled',finished_at=?,message=?
+                        WHERE requester_id=? AND state='queued'""",
+                              (now(), 'Отозвано разрешение на создание КРИС_ТИ.', uid))
+            if changes:
+                self.store.audit_access(c, 'kris_employee_permissions', changes)
+
+        self.store.write('kris_employee_permissions', changes, apply)
 
     def creation_context(self, project):
         with self.store.connection() as c:

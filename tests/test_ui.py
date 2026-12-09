@@ -3302,6 +3302,42 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
         self.assertEqual(window.board_id, self.bid)
         self.assertEqual(self.store.redmine_tasks(board), [])
 
+    def test_manager_can_check_an_employee_in_kris_delegation(self):
+        from PyQt5.QtWidgets import QListWidget
+        from kanban.kris_queue import KrisQueue
+
+        manager = Store(self.store.folder, 'colleague')
+        employee = add_active_user(self.store, 'requester', 'Сотрудник')
+        KrisQueue(self.store).configure(manager.profile()['id'], [])
+        with patch('kanban.ui.Store', return_value=manager):
+            window = MainWindow(str(self.store.folder))
+            self.windows.append(window)
+            window.show()
+            wait_for(lambda: not window.loading and window.permissions.get('sync_integrations'))
+
+        def inspect(dialog):
+            dialog.show()
+            if dialog.windowTitle() == 'Настройки':
+                tabs = dialog.findChild(QTabWidget)
+                tabs.setCurrentIndex(tabs.count() - 1)
+                next(button for button in tabs.currentWidget().findChildren(QPushButton)
+                     if button.text() == 'Делегирование создания КРИС ТИ…').click()
+                return dialog.result()
+            self.assertIsNone(dialog.findChild(QComboBox))
+            people = dialog.findChild(QListWidget)
+            wait_for(lambda: people.count() == 1)
+            self.assertEqual(people.item(0).data(Qt.UserRole), employee)
+            people.item(0).setCheckState(Qt.Checked)
+            next(button for button in dialog.findChildren(QPushButton) if button.text() == 'Сохранить').click()
+            wait_for(lambda: dialog.result() == QDialog.Accepted)
+            return dialog.result()
+
+        with patch.object(QDialog, 'exec_', new=inspect):
+            window.workspace_menu()
+        selected, users = KrisQueue(self.store).settings()
+        self.assertEqual(selected, manager.profile()['id'])
+        self.assertTrue(next(user for user in users if user['id'] == employee)['allowed'])
+
     def test_employee_sends_kris_plan_to_the_selected_manager_queue(self):
         from types import SimpleNamespace
         from unittest.mock import Mock

@@ -65,6 +65,33 @@ class KrisQueueTest(unittest.TestCase):
         with self.assertRaises(AccessDenied):
             self.manager.validate(running)
 
+    def test_manager_can_change_employee_grants_without_changing_the_executor(self):
+        supervisor_id = add_active_user(self.admin.store, 'supervisor', 'Другой менеджер')
+        self.admin.store.set_role(supervisor_id, 'manager')
+        supervisor = KrisQueue(Store(self.admin.store.folder, 'supervisor'))
+        self.admin.configure(self.manager_id, [])
+        chosen, employees = supervisor.settings()
+        self.assertEqual(chosen, self.manager_id)
+        self.assertEqual([entry['id'] for entry in employees], [self.employee_id])
+        with self.assertRaises(AccessDenied):
+            self.employee.set_employee_permissions({self.employee_id: True})
+        with self.assertRaises(AccessDenied):
+            supervisor.configure(supervisor_id, [])
+        with self.assertRaises(ValueError):
+            supervisor.set_employee_permissions({self.employee_id: True, supervisor_id: True})
+        with self.assertRaises(AccessDenied):
+            self.enqueue()
+        supervisor.set_employee_permissions({self.employee_id: True})
+        with self.assertRaisesRegex(ValueError, 'Разрешения КРИС_ТИ изменились'):
+            self.admin.configure(self.manager_id, [], expected=(self.manager_id, []))
+        request = self.enqueue()
+        self.assertIsNone(supervisor.claim(self.url))
+        supervisor.set_employee_permissions({self.employee_id: False})
+        self.assertEqual(self.admin.settings()[0], self.manager_id)
+        self.assertEqual((self.admin.history()[0]['id'], self.admin.history()[0]['state']), (request, 'cancelled'))
+        with self.assertRaises(AccessDenied):
+            self.enqueue()
+
     def test_worker_connects_locally_and_review_precedes_creation(self):
         self.admin.configure(self.manager_id, [self.employee_id])
         self.enqueue()

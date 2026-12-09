@@ -2442,7 +2442,7 @@ class MainWindow(QMainWindow, Async):
         )
         self.apply_menu_permissions(menu)
         permissions = getattr(self, 'permissions', {})
-        kris_delegation.setEnabled(permissions.get('admin', False))
+        kris_delegation.setEnabled(permissions.get('sync_integrations', False))
         kris_login.setEnabled(permissions.get('sync_integrations', False) and not permissions.get('admin', False))
 
         dialog = QDialog(self)
@@ -5661,18 +5661,20 @@ class MainWindow(QMainWindow, Async):
         dialog.deleteLater()
 
     def edit_kris_delegation(self):
-        if self.store is None or not self.permissions.get('admin'):
+        if self.store is None or self.access_restricted or not self.permissions.get('sync_integrations'):
             return
         queue = KrisQueue(self.store)
         dialog = QDialog(self)
         dialog.setWindowTitle('Делегирование создания КРИС ТИ')
         dialog.resize(510, 460)
         layout = QVBoxLayout(dialog)
-        form = QFormLayout()
-        manager = QComboBox()
-        manager.addItem('Не выбран', None)
-        form.addRow('Менеджер, выполняющий заявки', manager)
-        layout.addLayout(form)
+        manager = None
+        if self.permissions.get('admin'):
+            form = QFormLayout()
+            manager = QComboBox()
+            manager.addItem('Не выбран', None)
+            form.addRow('Менеджер, выполняющий заявки', manager)
+            layout.addLayout(form)
         layout.addWidget(ti_text('Разрешить отправку заявок', 'SectionTitle'))
         people = QListWidget()
         layout.addWidget(people, 1)
@@ -5685,29 +5687,41 @@ class MainWindow(QMainWindow, Async):
         button('Закрыть', dialog.reject, actions)
         layout.addLayout(actions)
         opened = True
+        initial = {}
+        initial_manager = None
 
         def loaded(result, error):
+            nonlocal initial_manager
             if not opened:
                 return
             if error:
                 notice.setText(error_text(error))
                 return
             chosen, users = result
+            initial_manager = chosen
             for user in users:
                 uid = user['id']
                 caption = f'{user["display_name"]} ({user["login"]})'
-                if user['role'] == 'manager':
+                if manager is not None and user['role'] == 'manager':
                     manager.addItem(caption, uid)
                 item = QListWidgetItem(caption, people)
                 item.setData(Qt.UserRole, uid)
                 item.setCheckState(Qt.Checked if user['allowed'] else Qt.Unchecked)
-            manager.setCurrentIndex(max(0, manager.findData(chosen)))
+                initial[uid] = bool(user['allowed'])
+            if manager is not None:
+                manager.setCurrentIndex(max(0, manager.findData(chosen)))
             save.setEnabled(True)
 
         def submit():
-            chosen = manager.currentData()
-            allowed = [people.item(i).data(Qt.UserRole) for i in range(people.count())
-                       if people.item(i).checkState() == Qt.Checked]
+            grants = {item.data(Qt.UserRole): item.checkState() == Qt.Checked
+                      for item in (people.item(i) for i in range(people.count()))}
+            if manager is None:
+                changes = {uid: allowed for uid, allowed in grants.items() if allowed != initial[uid]}
+                apply = partial(queue.set_employee_permissions, changes)
+            else:
+                allowed = [uid for uid, enabled in grants.items() if enabled]
+                expected = initial_manager, [uid for uid, enabled in initial.items() if enabled]
+                apply = partial(queue.configure, manager.currentData(), allowed, expected=expected)
 
             def saved(_, error):
                 if not opened:
@@ -5718,8 +5732,7 @@ class MainWindow(QMainWindow, Async):
                     dialog.accept()
                     self.refresh()
 
-            self.work_with_loading(lambda: queue.configure(chosen, allowed), saved, 'Сохранение разрешений…',
-                                   owner=dialog)
+            self.work_with_loading(apply, saved, 'Сохранение разрешений…', owner=dialog)
 
         self.work(queue.settings, loaded)
         dialog.exec_()
