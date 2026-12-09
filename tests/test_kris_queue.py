@@ -1,0 +1,129 @@
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from support import add_active_user
+from kanban.kris_queue import KrisQueue
+from kanban import redmine
+from kanban.store import AccessDenied, Busy, SCHEMA_VERSION, Store
+
+
+class KrisQueueTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        admin = Store(temp.name, 'admin')
+        admin.initialize_admin('admin')
+        self.url = 'https://redmine.example.test'
+        admin.set_redmine_settings(self.url, {})
+        admin.board_action('Проект / Версия')
+        self.manager_id = add_active_user(admin, 'manager', 'Менеджер')
+        admin.set_role(self.manager_id, 'manager')
+        self.employee_id = add_active_user(admin, 'employee', 'Сотрудник')
+        self.admin = KrisQueue(admin)
+        self.manager = KrisQueue(Store(temp.name, 'manager'))
+        self.employee = KrisQueue(Store(temp.name, 'employee'))
+        self.rows = [{'point': 1, 'tracker': 'КРИС_КОД_Р', 'component': 'БД ПИВ',
+                      'employee_id': self.employee_id, 'login': 'employee', 'name': 'Сотрудник'}]
+        self.points = [{'component': 'БД ПИВ', 'text': 'БД ПИВ'}]
+
+    def enqueue(self):
+        return self.employee.enqueue('Проект', 42, self.url, self.rows, self.points)
+
+    def test_staff_permissions_manager_selection_and_history(self):
+        with self.assertRaises(AccessDenied):
+            self.enqueue()
+        with self.assertRaises(AccessDenied):
+            self.employee.configure(self.manager_id, [self.employee_id])
+        with self.assertRaises(ValueError):
+            self.admin.configure(self.employee_id, [self.employee_id])
+        self.admin.configure(self.manager_id, [self.employee_id])
+        request_id = self.enqueue()
+        self.assertIsNone(self.admin.claim(self.url))
+        self.assertIsNone(self.employee.claim(self.url))
+        with self.assertRaises(AccessDenied):
+            self.employee.history()
+        with self.assertRaisesRegex(ValueError, 'активная заявка'):
+            self.enqueue()
+        request = self.manager.claim(self.url)
+        self.assertEqual(request['id'], request_id)
+        self.assertIsNone(self.manager.claim(self.url))
+        self.manager.finish(request, 'partial', 'Ошибка подзадачи', 72, 1)
+        result = self.admin.history()[0]
+        self.assertEqual(result, self.manager.history()[0])
+        self.assertEqual(result, self.employee.history(own=True)[0])
+        self.assertEqual((result['state'], result['root_id'], result['child_count']), ('partial', 72, 1))
+
+    def test_revoking_permission_cancels_waiting_request_and_rechecks_running_request(self):
+        self.admin.configure(self.manager_id, [self.employee_id])
+        self.enqueue()
+        running = self.manager.claim(self.url)
+        self.employee.enqueue('Проект', 43, self.url, self.rows, self.points)
+        self.admin.configure(self.manager_id, [])
+        self.assertEqual(self.admin.history()[0]['state'], 'cancelled')
+        with self.assertRaises(AccessDenied):
+            self.manager.validate(running)
+
+    def test_worker_connects_locally_and_review_precedes_creation(self):
+        self.admin.configure(self.manager_id, [self.employee_id])
+        self.enqueue()
+        with patch('kanban.kris_queue.redmine.connect', side_effect=redmine.RedmineAuthError('bad password')):
+            self.manager.process_one(self.url, ('manager', 'local-secret'), '.')
+        self.assertEqual(self.admin.history()[0]['state'], 'queued')
+        with self.manager.store.connection() as c:
+            self.assertNotIn('local-secret', ''.join(c.iterdump()))
+            c.execute('UPDATE kris_requests SET next_attempt=0')
+            c.commit()
+        reviewed = {'version_id': 87}
+        with patch('kanban.kris_queue.redmine.connect') as connect, \
+                patch('kanban.kris_queue.installation.load_redmine_project_id', return_value=49), \
+                patch('kanban.kris_queue.kris_creation.review_plan', return_value=reviewed) as review, \
+                patch('kanban.kris_queue.kris_creation.create_plan', return_value=(72, 1, '')) as create:
+            self.manager.process_one(self.url, ('manager', 'local-secret'), '.')
+        connect.assert_called_once_with(self.url, 'manager', 'local-secret')
+        review.assert_called_once_with(connect.return_value, 49, '', 42, self.url, self.rows, self.points)
+        create.assert_called_once_with(*review.call_args.args, reviewed=reviewed)
+        self.assertEqual(self.admin.history()[0]['state'], 'done')
+
+    def test_direct_creation_is_audited(self):
+        self.assertEqual(self.manager.run_direct('Проект', 42, self.url, lambda: (72, 1, '')), (72, 1, ''))
+        self.assertEqual(self.admin.history()[0]['root_id'], 72)
+        self.assertEqual(self.employee.history(own=True), [])
+
+    def test_waiting_request_survives_restart_and_abandoned_claim_is_not_replayed(self):
+        self.admin.configure(self.manager_id, [self.employee_id])
+        request_id = self.enqueue()
+        restarted = KrisQueue(Store(self.manager.store.folder, 'manager'))
+        request = restarted.claim(self.url)
+        self.assertEqual(request['id'], request_id)
+        with restarted.store.connection() as c:
+            c.execute('UPDATE kris_requests SET lease_until=0 WHERE id=?', (request_id,))
+            c.commit()
+        self.assertIsNone(restarted.claim(self.url))
+        self.assertEqual(restarted.history()[0]['state'], 'interrupted')
+
+    def test_migrates_a_version_sixteen_database(self):
+        with self.admin.store.connection() as c:
+            c.execute('DROP TABLE kris_requests')
+            c.execute('DELETE FROM schema_migrations WHERE version=17')
+            c.execute('PRAGMA user_version=16')
+            c.commit()
+        migrated = Store(self.admin.store.folder, 'admin')
+        self.assertEqual(KrisQueue(migrated).history(), [])
+        with migrated.connection() as c:
+            self.assertEqual(c.execute('PRAGMA user_version').fetchone()[0], SCHEMA_VERSION)
+
+    def test_retries_saving_the_result_without_resending_to_redmine(self):
+        self.admin.configure(self.manager_id, [self.employee_id])
+        self.enqueue()
+        with patch('kanban.kris_queue.redmine.connect') as connect, \
+                patch('kanban.kris_queue.installation.load_redmine_project_id', return_value=49), \
+                patch('kanban.kris_queue.kris_creation.review_plan', return_value={}), \
+                patch('kanban.kris_queue.kris_creation.create_plan', return_value=(72, 1, '')) as create:
+            with patch.object(self.manager, 'finish', side_effect=Busy('База занята')):
+                with self.assertRaises(Busy):
+                    self.manager.process_one(self.url, ('manager', 'local-secret'), '.')
+            self.manager.process_one(self.url, None, '.')
+        connect.assert_called_once()
+        create.assert_called_once()
+        self.assertEqual(self.admin.history()[0]['state'], 'done')

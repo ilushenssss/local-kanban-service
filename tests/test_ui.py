@@ -1460,7 +1460,7 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
                         for index, name in enumerate(names)}
             expected = ['Общие', 'Уведомления', 'Доска', 'Интеграции']
             if dialog.parent() is admin:
-                expected.append('Администрирование')
+                expected.extend(('Администрирование', 'История создания КРИС ТИ'))
                 self.assertIn('Роли сотрудников', controls['Администрирование'])
                 self.assertIn('Колонки доски', controls['Доска'])
                 self.assertIn('Проект СППИ…', controls['Интеграции'])
@@ -3290,6 +3290,79 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
         self.assertEqual(create.call_args.args[5][4]['login'], 'designer')
         self.assertEqual(window.board_id, self.bid)
         self.assertEqual(self.store.redmine_tasks(board), [])
+
+    def test_employee_sends_kris_plan_to_the_selected_manager_queue(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from kanban.kris_queue import KrisQueue
+
+        self.store.board_action('Разработка / Доска')
+        self.store.set_redmine_settings('https://redmine.example.test', {})
+        worker = add_active_user(self.store, 'queue-manager', 'Менеджер очереди')
+        self.store.set_role(worker, 'manager')
+        employee = add_active_user(self.store, 'queue-employee', 'Сотрудник очереди')
+        KrisQueue(self.store).configure(worker, [employee])
+        employee_store = Store(self.store.folder, 'queue-employee')
+        with patch('kanban.ui.Store', return_value=employee_store):
+            window = MainWindow(str(self.store.folder))
+            self.windows.append(window)
+            window.show()
+            wait_for(lambda: not window.loading and window.kris_projects == ['Разработка'])
+        client = window.redmine_client = Mock()
+        client.issue.get.return_value = SimpleNamespace(raw=lambda: {'subject': 'Редакция к ТИ',
+            'custom_fields': [{'name': 'Содержание изменения', 'value': '1. Обновить БД ПИВ.'}]})
+
+        def find_button(dialog, text):
+            return next(button for button in dialog.findChildren(QPushButton) if button.text() == text)
+
+        def inspect(dialog):
+            dialog.show()
+            if dialog.windowTitle() == 'Анализ ТИ #42':
+                find_button(dialog, 'Проверить задачи').click()
+                find_button(dialog, 'Отправить заявку').click()
+                wait_for(lambda: dialog.result() == QDialog.Accepted)
+                return dialog.result()
+            if dialog.windowTitle() == 'Мои заявки КРИС ТИ':
+                table = dialog.findChild(QTableWidget)
+                wait_for(lambda: table.rowCount() == 1)
+                self.assertEqual(table.item(0, 6).text(), 'Ожидает менеджера')
+                return QDialog.Accepted
+            dialog.findChild(QLineEdit).setText('42')
+            find_button(dialog, 'Загрузить ТИ').click()
+            wait_for(lambda: any('отправлена' in label.text() for label in dialog.findChildren(QLabel)))
+            find_button(dialog, 'Мои заявки').click()
+            return QDialog.Accepted
+
+        with patch('kanban.installation.load_kris_assignee_project', return_value={'БД ПИВ': 'queue-employee'}), \
+                patch('kanban.kris_creation.create_plan') as create, patch.object(QDialog, 'exec_', new=inspect):
+            self.assertFalse(window.create_kris_item.isHidden())
+            window.board_tree.itemActivated.emit(window.create_kris_item, 0)
+            create.assert_not_called()
+        client.issue.get.assert_called_once_with(42)
+        client.issue.create.assert_not_called()
+        entry, = KrisQueue(self.store).history()
+        self.assertEqual((entry['requester'], entry['manager'], entry['issue_id'], entry['state']),
+                         ('Сотрудник очереди', 'Менеджер очереди', 42, 'queued'))
+        manager_store = Store(self.store.folder, 'queue-manager')
+        with patch('kanban.ui.Store', return_value=manager_store):
+            manager = MainWindow(str(self.store.folder))
+            self.windows.append(manager)
+            manager.show()
+            wait_for(lambda: not manager.loading and manager.permissions.get('sync_integrations'))
+        manager.kris_queue_timer.stop()
+        ordinary_session = manager.redmine_client = Mock()
+        with patch.object(manager.saved_passwords, 'load', return_value=('rm-manager', 'local-secret')) as local, \
+                patch('kanban.kris_queue.redmine.connect') as connect, \
+                patch('kanban.installation.load_redmine_project_id', return_value=49), \
+                patch('kanban.kris_creation.review_plan', return_value={}), \
+                patch('kanban.kris_creation.create_plan', return_value=(72, 2, '')) as create:
+            manager.poll_kris_queue()
+            wait_for(lambda: not manager.kris_queue_running)
+        local.assert_called_once_with('kris-redmine', 'https://redmine.example.test')
+        connect.assert_called_once_with('https://redmine.example.test', 'rm-manager', 'local-secret')
+        self.assertIs(create.call_args.args[0], connect.return_value)
+        self.assertIs(manager.redmine_client, ordinary_session)
+        self.assertEqual(KrisQueue(employee_store).history(own=True)[0]['state'], 'done')
 
     def test_submitted_kris_plan_updates_the_ti_card(self):
         from importlib.util import find_spec

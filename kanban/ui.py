@@ -46,6 +46,7 @@ from .notifications import Notifications
 from .board_badges import BoardBadgeDelegate
 from .avatars import avatar_image, avatar_resources
 from .credentials import PasswordStore
+from .kris_queue import KrisQueue, STATES as KRIS_REQUEST_STATES
 from .spellcheck import SpellTextEdit, SpellLineEdit, spell_engine
 from .stickers import MAX_SOURCE
 from .sticker_pack import StickerPackDialog
@@ -1624,6 +1625,10 @@ class MainWindow(QMainWindow, Async):
         self.uot_item = None
         self.create_project_item = None
         self.create_kris_item = None
+        self.kris_requests_item = None
+        self.kris_projects = []
+        self.kris_queue_running = False
+        self.kris_worker = None
         self.board_tree.itemClicked.connect(self.select_tree_board)
         self.board_tree.itemActivated.connect(self.select_tree_board)
         self.board_tree.setContextMenuPolicy(Qt.CustomContextMenu)
@@ -2040,6 +2045,9 @@ class MainWindow(QMainWindow, Async):
         self.auto_refresh_timer = QTimer(self)
         self.auto_refresh_timer.timeout.connect(self.poll_auto_refresh)
         self.auto_refresh_timer.start(15000)
+        self.kris_queue_timer = QTimer(self)
+        self.kris_queue_timer.timeout.connect(self.poll_kris_queue)
+        self.kris_queue_timer.start(15000)
         self.card_lists = []
         self.messenger = Messenger(self)
         self.board_chats = {None: self.messenger}
@@ -2402,6 +2410,8 @@ class MainWindow(QMainWindow, Async):
             ]
         board = self.boards_list.currentItem()
         board_name = board.text() if board is not None else 'Текущая доска'
+        kris_delegation = action('Делегирование создания КРИС ТИ…', self.edit_kris_delegation)
+        kris_login = action('Вход Redmine для очереди…', self.edit_kris_queue_login)
         categories = (
             ('Общие', (
                 ('Оформление и ввод', (theme, spelling)),
@@ -2427,8 +2437,14 @@ class MainWindow(QMainWindow, Async):
                                           action('Набор стандартных стикеров…', self.open_sticker_pack),
                                           action('Резервная копия', self.backup))),
             )),
+            ('История создания КРИС ТИ', (
+                ('', (kris_delegation, kris_login)),
+            )),
         )
         self.apply_menu_permissions(menu)
+        permissions = getattr(self, 'permissions', {})
+        kris_delegation.setEnabled(permissions.get('admin', False))
+        kris_login.setEnabled(permissions.get('sync_integrations', False) and not permissions.get('admin', False))
 
         dialog = QDialog(self)
         dialog.setWindowTitle('Настройки')
@@ -2479,9 +2495,16 @@ class MainWindow(QMainWindow, Async):
                         actions.addWidget(control)
                     else:
                         button(item.text(), lambda _=False, item=item: choose(item), actions, 'settings')
-            actions.addStretch()
+            history = title == 'История создания КРИС ТИ' and self.store is not None
+            if history:
+                history_panel, load_history = self.kris_history_panel()
+                actions.addWidget(history_panel, 1)
+            else:
+                actions.addStretch()
             scroll.setWidget(content)
             index = tabs.addTab(scroll, title)
+            if history:
+                tabs.currentChanged.connect(lambda current, page=index, load=load_history: load() if current == page else None)
             if title == getattr(self, 'last_settings_tab', ''):
                 tabs.setCurrentIndex(index)
 
@@ -3787,6 +3810,9 @@ class MainWindow(QMainWindow, Async):
         if action == 'create_kris':
             self.open_project_kris_creation()
             return
+        if action == 'kris_requests':
+            self.open_kris_request_history()
+            return
         if action == 'personal_archive':
             self.restore_personal_board()
             return
@@ -4217,7 +4243,12 @@ class MainWindow(QMainWindow, Async):
                 for stored_board in self.bugzilla_links.keys() - self.board_items.keys():
                     del self.bugzilla_links[stored_board]
             self.create_project_item.setDisabled(not self.permissions.get('create_board', False))
-            self.create_kris_item.setHidden(not self.permissions.get('sync_integrations', False))
+            self.kris_projects = catalogs.get('kris_projects', [])
+            delegated = self.permissions.get('kris_delegated', False)
+            direct = self.permissions.get('sync_integrations', False)
+            self.create_kris_item.setHidden(not (direct or delegated))
+            self.create_kris_item.setDisabled(not self.kris_projects)
+            self.kris_requests_item.setHidden(not delegated)
             wanted = [(b['id'], b['name']) for b in boards]
             current = [(self.board_tabs.tabData(i), self.board_tabs.tabText(i)) for i in range(self.board_tabs.count())]
             self.board_tabs.blockSignals(True)
@@ -4362,7 +4393,9 @@ class MainWindow(QMainWindow, Async):
         self.create_kris_item = QTreeWidgetItem(projects, ['Создать КРИС ТИ'])
         self.create_kris_item.setFirstColumnSpanned(True)
         self.create_kris_item.setData(0, Qt.UserRole + 1, 'create_kris')
-        self.create_kris_item.setDisabled(not groups)
+        self.kris_requests_item = QTreeWidgetItem(projects, ['Мои заявки КРИС ТИ'])
+        self.kris_requests_item.setFirstColumnSpanned(True)
+        self.kris_requests_item.setData(0, Qt.UserRole + 1, 'kris_requests')
 
         archive = QTreeWidgetItem(private, ['Архив личных досок…'])
         archive.setFirstColumnSpanned(True)
@@ -5496,13 +5529,259 @@ class MainWindow(QMainWindow, Async):
         return self.redmine_operation(apply, 'Согласование ЦЗ сохранено', completed=completed,
                                       busy_message='Сохранение согласования ЦЗ…', owner=dialog)
 
+    def poll_kris_queue(self):
+        store, url = self.store, self.redmine_url
+        permissions = getattr(self, 'permissions', {})
+        if (store is None or not url or self.access_restricted or self.kris_queue_running
+                or not permissions.get('sync_integrations') or permissions.get('admin')):
+            return
+        self.kris_queue_running = True
+        base = self.redmine_config_base()
+        if self.kris_worker is None or self.kris_worker.store is not store:
+            self.kris_worker = KrisQueue(store)
+        queue = self.kris_worker
+
+        def run():
+            if not queue.worker_enabled():
+                return
+            credentials = self.saved_passwords.load('kris-redmine', url)
+            if credentials is None:
+                credentials = self.saved_passwords.load('redmine', url, store.login)
+            queue.process_one(url, credentials, base)
+
+        def done(_, error):
+            self.kris_queue_running = False
+            if error and self.store is store and not isinstance(error, (Busy, AccessDenied, AccessRestricted)):
+                self.status.setText('Очередь КРИС ТИ недоступна. ' + error_text(error))
+
+        self.work(run, done, background=True)
+
+    def edit_kris_queue_login(self):
+        store, url = self.store, self.redmine_url
+        if store is None or not url:
+            self.status.setText('Сначала настройте адрес Redmine.')
+            return
+        if not self.saved_passwords.available:
+            self.status.setText('Локальное сохранение пароля доступно в Windows.')
+            return
+        dialog = QDialog(self)
+        dialog.setWindowTitle('Вход Redmine для очереди КРИС ТИ')
+        layout = QVBoxLayout(dialog)
+        form = QFormLayout()
+        login = QLineEdit(self.redmine_login or store.login)
+        password = QLineEdit()
+        password.setEchoMode(QLineEdit.Password)
+        form.addRow('Логин Redmine', login)
+        form.addRow('Пароль Redmine', password)
+        layout.addLayout(form)
+        notice = ti_text('Вход сохраняется в вашем профиле Windows и используется для очереди.', 'Muted')
+        layout.addWidget(notice)
+        actions = QHBoxLayout()
+        actions.addStretch()
+        save = button('Проверить и сохранить', lambda: submit(), actions, 'primary')
+        button('Закрыть', dialog.reject, actions)
+        layout.addLayout(actions)
+        opened = True
+
+        def submit():
+            name, secret = login.text().strip(), password.text()
+            if not name or not secret:
+                notice.setText('Введите логин и пароль Redmine.')
+                return
+            password.clear()
+
+            def verify():
+                if self.store is not store or not KrisQueue(store).worker_enabled():
+                    raise AccessDenied('Этот вход настраивает только выбранный менеджер.')
+                redmine.connect(url, name, secret)
+                self.saved_passwords.save('kris-redmine', url, name, secret)
+
+            def saved(_, error):
+                if not opened:
+                    return
+                if error:
+                    notice.setText(error_text(error))
+                else:
+                    dialog.accept()
+                    self.poll_kris_queue()
+
+            self.work_with_loading(verify, saved, 'Проверка входа в Redmine…', owner=dialog)
+
+        password.returnPressed.connect(save.click)
+        dialog.exec_()
+        opened = False
+        password.clear()
+        dialog.deleteLater()
+
+    def edit_kris_delegation(self):
+        if self.store is None or not self.permissions.get('admin'):
+            return
+        queue = KrisQueue(self.store)
+        dialog = QDialog(self)
+        dialog.setWindowTitle('Делегирование создания КРИС ТИ')
+        dialog.resize(510, 460)
+        layout = QVBoxLayout(dialog)
+        form = QFormLayout()
+        manager = QComboBox()
+        manager.addItem('Не выбран', None)
+        form.addRow('Менеджер, выполняющий заявки', manager)
+        layout.addLayout(form)
+        layout.addWidget(ti_text('Разрешить отправку заявок', 'SectionTitle'))
+        people = QListWidget()
+        layout.addWidget(people, 1)
+        notice = ti_text('', 'Muted')
+        layout.addWidget(notice)
+        actions = QHBoxLayout()
+        actions.addStretch()
+        save = button('Сохранить', lambda: submit(), actions, 'primary')
+        save.setEnabled(False)
+        button('Закрыть', dialog.reject, actions)
+        layout.addLayout(actions)
+        opened = True
+
+        def loaded(result, error):
+            if not opened:
+                return
+            if error:
+                notice.setText(error_text(error))
+                return
+            chosen, users = result
+            for user in users:
+                uid = user['id']
+                caption = f'{user["display_name"]} ({user["login"]})'
+                if user['role'] == 'manager':
+                    manager.addItem(caption, uid)
+                item = QListWidgetItem(caption, people)
+                item.setData(Qt.UserRole, uid)
+                item.setCheckState(Qt.Checked if user['allowed'] else Qt.Unchecked)
+            manager.setCurrentIndex(max(0, manager.findData(chosen)))
+            save.setEnabled(True)
+
+        def submit():
+            chosen = manager.currentData()
+            allowed = [people.item(i).data(Qt.UserRole) for i in range(people.count())
+                       if people.item(i).checkState() == Qt.Checked]
+
+            def saved(_, error):
+                if not opened:
+                    return
+                if error:
+                    notice.setText(error_text(error))
+                else:
+                    dialog.accept()
+                    self.refresh()
+
+            self.work_with_loading(lambda: queue.configure(chosen, allowed), saved, 'Сохранение разрешений…',
+                                   owner=dialog)
+
+        self.work(queue.settings, loaded)
+        dialog.exec_()
+        opened = False
+        dialog.deleteLater()
+
+    def open_kris_request_history(self):
+        if self.store is None or self.access_restricted:
+            return
+        dialog = QDialog(self)
+        dialog.setWindowTitle('Мои заявки КРИС ТИ')
+        screen = self.screen().availableGeometry()
+        dialog.resize(min(1080, screen.width() - 32), min(610, screen.height() - 40))
+        layout = QVBoxLayout(dialog)
+        panel, load = self.kris_history_panel(own=True)
+        layout.addWidget(panel, 1)
+        close = QHBoxLayout()
+        close.addStretch()
+        button('Закрыть', dialog.reject, close)
+        layout.addLayout(close)
+        load()
+        dialog.exec_()
+        dialog.deleteLater()
+
+    def kris_history_panel(self, *, own=False):
+        queue = KrisQueue(self.store)
+        panel = QWidget()
+        layout = QVBoxLayout(panel)
+        layout.setContentsMargins(0, 0, 0, 0)
+        table = QTableWidget(0, 7)
+        table.setAccessibleName('История создания КРИС ТИ')
+        table.setHorizontalHeaderLabels(['Заявка', 'Создана', 'Сотрудник', 'Менеджер', 'Проект', 'ТИ', 'Статус'])
+        table.setEditTriggers(QTableWidget.NoEditTriggers)
+        table.setSelectionBehavior(QTableWidget.SelectRows)
+        table.setSelectionMode(QTableWidget.SingleSelection)
+        table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        layout.addWidget(table, 1)
+        details = QPlainTextEdit()
+        details.setReadOnly(True)
+        details.setMaximumHeight(120)
+        layout.addWidget(details)
+        actions = QHBoxLayout()
+        refresh = button('Обновить', lambda: load(), actions)
+        redmine_link = button('Открыть КРИС ТИ в Redmine', lambda: open_link(), actions)
+        actions.addStretch()
+        layout.addLayout(actions)
+        entries = []
+
+        def selected():
+            row = table.currentRow()
+            return entries[row] if 0 <= row < len(entries) else None
+
+        def show_details():
+            entry = selected()
+            redmine_link.setEnabled(bool(entry and entry['root_id']))
+            if entry is None:
+                details.clear()
+                return
+            lines = []
+            if entry['finished_at']:
+                lines.append('Завершено · ' + date_text(entry['finished_at'], True, self.timezone))
+            if entry['root_id']:
+                lines.append(f'КРИС_ТИ #{entry["root_id"]} · новых подзадач: {entry["child_count"] or 0}')
+            details.setPlainText('\n'.join(filter(None, (*lines, entry['message']))))
+
+        def open_link():
+            entry = selected()
+            if entry and entry['root_id']:
+                QDesktopServices.openUrl(QUrl(f'{entry["redmine_url"].rstrip("/")}/issues/{entry["root_id"]}'))
+
+        def load():
+            if not refresh.isEnabled():
+                return
+            refresh.setEnabled(False)
+
+            def loaded(result, error):
+                if sip.isdeleted(panel):
+                    return
+                refresh.setEnabled(True)
+                if error:
+                    details.setPlainText(error_text(error))
+                    return
+                entries[:] = result
+                table.setRowCount(len(entries))
+                for row, entry in enumerate(entries):
+                    values = (f'#{entry["id"]}', date_text(entry['created_at'], True, self.timezone),
+                              entry['requester'], entry['manager'], entry['project'], f'#{entry["issue_id"]}',
+                              KRIS_REQUEST_STATES[entry['state']])
+                    for column, value in enumerate(values):
+                        table.setItem(row, column, QTableWidgetItem(value))
+                if entries:
+                    table.selectRow(0)
+                    show_details()
+                else:
+                    details.setPlainText('Пока нет записей.')
+
+            self.work(lambda: queue.history(own=own), loaded)
+
+        table.itemSelectionChanged.connect(show_details)
+        redmine_link.setEnabled(False)
+        return panel, load
+
     def open_project_kris_creation(self):
         store, url = self.store, self.redmine_url
-        if store is None or self.access_restricted or not self.permissions.get('sync_integrations'):
+        direct = self.permissions.get('sync_integrations', False)
+        can_delegate = self.permissions.get('kris_delegated', False)
+        if store is None or self.access_restricted or not (direct or can_delegate):
             return
-        projects = self.create_kris_item.parent()
-        names = [projects.child(i).text(0) for i in range(projects.childCount())
-                 if projects.child(i).data(0, Qt.UserRole + 1) == 'project']
+        names = self.kris_projects
         if not names:
             return
 
@@ -5519,6 +5798,11 @@ class MainWindow(QMainWindow, Async):
         issue = QLineEdit()
         form.addRow('Проект TeamSync', project)
         form.addRow('ID ТИ или редакции в Redmine', issue)
+        delegation = None
+        if direct and can_delegate:
+            delegation = QCheckBox('Отправить заявку выбранному менеджеру')
+            delegation.setChecked(True)
+            form.addRow(delegation)
         layout.addLayout(form)
         notice = ti_text('', 'Muted')
         layout.addWidget(notice)
@@ -5526,6 +5810,8 @@ class MainWindow(QMainWindow, Async):
         result_url = QUrl()
         link = button('Открыть КРИС ТИ в Redmine', lambda: QDesktopServices.openUrl(result_url), actions)
         link.hide()
+        history = button('Мои заявки', self.open_kris_request_history, actions)
+        history.setVisible(can_delegate)
         actions.addStretch()
         load = button('Загрузить ТИ', lambda: start(), actions, 'primary')
         button('Закрыть', dialog.reject, actions)
@@ -5544,10 +5830,13 @@ class MainWindow(QMainWindow, Async):
                 notice.setText('Введите положительный ID ТИ или редакции из Redmine.')
                 return
             issue_id, name = int(value), project.currentText()
+            delegated = not direct or (delegation is not None and delegation.isChecked())
             link.hide()
             load.setEnabled(False)
 
             def context():
+                if delegated:
+                    return KrisQueue(store).creation_context(name)
                 return store.require_kris_project_settings(name, include_people=True)
 
             def analysed(error):
@@ -5559,13 +5848,28 @@ class MainWindow(QMainWindow, Async):
                     completed('Подключение или доступ изменились. Откройте форму заново.')
                     return
 
+                if delegated:
+                    def queued(request_id, error):
+                        if error is not None:
+                            completed(error_text(error))
+                            return
+                        if ready():
+                            notice.setText(f'Заявка #{request_id} отправлена. Результат появится в «Моих заявках».')
+                        completed('')
+
+                    self.work_with_loading(lambda: KrisQueue(store).enqueue(name, issue_id, url, rows, points),
+                                           queued, 'Отправка заявки…', owner=owner)
+                    return
+
                 def create(client, _rid, _statuses):
                     current = context()
                     self.validate_kris_plan_people(current, rows)
                     project_id = self.redmine_project_id(current['project'])
                     with store.reserve_kris_parent(project_id, issue_id):
-                        root_id, count, error = kris_creation.create_plan(
-                            client, project_id, current['board_name'], issue_id, url, rows, points, reviewed=reviewed)
+                        root_id, count, error = KrisQueue(store).run_direct(
+                            current['project'], issue_id, url, lambda: kris_creation.create_plan(
+                                client, project_id, current['board_name'], issue_id, url, rows, points,
+                                reviewed=reviewed))
                     return (root_id, count) if root_id else None, [error] if error else []
 
                 def created(result, error):
@@ -5581,7 +5885,7 @@ class MainWindow(QMainWindow, Async):
                                               refresh_board=False, busy_message='Создание задачи КРИС_ТИ…'):
                     completed(self.status.text() or 'Создание задач отменено.')
 
-            self.open_kris_plan(dialog, issue_id, context, ready, analysed, submit_plan)
+            self.open_kris_plan(dialog, issue_id, context, ready, analysed, submit_plan, delegated=delegated)
 
         issue.returnPressed.connect(load.click)
         issue.setFocus()
@@ -5589,7 +5893,7 @@ class MainWindow(QMainWindow, Async):
         opened = False
         dialog.deleteLater()
 
-    def open_kris_plan(self, parent, issue_id, read_context, ready, analysed, submit_plan):
+    def open_kris_plan(self, parent, issue_id, read_context, ready, analysed, submit_plan, *, delegated=False):
         access_error = 'Подключение или доступ изменились. Откройте форму заново.'
         if not ready():
             analysed(access_error)
@@ -5628,7 +5932,8 @@ class MainWindow(QMainWindow, Async):
             analysed(error)
             if result is not None:
                 self.show_kris_creation_preview(parent, issue_id, result, load_plan, submit_plan,
-                                                load_memberships=load_memberships)
+                                                load_memberships=None if delegated else load_memberships,
+                                                delegated=delegated)
 
         def load_memberships(owner, completed):
             if not ready():
@@ -5652,6 +5957,12 @@ class MainWindow(QMainWindow, Async):
                 completed(None, access_error)
                 return
 
+            if delegated:
+                details = '\n'.join(
+                    f'Пункт {row["point"]} · {row["tracker"]} · {row["name"]}' for row in rows)
+                completed(details, '')
+                return
+
             def review(client, _rid, _statuses):
                 context = read_context()
                 self.validate_kris_plan_people(context, rows)
@@ -5671,7 +5982,8 @@ class MainWindow(QMainWindow, Async):
                                       refresh_board=False, busy_message='Анализ ТИ…'):
             analysed(self.status.text() or 'Загрузка ТИ отменена.')
 
-    def show_kris_creation_preview(self, parent, issue_id, result, load_plan, submit_plan, *, load_memberships=None):
+    def show_kris_creation_preview(self, parent, issue_id, result, load_plan, submit_plan, *, load_memberships=None,
+                                   delegated=False):
         dialog = QDialog(parent)
         dialog.setWindowTitle(f'Анализ ТИ #{issue_id}')
         screen = parent.screen().availableGeometry()
@@ -5808,13 +6120,14 @@ class MainWindow(QMainWindow, Async):
             table.hide()
             analysis.hide()
             editor_actions.hide()
-            details.setPlainText(kris_plan_text(plan))
+            details.setPlainText(plan if delegated else kris_plan_text(plan))
             details.show()
             back.show()
             if diagnostics is not None:
                 diagnostics.hide()
-            submit.setText('Подтвердить создание')
-            set_waiting(False, 'Проверьте список задач перед отправкой в Redmine.')
+            submit.setText('Отправить заявку' if delegated else 'Подтвердить создание')
+            set_waiting(False, 'Менеджер обработает заявку через TeamSync.' if delegated
+                        else 'Проверьте список задач перед отправкой в Redmine.')
 
         def completed(error):
             if opened:
@@ -5826,7 +6139,7 @@ class MainWindow(QMainWindow, Async):
         def advance():
             nonlocal reviewed_rows
             if reviewed is not None:
-                set_waiting(True, 'Сохранение плана в Redmine…')
+                set_waiting(True, 'Отправка заявки…' if delegated else 'Сохранение плана в Redmine…')
                 submit_plan(dialog, reviewed_rows, points, reviewed, completed)
                 return
             reviewed_rows = table.selected_plan()
@@ -5865,14 +6178,16 @@ class MainWindow(QMainWindow, Async):
             with reservation:
                 errors = []
                 if plan is None:
-                    root_id, value = redmine.create_kris_issue(client, project_id, ti_id, title,
-                                                               parent_id=parent_id or known_parent,
-                                                               add_child=bool(parent_id))
+                    root_id, value = KrisQueue(store).run_direct(context['project'], ti_id, url,
+                        lambda: redmine.create_kris_issue(client, project_id, ti_id, title,
+                                                         parent_id=parent_id or known_parent,
+                                                         add_child=bool(parent_id)), manual=True)
                     reference = f'Задача #{value} создана.' if value else f'Найдена КРИС_ТИ #{root_id}.'
                 else:
                     rows, points, reviewed = plan
-                    root_id, value, error = kris_creation.create_plan(client, project_id, context['board_name'],
-                                                                       ti_id, url, rows, points, reviewed=reviewed)
+                    root_id, value, error = KrisQueue(store).run_direct(context['project'], ti_id, url,
+                        lambda: kris_creation.create_plan(client, project_id, context['board_name'],
+                                                          ti_id, url, rows, points, reviewed=reviewed))
                     if error:
                         errors.append(error)
                     if root_id is None:
@@ -7176,6 +7491,7 @@ class MainWindow(QMainWindow, Async):
         self.debounce.stop()
         self.timer.stop()
         self.auto_refresh_timer.stop()
+        self.kris_queue_timer.stop()
         for chat in self.board_chats.values():
             chat.timer.stop()
         self.notifications.shutdown()

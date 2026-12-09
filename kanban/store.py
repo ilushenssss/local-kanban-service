@@ -18,7 +18,7 @@ from .redmine import (TI_NUMBER, basis_number, bug_reference_values, issue_label
                       ti_sort_key, uot_cancelled, uot_name_key, validate_url)
 
 
-SCHEMA_VERSION = 16
+SCHEMA_VERSION = 17
 ACTIVITY_INTERVAL_SECONDS = 60
 CHAT_TYPING_SECONDS = 7
 BOARD_TASK_EDITOR = 'task_editor'
@@ -86,6 +86,14 @@ CREATE TABLE IF NOT EXISTS attachments(id INTEGER PRIMARY KEY, task_id INTEGER R
 CREATE TABLE IF NOT EXISTS task_history(id INTEGER PRIMARY KEY, task_id INTEGER REFERENCES tasks(id), user_id INTEGER REFERENCES users(id), created_at TEXT NOT NULL, operation TEXT NOT NULL, changes TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS request_deduplication(id TEXT PRIMARY KEY, operation TEXT NOT NULL, fingerprint TEXT NOT NULL, result TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS kris_requests(
+    id INTEGER PRIMARY KEY AUTOINCREMENT, requester_id INTEGER NOT NULL REFERENCES users(id),
+    manager_id INTEGER NOT NULL REFERENCES users(id), project TEXT NOT NULL, issue_id INTEGER NOT NULL,
+    redmine_url TEXT NOT NULL, plan TEXT, state TEXT NOT NULL,
+    created_at TEXT NOT NULL, started_at TEXT, finished_at TEXT,
+    lease_until REAL NOT NULL DEFAULT 0, next_attempt REAL NOT NULL DEFAULT 0,
+    root_id INTEGER, child_count INTEGER, message TEXT NOT NULL DEFAULT '');
+CREATE INDEX IF NOT EXISTS kris_requests_queue ON kris_requests(manager_id,state,id);
 CREATE TABLE IF NOT EXISTS ti_open_notifications(
     id INTEGER PRIMARY KEY AUTOINCREMENT, board_id INTEGER NOT NULL, issue_id INTEGER NOT NULL,
     user_id INTEGER NOT NULL REFERENCES users(id), label TEXT NOT NULL, created_at TEXT NOT NULL,
@@ -226,6 +234,9 @@ class Store:
                         c.execute('ALTER TABLE team_stickers ADD COLUMN image_png BLOB')
                     c.execute('INSERT OR IGNORE INTO schema_migrations VALUES(16,?)', (now(),))
                     c.execute('PRAGMA user_version=16')
+                if version < 17:
+                    c.execute('INSERT OR IGNORE INTO schema_migrations VALUES(17,?)', (now(),))
+                    c.execute('PRAGMA user_version=17')
                 c.execute("""CREATE TRIGGER IF NOT EXISTS restrict_new_users
                     AFTER INSERT ON users
                     WHEN NEW.restricted=0 AND NEW.role<>'admin' AND EXISTS(SELECT 1 FROM users WHERE role='admin')
@@ -1463,6 +1474,7 @@ class Store:
             'edit': task_editor,
             'archive': elevated,
             'sync_integrations': admin or manager,
+            'kris_delegated': bool(c.execute("SELECT 1 FROM settings WHERE key=?", (f'kris_allowed:{actor["id"]}',)).fetchone()),
             'edit_external': elevated,
             'manage': self.can_manage_board(actor, board) if board else admin,
         }
@@ -2260,6 +2272,11 @@ class Store:
         return [dict(user) for user in c.execute('''SELECT id,login,display_name FROM users
             WHERE restricted=0 ORDER BY display_name COLLATE NOCASE,login''')]
 
+    @staticmethod
+    def kris_projects_in(c):
+        return [row[0] for row in c.execute("""SELECT DISTINCT substr(name, 1, instr(name, ' / ')-1) AS project
+            FROM boards WHERE archived=0 AND personal=0 AND instr(name, ' / ')>1 ORDER BY project""")]
+
     def require_kris_project_settings(self, project, *, include_people=False):
         with self.connection() as c:
             c.execute('BEGIN')
@@ -2643,6 +2660,8 @@ class Store:
             catalogs['redmine'] = self.redmine_settings_in(c)
             catalogs['bugzilla'] = self.bugzilla_settings_in(c)
             catalogs['auto_refresh_minutes'] = self.auto_refresh_minutes_in(c)
+            if catalogs['permissions']['sync_integrations'] or catalogs['permissions']['kris_delegated']:
+                catalogs['kris_projects'] = self.kris_projects_in(c)
             board = next((b for b in boards if b['id'] == selected), None)
             if board and self.project_board(board) and view not in ('personal', 'uot'):
                 catalogs['project_sync'] = {key.split(':')[1]: stamp for key, stamp in c.execute(

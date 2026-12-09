@@ -1,0 +1,267 @@
+"""Store and execute delegated KRIS TI creation requests."""
+import json
+import logging
+import sqlite3
+import time
+
+from . import installation, kris_creation, redmine
+from .store import AccessDenied, Busy, now
+
+
+STATES = {
+    'queued': 'Ожидает менеджера',
+    'running': 'В работе',
+    'done': 'Выполнено',
+    'partial': 'Частично выполнено',
+    'failed': 'Ошибка',
+    'cancelled': 'Отменено',
+    'interrupted': 'Результат не подтверждён',
+}
+
+
+class KrisQueue:
+    def __init__(self, store):
+        self.store = store
+        self.pending_result = None
+
+    @staticmethod
+    def manager_in(c):
+        return c.execute("""SELECT u.id,u.display_name FROM settings s JOIN users u ON u.id=s.value
+            WHERE s.key='kris_manager' AND u.role='manager' AND u.restricted=0""").fetchone()
+
+    @staticmethod
+    def allowed_in(c, user_id):
+        return c.execute("""SELECT 1 FROM users u JOIN settings s ON s.key='kris_allowed:' || u.id
+            WHERE u.id=? AND u.restricted=0""", (user_id,)).fetchone() is not None
+
+    def settings(self):
+        with self.store.connection() as c:
+            c.execute('BEGIN')
+            self.store.require(c, 'admin')
+            manager = self.manager_in(c)
+            people = [dict(row) for row in c.execute("""SELECT u.id,u.login,u.display_name,u.role,
+                EXISTS(SELECT 1 FROM settings s WHERE s.key='kris_allowed:' || u.id) AS allowed
+                FROM users u WHERE restricted=0 ORDER BY display_name COLLATE NOCASE,login""")]
+            return manager['id'] if manager else None, people
+
+    def configure(self, manager_id, allowed):
+        allowed = sorted(set(allowed))
+
+        def apply(c, _uid):
+            self.store.require(c, 'admin')
+            active = {row['id']: row['role'] for row in c.execute('SELECT id,role FROM users WHERE restricted=0')}
+            if (manager_id is not None and active.get(manager_id) != 'manager') or not set(allowed) <= active.keys():
+                raise ValueError('Список сотрудников или их роли изменились. Откройте настройки заново.')
+            c.execute("DELETE FROM settings WHERE key='kris_manager' OR key GLOB 'kris_allowed:*'")
+            if manager_id is not None:
+                c.execute("INSERT INTO settings VALUES('kris_manager',?)", (str(manager_id),))
+            c.executemany("INSERT INTO settings VALUES(?,'1')", ((f'kris_allowed:{uid}',) for uid in allowed))
+            c.execute("""UPDATE kris_requests SET state='cancelled',finished_at=?,message=?
+                WHERE state='queued' AND (manager_id IS NOT ? OR NOT EXISTS(
+                    SELECT 1 FROM settings s WHERE s.key='kris_allowed:' || requester_id))""",
+                      (now(), 'Изменился менеджер или отозвано разрешение.', manager_id))
+            self.store.audit_access(c, 'kris_queue_settings', {'manager_id': manager_id, 'allowed': allowed})
+
+        self.store.write('kris_queue_settings', [manager_id, allowed], apply)
+
+    def creation_context(self, project):
+        with self.store.connection() as c:
+            c.execute('BEGIN')
+            actor = self.store.actor(c)
+            if not self.allowed_in(c, actor['id']) or self.manager_in(c) is None:
+                raise AccessDenied('Делегированное создание КРИС_ТИ недоступно.')
+            if project not in self.store.kris_projects_in(c):
+                raise ValueError('Проект TeamSync больше недоступен.')
+            return {'project': project, 'people': self.store.kris_people_in(c)}
+
+    def enqueue(self, project, issue_id, url, rows, points):
+        if type(issue_id) is not int or not 0 < issue_id <= 2**63 - 1 or not rows:
+            raise ValueError('Укажите ID ТИ и заполните план подзадач.')
+
+        def apply(c, uid):
+            manager = self.manager_in(c)
+            if manager is None or not self.allowed_in(c, uid):
+                raise AccessDenied('Делегированное создание КРИС_ТИ недоступно.')
+            if project not in self.store.kris_projects_in(c):
+                raise ValueError('Проект TeamSync больше недоступен.')
+            if (self.store.redmine_settings_in(c) or {}).get('url') != url:
+                raise ValueError('Адрес Redmine изменился. Откройте форму заново.')
+            active = c.execute("""SELECT id FROM kris_requests WHERE plan IS NOT NULL AND redmine_url=?
+                AND project=? AND issue_id=? AND state IN ('queued','running')""",
+                               (url, project, issue_id)).fetchone()
+            if active:
+                raise ValueError(f'Для этой ТИ уже есть активная заявка #{active["id"]}.')
+            return c.execute("""INSERT INTO kris_requests(requester_id,manager_id,project,issue_id,
+                redmine_url,plan,state,created_at) VALUES(?,?,?,?,?,?,'queued',?)""",
+                             (uid, manager['id'], project, issue_id, url,
+                              json.dumps([rows, points], ensure_ascii=False), now())).lastrowid
+
+        return self.store.write('kris_queue_enqueue', [project, issue_id, url, rows, points], apply)
+
+    def worker_enabled(self):
+        with self.store.connection() as c:
+            c.execute('BEGIN')
+            actor = self.store.actor(c)
+            manager = self.manager_in(c)
+            return manager is not None and manager['id'] == actor['id']
+
+    def claim(self, url):
+        with self.store.connection() as c:
+            c.execute('BEGIN')
+            actor = self.store.actor(c)
+            manager = self.manager_in(c)
+            if manager is None or actor['id'] != manager['id'] or not c.execute("""SELECT 1 FROM kris_requests
+                WHERE plan IS NOT NULL AND manager_id=? AND (state='queued' AND next_attempt<=?
+                    OR state='running' AND lease_until<=?) LIMIT 1""", (actor['id'], time.time(), time.time())).fetchone():
+                return None
+
+        def apply(c, uid):
+            manager = self.manager_in(c)
+            if manager is None or uid != manager['id'] or (self.store.redmine_settings_in(c) or {}).get('url') != url:
+                return None
+            timestamp = time.time()
+            c.execute("""UPDATE kris_requests SET state='interrupted',finished_at=?,message=?
+                WHERE plan IS NOT NULL AND state='running' AND lease_until<=? AND manager_id=?""",
+                      (now(), 'Проверьте Redmine перед повторной отправкой.', timestamp, uid))
+            c.execute("""UPDATE kris_requests SET state='cancelled',finished_at=?,message=?
+                WHERE state='queued' AND manager_id=? AND (redmine_url<>? OR NOT EXISTS(
+                    SELECT 1 FROM users u JOIN settings s ON s.key='kris_allowed:' || u.id
+                    WHERE u.id=requester_id AND u.restricted=0))""",
+                      (now(), 'Адрес Redmine изменился или отозвано разрешение.', uid, url))
+            if c.execute("SELECT 1 FROM kris_requests WHERE manager_id=? AND state='running' AND plan IS NOT NULL",
+                         (uid,)).fetchone():
+                return None
+            request = c.execute("""SELECT * FROM kris_requests
+                WHERE manager_id=? AND state='queued' AND next_attempt<=? ORDER BY id LIMIT 1""",
+                                (uid, timestamp)).fetchone()
+            if request is None:
+                return None
+            lease = timestamp + 3600
+            c.execute("UPDATE kris_requests SET state='running',started_at=?,lease_until=?,message='' WHERE id=?",
+                      (now(), lease, request['id']))
+            return dict(request, lease_until=lease)
+
+        # Polling without work never takes the shared write lock.
+        with self.store.exclusive(), self.store.connection() as c:
+            c.execute('BEGIN IMMEDIATE')
+            result = apply(c, self.store.actor(c)['id'])
+            c.commit()
+            return result
+
+    def validate(self, request):
+        with self.store.connection() as c:
+            c.execute('BEGIN')
+            actor = self.store.actor(c)
+            manager = self.manager_in(c)
+            active = c.execute("SELECT 1 FROM kris_requests WHERE id=? AND state='running' AND lease_until=?",
+                               (request['id'], request['lease_until'])).fetchone()
+            if (not active or manager is None or manager['id'] != actor['id']
+                    or not self.allowed_in(c, request['requester_id'])):
+                raise AccessDenied('Изменились права или выбранный менеджер.')
+            if (self.store.redmine_settings_in(c) or {}).get('url') != request['redmine_url']:
+                raise ValueError('Адрес Redmine изменился.')
+            if request['project'] not in self.store.kris_projects_in(c):
+                raise ValueError('Проект TeamSync больше недоступен.')
+            return self.store.kris_people_in(c)
+
+    def finish(self, request, state, message='', root_id=None, count=None):
+        def apply(c, uid):
+            c.execute("""UPDATE kris_requests SET state=?,finished_at=?,next_attempt=?,message=?,root_id=?,child_count=?
+                WHERE id=? AND manager_id=? AND state='running' AND lease_until=?""",
+                      (state, None if state == 'queued' else now(), time.time() + 60 if state == 'queued' else 0,
+                       message, root_id, count, request['id'], uid, request['lease_until']))
+
+        self.store.write('kris_queue_result', [request['id'], state, root_id, count], apply)
+
+    def history(self, *, own=False):
+        with self.store.connection() as c:
+            c.execute('BEGIN')
+            actor = self.store.actor(c) if own else self.store.require(c, 'sync_integrations')
+            return [dict(row) for row in c.execute("""SELECT r.id,r.project,r.issue_id,r.redmine_url,
+                CASE WHEN r.state='running' AND r.lease_until<=? THEN 'interrupted' ELSE r.state END AS state,
+                r.created_at,r.started_at,r.finished_at,r.root_id,r.child_count,r.message,
+                a.display_name AS requester,b.display_name AS manager
+                FROM kris_requests r JOIN users a ON a.id=r.requester_id JOIN users b ON b.id=r.manager_id
+                WHERE ? IS NULL OR r.requester_id=? ORDER BY r.id DESC""",
+                (time.time(), actor['id'] if own else None, actor['id']))]
+
+    def run_direct(self, project, issue_id, url, create, *, manual=False):
+        def start(c, uid):
+            self.store.require(c, 'sync_integrations')
+            stamp = now()
+            lease = time.time() + 3600
+            request_id = c.execute("""INSERT INTO kris_requests(requester_id,manager_id,project,issue_id,
+                redmine_url,state,created_at,started_at,lease_until) VALUES(?,?,?,?,?,'running',?,?,?)""",
+                                   (uid, uid, project, issue_id, url, stamp, stamp, lease)).lastrowid
+            return {'id': request_id, 'lease_until': lease}
+
+        request = self.store.write('kris_direct_start', [project, issue_id], start)
+
+        def record(state, message='', root_id=None, count=None):
+            try:
+                self.finish(request, state, message, root_id, count)
+            except (Busy, OSError, sqlite3.Error, AccessDenied):
+                logging.exception('Could not finish KRIS TI history entry %s', request['id'])
+
+        try:
+            result = create()
+        except redmine.RedmineAuthError:
+            record('interrupted', 'Сеанс Redmine прерван. Проверьте уже созданные задачи.')
+            raise
+        except Exception as error:
+            record('failed', str(error))
+            raise
+        if manual:
+            root, issue = result
+            child = bool(issue and issue != root)
+            record('done', f'Создана задача #{issue}.' if issue else 'Найдена существующая КРИС_ТИ.', root, int(child))
+        else:
+            root, count, error = result
+            record('partial' if root and error else 'failed' if error else 'done', error, root, count)
+        return result
+
+    def process_one(self, url, credentials, base):
+        if self.pending_result is not None:
+            self.finish(*self.pending_result)
+            self.pending_result = None
+        if credentials is None:
+            return
+        request = self.claim(url)
+        if request is None:
+            return
+
+        def finish(state, message='', root_id=None, count=None):
+            self.pending_result = (request, state, message, root_id, count)
+            self.finish(*self.pending_result)
+            self.pending_result = None
+
+        try:
+            client = redmine.connect(url, *credentials)
+        except redmine.RedmineError:
+            finish('queued', 'Менеджеру нужно проверить локальный вход в Redmine.')
+            return
+        try:
+            people = self.validate(request)
+            rows, points = json.loads(request['plan'])
+            project_id = installation.load_redmine_project_id(base, request['project'])
+            active = {person['id']: person for person in people}
+            for row in rows:
+                employee_id = row['employee_id']
+                if employee_id is not None:
+                    person = active.get(employee_id)
+                    if person is None or person['login'] != row['login']:
+                        raise ValueError('Список исполнителей изменился. Отправьте новый план.')
+                    row['name'] = person['display_name']
+            with self.store.reserve_kris_parent(project_id, request['issue_id']):
+                args = (client, project_id, '', request['issue_id'], url, rows, points)
+                reviewed = kris_creation.review_plan(*args)
+                self.validate(request)
+                root_id, count, error = kris_creation.create_plan(*args, reviewed=reviewed)
+        except redmine.RedmineAuthError:
+            finish('interrupted', 'Сеанс Redmine прерван. Проверьте уже созданные задачи.')
+        except (Busy, sqlite3.Error, OSError):
+            finish('queued', 'Общая база недоступна. Заявка будет обработана позднее.')
+        except (ValueError, KeyError, TypeError) as error:
+            finish('failed', str(error))
+        else:
+            finish('partial' if root_id and error else 'failed' if error else 'done', error, root_id, count)
