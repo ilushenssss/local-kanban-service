@@ -2525,7 +2525,7 @@ class MainWindow(QMainWindow, Async):
         dialog = QDialog(self)
         dialog.setWindowTitle('Настройки')
         screen = self.screen().availableGeometry()
-        dialog.resize(min(1200, screen.width() - 32), min(720, screen.height() - 40))
+        dialog.resize(min(1500, screen.width() - 32), min(900, screen.height() - 40))
         layout = QVBoxLayout(dialog)
         layout.setContentsMargins(20, 16, 20, 16)
         heading = QLabel('Настройки')
