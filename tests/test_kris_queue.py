@@ -177,6 +177,40 @@ class KrisQueueTest(unittest.TestCase):
         self.assertIn('manager-rm', entry['message'])
         self.assertEqual(entry['manager'], 'Менеджер')
 
+    def test_legacy_manager_cannot_claim_edits_after_migration_or_retry(self):
+        board = self.admin.store.board_action('Проект / ТИ', column_names=['Проект ТИ'])
+        self.admin.store.link_redmine_issue(board, 42, 'ТИ', 'Проект ТИ', 'Проект ТИ')
+        self.admin.store.save_kris_progress(board, 42, 1, {
+            'parent_id': 72, 'subtasks': [{'id': 81}], 'done': 0, 'total': 1})
+        self.admin.configure(self.manager_id, [self.employee_id])
+        self.admin.store.set_board_access(board, [self.employee_id], self.admin.store.profile()['id'])
+        request_id = self.employee.enqueue_manager_edit(board, 42, 72, [81], self.url, 'status', 3,
+                                                        target_name='Кодирование', due_date='2026-12-20')
+
+        def legacy_candidate(c):
+            return c.execute("""SELECT id FROM kris_requests
+                WHERE manager_id=? AND state='queued' AND next_attempt<=?
+                ORDER BY id LIMIT 1""", (self.manager_id, 2_000_000_000)).fetchone()
+
+        with self.admin.store.connection() as c:
+            self.assertIsNone(legacy_candidate(c))
+            c.execute('UPDATE kris_requests SET next_attempt=0,edit_next_attempt=NULL WHERE id=?', (request_id,))
+            c.execute('PRAGMA user_version=19')
+            c.commit()
+            self.assertEqual(legacy_candidate(c)[0], request_id)
+        manager = KrisQueue(Store(self.admin.store.folder, 'manager'))
+        with manager.store.connection() as c:
+            self.assertIsNone(legacy_candidate(c))
+        request = manager.claim(self.url)
+        self.assertEqual(request['id'], request_id)
+        manager.finish(request, 'queued', 'Повторить позже.')
+        self.assertIsNone(manager.claim(self.url))
+        with manager.store.connection() as c:
+            self.assertIsNone(legacy_candidate(c))
+            c.execute('UPDATE kris_requests SET edit_next_attempt=0 WHERE id=?', (request_id,))
+            c.commit()
+        self.assertEqual(manager.claim(self.url)['id'], request_id)
+
     def test_append_queue_uses_existing_parent_and_records_new_group(self):
         board = self.admin.store.board_action('Проект / Интеграция', column_names=['Проект ТИ'])
         self.admin.store.link_redmine_issue(board, 42, 'ТИ', 'Проект ТИ', 'Проект ТИ')
@@ -218,7 +252,7 @@ class KrisQueueTest(unittest.TestCase):
         with self.admin.store.connection() as c:
             schema = c.execute("SELECT sql FROM sqlite_master WHERE name='kris_requests'").fetchone()[0]
             c.execute('DROP TABLE kris_requests')
-            c.execute(schema.rsplit(',', 1)[0] + ')')
+            c.execute(schema.rsplit(',', 2)[0] + ')')
             c.execute("""INSERT INTO kris_requests(requester_id,manager_id,project,issue_id,
                        redmine_url,plan,state,created_at) VALUES(?,?,'Проект',42,?,'[]','queued','2026-12-10')""",
                       (uid, self.manager_id, self.url))

@@ -201,8 +201,9 @@ class KrisQueue:
             if manager is None:
                 raise ValueError('Выберите менеджера для выполнения заявок КРИС_ТИ.')
             return c.execute("""INSERT INTO kris_requests(requester_id,manager_id,project,issue_id,
-                redmine_url,plan,state,created_at,operation) VALUES(?,?,?,?,?,?,'queued',?,'manager_edit')""",
-                             (uid, manager['id'], project, ti_id, url, json.dumps(plan, ensure_ascii=False), now())).lastrowid
+                redmine_url,plan,state,created_at,operation,next_attempt,edit_next_attempt)
+                VALUES(?,?,?,?,?,?,'queued',?,'manager_edit',?,0)""",
+                             (uid, manager['id'], project, ti_id, url, json.dumps(plan, ensure_ascii=False), now(), float('inf'))).lastrowid
 
         return self.store.write('kris_manager_edit_enqueue', [ti_id, url, plan], apply)
 
@@ -211,7 +212,7 @@ class KrisQueue:
             c.execute('BEGIN')
             actor = self.store.actor(c)
             if (not self.worker_enabled_in(c, actor) or not c.execute("""SELECT 1 FROM kris_requests
-                WHERE plan IS NOT NULL AND manager_id=? AND operation IN ('create','manager_edit') AND (state='queued' AND next_attempt<=?
+                WHERE plan IS NOT NULL AND manager_id=? AND operation IN ('create','manager_edit') AND (state='queued' AND COALESCE(edit_next_attempt,next_attempt)<=?
                     OR state='running' AND lease_until<=?) LIMIT 1""",
                                      (actor['id'], time.time(), time.time())).fetchone()):
                 return None
@@ -235,7 +236,7 @@ class KrisQueue:
                          AND state='running' AND plan IS NOT NULL""", (uid,)).fetchone():
                 return None
             request = c.execute("""SELECT * FROM kris_requests
-                WHERE manager_id=? AND operation IN ('create','manager_edit') AND state='queued' AND next_attempt<=? ORDER BY id LIMIT 1""",
+                WHERE manager_id=? AND operation IN ('create','manager_edit') AND state='queued' AND COALESCE(edit_next_attempt,next_attempt)<=? ORDER BY id LIMIT 1""",
                                 (uid, timestamp)).fetchone()
             if request is None:
                 return None
@@ -277,10 +278,14 @@ class KrisQueue:
 
     def finish(self, request, state, message='', root_id=None, count=None):
         def apply(c, uid):
-            c.execute("""UPDATE kris_requests SET state=?,finished_at=?,next_attempt=?,message=?,root_id=?,child_count=?
+            retry_at = time.time() + 60 if state == 'queued' else 0
+            is_edit = request['operation'] == 'manager_edit'
+            c.execute("""UPDATE kris_requests
+                SET state=?,finished_at=?,next_attempt=?,edit_next_attempt=?,message=?,root_id=?,child_count=?
                 WHERE id=? AND manager_id=? AND state='running' AND lease_until=?""",
-                      (state, None if state == 'queued' else now(), time.time() + 60 if state == 'queued' else 0,
-                       message, root_id, count, request['id'], uid, request['lease_until']))
+                      (state, None if state == 'queued' else now(), float('inf') if is_edit else retry_at,
+                       retry_at if is_edit else None, message, root_id, count, request['id'], uid,
+                       request['lease_until']))
 
         self.store.write('kris_queue_result', [request['id'], state, root_id, count], apply)
 
@@ -385,9 +390,11 @@ class KrisQueue:
             plan = json.loads(request['plan'])
             if isinstance(plan, list):
                 plan = dict(zip(('rows', 'points'), plan))
+            if not isinstance(plan, dict) or not all(isinstance(plan.get(key), list) for key in ('rows', 'points')):
+                raise ValueError('В заявке на создание КРИС_ТИ отсутствует план подзадач. Отправьте её заново.')
+            rows, points, manual = plan['rows'], plan['points'], plan.get('manual')
             board_id = plan.get('board_id')
             context = self.validate(request, board_id)
-            rows, points, manual = plan['rows'], plan['points'], plan.get('manual')
             project_id = installation.load_redmine_project_id(base, request['project'])
             active = {person['id']: person for person in context['people']}
             created_issue = None

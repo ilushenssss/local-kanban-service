@@ -18,7 +18,7 @@ from .redmine import (TI_NUMBER, basis_number, bug_reference_values, issue_label
                       ti_sort_key, uot_cancelled, uot_name_key, validate_url)
 
 
-SCHEMA_VERSION = 19
+SCHEMA_VERSION = 20
 ACTIVITY_INTERVAL_SECONDS = 60
 CHAT_TYPING_SECONDS = 7
 BOARD_TASK_EDITOR = 'task_editor'
@@ -93,7 +93,7 @@ CREATE TABLE IF NOT EXISTS kris_requests(
     created_at TEXT NOT NULL, started_at TEXT, finished_at TEXT,
     lease_until REAL NOT NULL DEFAULT 0, next_attempt REAL NOT NULL DEFAULT 0,
     root_id INTEGER, child_count INTEGER, message TEXT NOT NULL DEFAULT '',
-    operation TEXT NOT NULL DEFAULT 'create');
+    operation TEXT NOT NULL DEFAULT 'create', edit_next_attempt REAL);
 CREATE INDEX IF NOT EXISTS kris_requests_queue ON kris_requests(manager_id,state,id);
 CREATE TABLE IF NOT EXISTS ti_open_notifications(
     id INTEGER PRIMARY KEY AUTOINCREMENT, board_id INTEGER NOT NULL, issue_id INTEGER NOT NULL,
@@ -249,6 +249,15 @@ class Store:
                               (now(), 'Изменился порядок обработки. Отправьте заявку менеджеру заново.'))
                     c.execute('INSERT OR IGNORE INTO schema_migrations VALUES(19,?)', (now(),))
                     c.execute('PRAGMA user_version=19')
+                if version < 20:
+                    if 'edit_next_attempt' not in {row[1] for row in c.execute('PRAGMA table_info(kris_requests)')}:
+                        c.execute('ALTER TABLE kris_requests ADD COLUMN edit_next_attempt REAL')
+                    # Older clients already running still use next_attempt alone to claim requests.
+                    c.execute("""UPDATE kris_requests SET edit_next_attempt=next_attempt,next_attempt=?
+                                 WHERE operation='manager_edit' AND state='queued' AND edit_next_attempt IS NULL""",
+                              (float('inf'),))
+                    c.execute('INSERT OR IGNORE INTO schema_migrations VALUES(20,?)', (now(),))
+                    c.execute('PRAGMA user_version=20')
                 c.execute("""CREATE TRIGGER IF NOT EXISTS restrict_new_users
                     AFTER INSERT ON users
                     WHEN NEW.restricted=0 AND NEW.role<>'admin' AND EXISTS(SELECT 1 FROM users WHERE role='admin')
