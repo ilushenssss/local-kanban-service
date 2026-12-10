@@ -352,14 +352,13 @@ class TiDiscussion(QWidget):
                           if isinstance(frame, QTextTable))
                 self.message_frames = list(zip(frames, self.messages))
                 self.message_tables = {frame.firstPosition(): entry['id'] for frame, entry in self.message_frames}
-                if self.comment_id is not None:
-                    layout = self.timeline.document().documentLayout()
-                    target = next((frame for frame, entry in self.message_frames if entry['id'] == self.comment_id), None)
-                    if target is not None:
-                        position = int(layout.frameBoundingRect(target).top())
-                        at_end = False
-                    self.comment_id = None
                 bar.setValue(bar.maximum() if at_end else position)
+            if self.comment_id is not None:
+                target = next((frame for frame, entry in self.message_frames if entry['id'] == self.comment_id), None)
+                if target is not None:
+                    layout = self.timeline.document().documentLayout()
+                    self.timeline.verticalScrollBar().setValue(int(layout.frameBoundingRect(target).top()))
+                self.comment_id = None
             self.ready = True
             if not self.retry:
                 self.status.clear()

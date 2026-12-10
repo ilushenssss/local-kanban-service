@@ -331,13 +331,7 @@ class CatalogDialog(QDialog, Async):
         window = self.parentWidget()
         open_chat = getattr(window, 'open_private_chat', None)
 
-        def start_chat(peer_id, name):
-            self.reject()
-            if not self.isVisible():
-                open_chat(peer_id, name)
-
-        open_employee_profile(QUrl(f'employee:{user_id}'), self, self.store, self.work, self.status,
-                              start_chat if open_chat else None)
+        open_employee_profile(QUrl(f'employee:{user_id}'), self, self.store, self.work, self.status, open_chat)
 
     def load(self):
         self.save_button.setEnabled(False)
@@ -1779,8 +1773,7 @@ class MainWindow(QMainWindow, Async):
         uot_header.addWidget(self.uot_info, 1)
         self.uot_project = None
         self.uot_snapshot = None
-        self.uot_opening = False
-        self.uot_dialog = None
+        self.detail_windows = {}
         uot_layout.addLayout(uot_header)
         uot_controls = QHBoxLayout()
         self.uot_search = QLineEdit()
@@ -2055,6 +2048,27 @@ class MainWindow(QMainWindow, Async):
         self.loading_overlay = LoadingOverlay(self)
         QApplication.instance().installEventFilter(self)
         self.connect_store()
+
+    def activate_detail_window(self, key):
+        dialog = self.detail_windows.get(key)
+        if dialog is not None:
+            if dialog.isMinimized():
+                dialog.showNormal()
+            dialog.raise_()
+            dialog.activateWindow()
+        return dialog
+
+    def show_detail_window(self, key, dialog):
+        self.detail_windows[key] = dialog
+
+        def closed():
+            if self.detail_windows.get(key) is dialog:
+                del self.detail_windows[key]
+            dialog.deleteLater()
+
+        dialog.finished.connect(closed)
+        dialog.setWindowModality(Qt.NonModal)
+        dialog.show()
 
     def work_with_loading(self, fn, callback, message, *, owner=None):
         target = self if owner is None or sip.isdeleted(owner) else owner
@@ -2758,9 +2772,10 @@ class MainWindow(QMainWindow, Async):
                                   summary=summary, linked_deadlines=deadlines, linked_ti_refs=ti_refs)
         return warning
 
-    def can_comment_bug(self):
-        return (self.store is not None and not self.access_restricted and self.board_id is not None
-                and self.board_id == self.project_sections_board)
+    def can_comment_bug(self, board_id=None):
+        if board_id is None:
+            board_id = self.project_sections_board if self.board_id == self.project_sections_board else None
+        return self.store is not None and not self.access_restricted and board_id in self.board_items
 
     def can_edit_bug(self):
         return self.can_comment_bug() and getattr(self, 'permissions', {}).get('edit_external', False)
@@ -2776,10 +2791,17 @@ class MainWindow(QMainWindow, Async):
         if not QDesktopServices.openUrl(QUrl(url)):
             self.status.setText('Не удалось открыть страницу бага в браузере.')
 
-    def open_bugzilla_card(self, number, *, focus_comment=False):
-        if not self.store or self.access_restricted or self.board_id != self.project_sections_board:
+    def open_bugzilla_card(self, number, *, focus_comment=False, board_id=None):
+        if not self.can_comment_bug(board_id):
             return
-        board_id, store = self.board_id, self.store
+        board_id = self.board_id if board_id is None else board_id
+        store = self.store
+        key = ('bug', board_id, number)
+        existing = self.activate_detail_window(key)
+        if existing is not None:
+            if focus_comment and existing.can_comment:
+                existing.comment.setFocus()
+            return
         config = self.bugzilla_config.copy()
         if board_id is None or not config['url'] or not config['domain']:
             return
@@ -2791,12 +2813,11 @@ class MainWindow(QMainWindow, Async):
         if credentials is None or self.access_restricted or self.store is not store:
             return
         _, password, remember = credentials
-        editable = self.can_edit_bug()
         base = self.redmine_config_base()
         deadline_zone = None
 
         def same_session():
-            return (self.store is store and self.board_id == board_id and not self.access_restricted
+            return (self.store is store and self.can_comment_bug(board_id)
                     and self.bugzilla_config == config and (self.redmine_login or store.login) == source_login)
 
         def read():
@@ -2809,14 +2830,15 @@ class MainWindow(QMainWindow, Async):
             deadline_zone = self.bugzilla_deadline_zone(store)
             bug = read()
             cached_deadline = card.get(bugzilla.DEADLINE_FIELD)
-            if not editable or bugzilla.is_closed(bug):
-                return bug, (None, None, []), cached_deadline
+            editable = store.catalogs(board_id)['permissions']['edit_external'] and not bugzilla.is_closed(bug)
+            if not editable:
+                return bug, (None, None, []), cached_deadline, editable
             try:
                 employees = installation.load_bugzilla_employees(base)
             except ValueError:
                 employees = []
             choices = bugzilla.bug_edit_choices(config['url'], bug, employees, login=login, password=password)
-            return bug, choices, cached_deadline
+            return bug, choices, cached_deadline, editable
 
         def handle_error(dialog, error):
             dialog.set_pending(False)
@@ -2856,7 +2878,7 @@ class MainWindow(QMainWindow, Async):
 
         def save(dialog):
             fields = dialog.changes()
-            if not fields or dialog.pending or not same_session() or not self.can_edit_bug():
+            if not fields or dialog.pending or not same_session():
                 return
             deadline_field = bugzilla.DEADLINE_FIELD
 
@@ -2930,12 +2952,12 @@ class MainWindow(QMainWindow, Async):
         def send_comment(dialog):
             nonlocal password
             comment = dialog.comment.toPlainText().strip()
-            if not comment or not dialog.can_comment or dialog.pending or not same_session() or not self.can_comment_bug():
+            if not comment or not dialog.can_comment or dialog.pending or not same_session():
                 return
             remember_comment = False
             comment_epoch = self.password_epochs['bugzilla']
             if self.bugzilla_session is None or self.bugzilla_session[:2] != scope:
-                credentials = self.prompt_bugzilla_export(login, None, 'comment')
+                credentials = self.prompt_bugzilla_export(login, None, 'comment', owner=dialog)
                 if credentials is None or not same_session():
                     return
                 _, password, remember_comment = credentials
@@ -2981,10 +3003,10 @@ class MainWindow(QMainWindow, Async):
                 dialog.reject()
                 return
             self.bugzilla_session = (*scope, password)
-            bug, choices, cached_deadline = result
+            bug, choices, cached_deadline, editable = result
             open_bug = not bugzilla.is_closed(bug)
-            dialog.load(bug, choices, editable and self.can_edit_bug() and open_bug,
-                        can_comment=self.can_comment_bug() and open_bug, cached_deadline=cached_deadline)
+            dialog.load(bug, choices, editable,
+                        can_comment=open_bug, cached_deadline=cached_deadline)
             if remember:
                 warning = self.remember_password('bugzilla', epoch, *scope, password)
                 if warning:
@@ -3021,16 +3043,15 @@ class MainWindow(QMainWindow, Async):
         dialog = BugEditDialog(number, lambda: self.open_bugzilla_page(number), save, send_comment, self,
                                read_comments, open_related_ti, comment_login=login)
         self.work_with_loading(load, loaded, f'Загрузка бага #{number} из Bugzilla…', owner=dialog)
-        dialog.exec_()
-        dialog.deleteLater()
+        self.show_detail_window(key, dialog)
 
     def comment_bugzilla_bug(self, number):
         if self.can_comment_bug():
             self.open_bugzilla_card(number, focus_comment=True)
 
-    def edit_ti_bugs(self, task, owner):
+    def edit_ti_bugs(self, task, owner, *, editable):
         board_id, issue_id = task['board_id'], task['issue_id']
-        if not self.can_comment_bug() or self.board_id != board_id or task['archived']:
+        if not self.can_comment_bug(board_id) or task['archived']:
             return
         store, config = self.store, self.bugzilla_config.copy()
         if not all(config.get(key) for key in ('url', 'domain')):
@@ -3039,12 +3060,11 @@ class MainWindow(QMainWindow, Async):
         login = self.bugzilla_login_for(config)
         scope = url, login
         epoch = self.password_epochs['bugzilla']
-        credentials = self.prompt_bugzilla_export(login, self.bugzilla_password(scope), 'comment')
+        credentials = self.prompt_bugzilla_export(login, self.bugzilla_password(scope), 'comment', owner=owner)
         if credentials is None or self.store is not store or self.access_restricted:
             return
         _, password, remember = credentials
         auth = {'login': login, 'password': password}
-        editable = self.can_edit_bug()
         base = self.redmine_config_base()
         label = redmine.issue_label(task['tracker_name'], issue_id, task['kris_progress'],
                                     references=task['issue_references'])
@@ -3130,8 +3150,8 @@ class MainWindow(QMainWindow, Async):
         def submit():
             fields = dialog.changes()
             comment = dialog.comment.toPlainText().strip()
-            if (dialog.pending or not (fields or comment) or self.store is not store or self.board_id != board_id
-                    or not self.can_comment_bug() or self.bugzilla_config != config):
+            if (dialog.pending or not (fields or comment) or self.store is not store
+                    or not self.can_comment_bug(board_id) or self.bugzilla_config != config):
                 return
             target_status = fields.get('status')
             transition = dialog.workflow.get(target_status, {})
@@ -3243,13 +3263,16 @@ class MainWindow(QMainWindow, Async):
         dialog.set_ready(False, pending=True)
         dialog.status.setText('Загрузка связанных багов из Bugzilla…')
         self.work_with_loading(load, loaded, 'Загрузка связанных багов из Bugzilla…', owner=dialog)
+        dialog.setWindowModality(Qt.WindowModal)
         dialog.exec_()
         dialog.deleteLater()
 
-    def prompt_bugzilla_export(self, login, password, mode):
+    def prompt_bugzilla_export(self, login, password, mode, *, owner=None):
         if mode != 'single' and password is not None:
             return None, password, False
-        dialog = QDialog(self)
+        dialog = QDialog(owner or self)
+        if owner is not None:
+            dialog.setWindowModality(Qt.WindowModal)
         dialog.setWindowTitle({'single': 'Выгрузить баг из Bugzilla', 'bulk': 'Выгрузить баги по фильтрам',
                                'comment': 'Вход в Bugzilla'}[mode])
         dialog.setMinimumWidth(370)
@@ -3943,8 +3966,8 @@ class MainWindow(QMainWindow, Async):
         self.window_pages.setCurrentWidget(self.restricted_page if restricted else self.workspace_page)
         if restricted:
             self.uot_snapshot = None
-            if self.uot_dialog is not None:
-                self.uot_dialog.close()
+            for dialog in list(self.detail_windows.values()):
+                QDialog.reject(dialog)
             self.summary_request += 1
             self.project_summary.clear_results()
             self.private_chats.stop()
@@ -4235,6 +4258,9 @@ class MainWindow(QMainWindow, Async):
             if structure_changed:
                 self.tree_structure = structure
                 self.rebuild_board_tree(structure)
+                for (_, board_id, _), dialog in list(self.detail_windows.items()):
+                    if board_id is not None and board_id not in self.board_items:
+                        QDialog.reject(dialog)
                 for stored_board in self.bugzilla_cards.keys() - self.board_items.keys():
                     del self.bugzilla_cards[stored_board]
                 for stored_board in self.bugzilla_counts.keys() - self.board_items.keys():
@@ -4551,10 +4577,16 @@ class MainWindow(QMainWindow, Async):
         if not self.store or (kind == 'labels' and not self.board_id):
             self.status.setText('Сначала выберите доску и подключитесь к данным')
             return
+        key = ('catalog', self.board_id if kind == 'labels' else None, kind)
+        existing = self.activate_detail_window(key)
+        if existing is not None:
+            if select_user_id is not None:
+                existing.select_user_id = select_user_id
+                existing.load()
+            return
         dialog = CatalogDialog(self.store, self.board_id, kind, self, select_user_id=select_user_id)
         dialog.changed.connect(self.refresh)
-        dialog.exec_()
-        self.refresh()
+        self.show_detail_window(key, dialog)
 
     def open_private_chat(self, user_id, name):
         if self.store is not None and not self.access_restricted:
@@ -4601,8 +4633,12 @@ class MainWindow(QMainWindow, Async):
         d.destroyed.connect(lambda: self.dialogs.discard(d))
         d.show()
 
-    def open_identification_card(self, card):
+    def open_identification_card(self, card, *, board_id=None):
         if self.access_restricted:
+            return
+        board_id = self.board_id if board_id is None else board_id
+        key = ('identification', board_id, card.get('issue_id') or card['number'])
+        if self.activate_detail_window(key) is not None:
             return
         dialog = QDialog(self)
         dialog.setWindowTitle(card['number'] + ' · ИД')
@@ -4624,15 +4660,13 @@ class MainWindow(QMainWindow, Async):
         layout.addWidget(QLabel('Связанные ТИ'))
         for target in card.get('link_targets', ()):
             def follow(_=False, data=target):
-                dialog.accept()
                 self.open_board_ti(data)
             link = button(target['label'], follow, layout, 'chip')
             set_symbol(link, 'doc')
         if not card.get('link_targets'):
             layout.addWidget(QLabel('Не привязано'))
         button('Закрыть', dialog.accept, layout)
-        dialog.exec_()
-        dialog.deleteLater()
+        self.show_detail_window(key, dialog)
 
     def open_board_ti(self, target):
         if self.access_restricted:
@@ -4655,7 +4689,7 @@ class MainWindow(QMainWindow, Async):
         store = self.store
 
         def done(snapshot, error):
-            if self.store is not store or self.access_restricted or self.board_id != board_id:
+            if self.store is not store or self.access_restricted:
                 return
             if error or snapshot[1] != board_id:
                 self.status.setText(error_text(error) if error else 'Проектная доска недоступна.')
@@ -4664,24 +4698,27 @@ class MainWindow(QMainWindow, Async):
             if card is None:
                 self.status.setText('Основание не найдено в загруженных ИД этой доски.')
                 return
-            self.pages.setCurrentIndex(0)
-            self.project_sections.setCurrentWidget(self.identification_page)
-            self.search.clear()
-            self.open_identification_card(card)
+            if self.board_id == board_id:
+                self.pages.setCurrentIndex(0)
+                self.project_sections.setCurrentWidget(self.identification_page)
+                self.search.clear()
+            self.open_identification_card(card, board_id=board_id)
 
         self.work(lambda: store.board_snapshot(board_id, {}, 'identification'), done)
 
     def follow_ti_relation(self, kind, value, task):
-        if self.access_restricted or self.board_id != task['board_id']:
+        if self.access_restricted or task['board_id'] not in self.board_items:
             return
         if kind == 'basis':
             self.related_identification(value, task['board_id'])
             return
-        self.pages.setCurrentIndex(0)
-        self.project_sections.setCurrentWidget(self.bugzilla_page)
-        self.search.clear()
-        if value in self.load_bugzilla_cards(task['board_id']):
-            self.open_bugzilla_card(value)
+        board_id = task['board_id']
+        if self.board_id == board_id:
+            self.pages.setCurrentIndex(0)
+            self.project_sections.setCurrentWidget(self.bugzilla_page)
+            self.search.clear()
+        if value in self.load_bugzilla_cards(board_id):
+            self.open_bugzilla_card(value, board_id=board_id)
         else:
             self.open_bugzilla_page(value)
 
@@ -4690,13 +4727,33 @@ class MainWindow(QMainWindow, Async):
         if not store or self.access_restricted:
             return
 
-        def done(tasks, error):
+        board_id, issue_id = task['board_id'], task['redmine_id']
+        key = ('ti', board_id, issue_id)
+
+        def activate_existing():
+            dialog = self.activate_detail_window(key)
+            if dialog is not None and task.get('discussion'):
+                dialog.open_discussion(task.get('comment_id'))
+            return dialog is not None
+
+        if activate_existing():
+            return
+
+        def load():
+            tasks = store.redmine_tasks(board_id, issue_id=issue_id, include_archived=True,
+                                        include_bug_deadline=True, include_uot=True)
+            return tasks, store.columns(board_id), store.catalogs(board_id)['permissions']
+
+        def done(result, error):
             if self.store is not store or self.access_restricted:
                 return
             if error:
                 self.status.setText(error_text(error))
                 return
-            current = next((entry for entry in tasks if entry['issue_id'] == task['redmine_id']), None)
+            if board_id not in self.board_items or activate_existing():
+                return
+            tasks, columns, card_permissions = result
+            current = next((entry for entry in tasks if entry['issue_id'] == issue_id), None)
             if current is None:
                 return
             dialog = QDialog(self)
@@ -4740,15 +4797,14 @@ class MainWindow(QMainWindow, Async):
             source.setEnabled(source_url is not None)
             source.setToolTip('Открыть задачу в браузере' if source_url is not None else 'Адрес Redmine не настроен')
             status_combo = status_save = approve = None
-            can_edit_status = (self.board_id == current['board_id'] and not current['archived']
-                               and self.permissions.get('edit_external', False) and self.columns_data)
+            can_edit_status = not current['archived'] and card_permissions['edit_external'] and columns
             if can_edit_status:
                 status_combo = FitComboBox()
                 status_combo.setAccessibleName('Статус задачи ТИ')
                 status_combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
                 status_combo.setMinimumContentsLength(8)
                 status_combo.setMaximumWidth(320)
-                for column in self.columns_data:
+                for column in columns:
                     status_combo.addItem(column['name'], column['id'])
                     status_combo.setItemData(status_combo.count() - 1, column['name'], Qt.ToolTipRole)
                 status_combo.setCurrentIndex(status_combo.findData(current['column_id']))
@@ -4816,7 +4872,6 @@ class MainWindow(QMainWindow, Async):
                 if number:
                     status = references.get('basis_statuses', {}).get(value)
                     def basis(_=False, entry=number):
-                        dialog.accept()
                         self.follow_ti_relation('basis', entry, current)
                     chip = button(number, basis, basis_panel, 'chip')
                     chip.setToolTip(status or 'Задача не найдена')
@@ -4837,8 +4892,8 @@ class MainWindow(QMainWindow, Async):
             unlinked_entries = QVBoxLayout()
             unlinked_panel.addLayout(unlinked_entries)
             link_bugs_button = None
-            if (self.board_id == current['board_id'] and not current['archived']
-                    and self.permissions.get('edit_external', False) and source_url is not None):
+            if (not current['archived']
+                    and card_permissions['edit_external'] and source_url is not None):
                 link_bugs_button = button('Привязать баги', lambda: link_bugs(), unlinked_panel, 'chip')
             alert_buttons = []
             timer = QTimer(dialog)
@@ -4856,7 +4911,6 @@ class MainWindow(QMainWindow, Async):
 
             def bug_chip(panel, number):
                 def open_bug():
-                    dialog.accept()
                     self.follow_ti_relation('bug', number, current)
                 chip = button('#' + number, open_bug, panel, 'chip')
                 panel.setAlignment(chip, Qt.AlignLeft)
@@ -4887,9 +4941,11 @@ class MainWindow(QMainWindow, Async):
                     timer.start(BUG_ALERT_INTERVAL_MS)
                 if not numbers:
                     linked_entries.addWidget(ti_text('Нет связанных багов', 'Muted'))
-                elif (self.can_comment_bug() and self.board_id == current['board_id'] and not current['archived']
+                elif (self.can_comment_bug(board_id) and not current['archived']
                       and all(self.bugzilla_config.get(key) for key in ('url', 'domain'))):
-                    button('Изменить все баги ТИ…', lambda: self.edit_ti_bugs(current, dialog), linked_entries, 'chip')
+                    button('Изменить все баги ТИ…',
+                           lambda: self.edit_ti_bugs(current, dialog, editable=card_permissions['edit_external']),
+                           linked_entries, 'chip')
                 unlinked = current.get('unlinked_bugs', ())
                 for number in unlinked:
                     chip = bug_chip(unlinked_entries, number)
@@ -5322,6 +5378,7 @@ class MainWindow(QMainWindow, Async):
 
             def create_kris():
                 prompt = QDialog(dialog)
+                prompt.setWindowModality(Qt.WindowModal)
                 prompt.setWindowTitle(kris_create.text())
                 prompt.setMinimumWidth(390)
                 fields = QVBoxLayout(prompt)
@@ -5526,6 +5583,13 @@ class MainWindow(QMainWindow, Async):
 
             discussion_page = TiDiscussion(self, current['board_id'], current['issue_id'], comment_id=task.get('comment_id'))
             tabs.addTab(discussion_page, 'Обсуждение')
+
+            def open_discussion(comment_id):
+                discussion_page.comment_id = comment_id
+                tabs.setCurrentWidget(discussion_page)
+                discussion_page.poll()
+
+            dialog.open_discussion = open_discussion
             if task.get('discussion'):
                 tabs.setCurrentWidget(discussion_page)
 
@@ -5555,9 +5619,11 @@ class MainWindow(QMainWindow, Async):
             actions = QPushButton('Действия')
             actions.setAutoDefault(False)
             menu = QMenu(actions)
-            remove = menu.addAction('Убрать с доски', lambda: self.unlink_redmine_task(current, dialog))
-            archive = menu.addAction('Восстановить' if current['archived'] else 'Архивировать',
-                                     lambda: self.archive_ti(current, dialog))
+            remove = menu.addAction(
+                'Убрать с доски', lambda: self.unlink_redmine_task(current, dialog, permissions=card_permissions))
+            archive = menu.addAction(
+                'Восстановить' if current['archived'] else 'Архивировать',
+                lambda: self.archive_ti(current, dialog, columns=columns, permissions=card_permissions))
             if kris_create is not None:
                 kris_manual = menu.addAction('Создать КРИС_ТИ вручную…', create_kris)
                 kris_manual.setEnabled(bool(card_redmine_url))
@@ -5567,8 +5633,8 @@ class MainWindow(QMainWindow, Async):
             window_bar.insertWidget(1, actions)
 
             def update_ti_actions():
-                remove.setVisible(self.can_unlink_redmine_task(current))
-                archive.setVisible(self.can_archive_ti(current))
+                remove.setVisible(self.can_unlink_redmine_task(current, permissions=card_permissions))
+                archive.setVisible(self.can_archive_ti(current, columns=columns, permissions=card_permissions))
                 if kris_manual is not None:
                     kris_manual.setVisible(not parent_id)
                 actions.setVisible(remove.isVisible() or archive.isVisible() or kris_plan is not None)
@@ -5586,25 +5652,25 @@ class MainWindow(QMainWindow, Async):
             button('Закрыть', dialog.accept, footer)
             layout.addLayout(footer)
             dialog.resize(width, height)
-            try:
-                dialog.exec_()
-            finally:
+
+            def closed():
+                nonlocal dialog_open
                 discussion_page.stop()
                 dialog_open = False
-                dialog.deleteLater()
 
-        self.work_with_loading(lambda: store.redmine_tasks(task['board_id'], issue_id=task['redmine_id'],
-                                                           include_archived=True, include_bug_deadline=True,
-                                                           include_uot=True), done, 'Загрузка подробностей ТИ…')
+            dialog.finished.connect(closed)
+            self.show_detail_window(key, dialog)
+
+        self.work(load, done)
 
     def save_ti_status(self, dialog, task, target, column, completed):
         board_id, issue_id = task['board_id'], task['issue_id']
         expected = task['status'], task['column_id']
         store, url = self.store, self.redmine_url
-        columns = [entry['name'] for entry in self.columns_data]
 
         def apply(client, rid, statuses):
             store.require_ti_status_target(board_id, issue_id, expected, target, column)
+            columns = [entry['name'] for entry in store.columns(board_id)]
             result = redmine.change_ti_status(client, issue_id, expected[0], column, statuses, columns=columns)
             try:
                 revision = store.save_ti_status(board_id, issue_id, expected, target, column, result, url, rid)
@@ -5656,6 +5722,7 @@ class MainWindow(QMainWindow, Async):
 
     def choose_kris_coding_due(self, parent):
         dialog = QDialog(parent)
+        dialog.setWindowModality(Qt.WindowModal)
         dialog.setWindowTitle('Срок завершения для кодирования')
         layout = QVBoxLayout(dialog)
         deadline = DateField(empty_text='Выберите дату')
@@ -6358,19 +6425,22 @@ class MainWindow(QMainWindow, Async):
         return self.redmine_operation(apply, 'Изменения подзадач сохранены', completed=completed, owner=dialog,
                                       busy_message='Сохранение изменений подзадач…')
 
-    def can_unlink_redmine_task(self, task):
-        return (not self.access_restricted and task['board_id'] == self.board_id
-                and not task.get('archived') and self.permissions.get('archive', False)
+    def can_unlink_redmine_task(self, task, *, permissions=None):
+        permissions = self.permissions if permissions is None else permissions
+        return (not self.access_restricted and task['board_id'] in self.board_items
+                and not task.get('archived') and permissions.get('archive', False)
                 and task.get('source') in ('manual', 'legacy'))
 
-    def can_archive_ti(self, task):
-        return (not self.access_restricted and task['board_id'] == self.board_id
-                and self.permissions.get('archive', False)
+    def can_archive_ti(self, task, *, columns=None, permissions=None):
+        columns = self.columns_data if columns is None else columns
+        permissions = self.permissions if permissions is None else permissions
+        return (not self.access_restricted and task['board_id'] in self.board_items
+                and permissions.get('archive', False)
                 and (task.get('archived') or any(column['id'] == task['column_id']
-                    and redmine.status_key(column['name']) == 'ти открыто' for column in self.columns_data)))
+                    and redmine.status_key(column['name']) == 'ти открыто' for column in columns)))
 
-    def archive_ti(self, task, dialog=None):
-        if not self.can_archive_ti(task) or self.mutating or self.pending_action:
+    def archive_ti(self, task, dialog=None, *, columns=None, permissions=None):
+        if not self.can_archive_ti(task, columns=columns, permissions=permissions) or self.mutating or self.pending_action:
             return
         archived = not task['archived']
         if dialog is not None:
@@ -6379,8 +6449,8 @@ class MainWindow(QMainWindow, Async):
                                                            task['revision'], archived, rid),
                     'ТИ перенесена в архив' if archived else 'ТИ восстановлена из архива')
 
-    def unlink_redmine_task(self, task, dialog=None):
-        if not self.can_unlink_redmine_task(task):
+    def unlink_redmine_task(self, task, dialog=None, *, permissions=None):
+        if not self.can_unlink_redmine_task(task, permissions=permissions):
             return
         if self.mutating or self.pending_action:
             self.status.setText('Дождитесь завершения текущей операции')
@@ -6424,6 +6494,8 @@ class MainWindow(QMainWindow, Async):
             credentials = self.saved_passwords.load('redmine', url, self.redmine_login)
         if client is None and credentials is None:
             dialog = QDialog(owner or self)
+            if owner is not None:
+                dialog.setWindowModality(Qt.WindowModal)
             dialog.setWindowTitle('Вход в Redmine')
             layout = QVBoxLayout(dialog)
             form = QFormLayout()
@@ -6510,8 +6582,10 @@ class MainWindow(QMainWindow, Async):
     def render_uot(self, snapshot):
         self.uot_snapshot = snapshot
         self.uot_project = snapshot['project']
-        if self.uot_dialog and all(task['id'] != self.uot_dialog.issue_id for task in snapshot['tasks']):
-            self.uot_dialog.close()
+        visible_ids = {task['id'] for task in snapshot['tasks']}
+        for (kind, _, issue_id), dialog in list(self.detail_windows.items()):
+            if kind == 'uot' and issue_id not in visible_ids:
+                dialog.close()
         self.render_uot_tasks()
 
     def render_uot_tasks(self):
@@ -6557,13 +6631,12 @@ class MainWindow(QMainWindow, Async):
 
     def open_uot_task(self, issue_id):
         store = self.store
-        if not store or self.access_restricted or self.uot_opening or self.uot_dialog is not None:
+        key = ('uot', None, issue_id)
+        if not store or self.access_restricted or self.activate_detail_window(key) is not None:
             return
-        self.uot_opening = True
 
         def done(result, error):
-            self.uot_opening = False
-            if self.store is not store or self.access_restricted or self.pages.currentWidget() is not self.uot_page:
+            if self.store is not store or self.access_restricted or self.activate_detail_window(key) is not None:
                 return
             if isinstance(error, AccessRestricted):
                 self.set_access_restricted(True)
@@ -6578,9 +6651,7 @@ class MainWindow(QMainWindow, Async):
             if url:
                 source = lambda: QDesktopServices.openUrl(QUrl(f'{url.rstrip("/")}/issues/{task["id"]}'))
             dialog = UotTaskDialog(task, self.timezone, source, self)
-            self.uot_dialog = dialog
-            dialog.finished.connect(lambda: setattr(self, 'uot_dialog', None))
-            dialog.open()
+            self.show_detail_window(key, dialog)
 
         self.work(lambda: store.uot_task_context(issue_id), done)
 
@@ -7574,8 +7645,11 @@ class MainWindow(QMainWindow, Async):
             if not dialog.close():
                 event.ignore()
                 return
-        if self.uot_dialog is not None:
-            self.uot_dialog.close()
+        for dialog in list(self.detail_windows.values()):
+            dialog.reject()
+            if dialog.isVisible():
+                event.ignore()
+                return
         QApplication.instance().removeEventFilter(self)
         self.debounce.stop()
         self.timer.stop()

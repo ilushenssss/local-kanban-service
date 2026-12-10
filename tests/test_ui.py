@@ -74,7 +74,67 @@ def set_kris_members(client, names):
     ]
 
 
+def inspect_detail_window(window, key, dialog, show=MainWindow.show_detail_window):
+    show(window, key, dialog)
+    result = dialog.exec_()
+    if window.detail_windows.get(key) is dialog:
+        dialog.done(result)
+
+
 class UITest(unittest.TestCase):
+    def test_ti_cards_keep_their_board_and_can_stay_open_with_chats(self):
+        from PyQt5.QtWidgets import QComboBox
+
+        first = self.store.board_action('Проект 1 / Доска', column_names=['Проект ТИ', 'ТИ открыто'])
+        second = self.store.board_action('Проект 2 / Доска', column_names=['Проект ТИ', 'Согласование'])
+        for board, issue in ((first, 101), (second, 102)):
+            self.store.link_redmine_issue(board, issue, f'Задача {issue}', 'Проект ТИ', 'Проект ТИ')
+        with patch('kanban.ui.Store', return_value=self.store):
+            window = MainWindow(str(self.store.folder))
+            self.windows.append(window)
+            window.show()
+            wait_for(lambda: not window.loading and second in window.board_items)
+
+        window.select_tree_board(window.board_items[first], 0)
+        wait_for(lambda: window.project_sections_board == first and not window.loading)
+        first_task = {'board_id': first, 'redmine_id': 101}
+        first_key, second_key = ('ti', first, 101), ('ti', second, 102)
+        window.show_redmine_task(first_task)
+        wait_for(lambda: first_key in window.detail_windows)
+        card = window.detail_windows[first_key]
+        self.assertEqual(card.windowModality(), Qt.NonModal)
+        self.assertIsNone(APP.activeModalWidget())
+
+        node = window.board_items[second]
+        window.board_tree.scrollToItem(node)
+        QTest.mouseClick(window.board_tree.viewport(), Qt.LeftButton,
+                         pos=window.board_tree.visualItemRect(node).center())
+        wait_for(lambda: window.project_sections_board == second and not window.loading)
+        window.open_task(window.card_lists[0].item(0).data(Qt.UserRole))
+        wait_for(lambda: second_key in window.detail_windows)
+        other_card = window.detail_windows[second_key]
+        window.open_private_chat(Store(self.store.folder, 'colleague').profile()['id'], 'Коллега')
+        self.assertTrue(window.private_chats.dialog.isVisible())
+        self.assertTrue(card.isVisible())
+        self.assertTrue(other_card.isVisible())
+        self.assertIsNone(APP.activeModalWidget())
+
+        for dialog, status in ((card, 'ТИ открыто'), (other_card, 'Согласование')):
+            combo = next(c for c in dialog.findChildren(QComboBox) if c.accessibleName() == 'Статус задачи ТИ')
+            self.assertEqual([combo.itemText(i) for i in range(combo.count())], ['Проект ТИ', status])
+
+        number = 'ТИ(200)-1234-26'
+        window.open_identification_card({'number': number, 'status': 'ТИ утверждено', 'approval': 'Да',
+                                         'link_targets': [{'board_id': first, 'issue_id': 101, 'label': 'ТИ-101'}]})
+        basis = window.detail_windows[('identification', second, number)]
+        next(b for b in basis.findChildren(QPushButton) if b.text() == 'ТИ-101').click()
+        self.assertTrue(basis.isVisible())
+        self.assertIs(window.detail_windows[first_key], card)
+        card.close()
+        self.assertNotIn(first_key, window.detail_windows)
+        self.assertTrue(other_card.isVisible())
+        self.assertTrue(window.private_chats.dialog.isVisible())
+
     def test_auto_refresh_runs_all_projects_and_uot_without_changing_the_open_board(self):
         from threading import Event
         from PyQt5.QtWidgets import QSpinBox
@@ -1080,7 +1140,8 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
                 notices.open_ti_button.click()
             return dialog.result()
 
-        with patch.object(QDialog, 'exec_', new=inspect):
+        with patch.object(MainWindow, 'show_detail_window', new=inspect_detail_window), \
+             patch.object(QDialog, 'exec_', new=inspect):
             window.open_notifications()
             wait_for(lambda: bool(checked) and not window.jobs)
         self.assertEqual([event['comment_id'] for event in colleague.notification_snapshot(0)['ti']], [last])
@@ -1974,7 +2035,8 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
             bugs[number].update(fields)
             return {}
 
-        with patch.object(QDialog, 'exec_', new=open_ti), patch.object(TiBugBatchDialog, 'exec_', new=batch), \
+        with patch.object(MainWindow, 'show_detail_window', new=inspect_detail_window), \
+             patch.object(QDialog, 'exec_', new=open_ti), patch.object(TiBugBatchDialog, 'exec_', new=batch), \
              patch.object(window, 'prompt_bugzilla_export', return_value=(None, 'sample', False)), \
              patch('kanban.bugzilla.read_bug_details', side_effect=lambda url, number, **auth: bugs[number]) as read, \
              patch('kanban.bugzilla.bug_edit_choices', return_value=(['Кодирование'], {'anna@example.test': 'Анна'}, [])), \
@@ -2227,7 +2289,8 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
             opened.append(True)
             return QDialog.Accepted
 
-        with patch.object(QDialog, 'exec_', new=inspect_ti):
+        with patch.object(MainWindow, 'show_detail_window', new=inspect_detail_window), \
+             patch.object(QDialog, 'exec_', new=inspect_ti):
             window.show_redmine_task(linked_ti.data(Qt.UserRole))
             wait_for(lambda: bool(opened))
         window.select_tree_board(window.board_items[other], 0)
@@ -2278,7 +2341,6 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
             self.assertFalse(dialog.save_button.isEnabled())
             self.assertFalse(dialog.comment_section.isHidden())
             self.assertFalse(dialog.send_button.isEnabled())
-            dialog.read_comments_button.click()
             wait_for(dialog.read_comments_button.isEnabled)
             self.assertIn('Не удалось загрузить комментарии', dialog.discussion_state.text())
             dialog.read_comments_button.click()
@@ -2315,7 +2377,8 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
             return dialog.result()
 
         card_list = next(cards for cards in reopened.bugzilla_page.columns if cards.count())
-        with patch.object(QDialog, 'exec_', new=edit), \
+        with patch.object(MainWindow, 'show_detail_window', new=inspect_detail_window), \
+             patch.object(QDialog, 'exec_', new=edit), \
              patch.object(QDesktopServices, 'openUrl', return_value=True) as open_url, \
              patch('kanban.bugzilla.read_bug_details', side_effect=[
                  bug, bug, bug,
@@ -2363,7 +2426,8 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
             wait_for(lambda: dialog.comment_status.text() == 'Комментарий отправлен.')
             return QDialog.Rejected
 
-        with patch.object(QDialog, 'exec_', new=comment_as_employee), \
+        with patch.object(MainWindow, 'show_detail_window', new=inspect_detail_window), \
+             patch.object(QDialog, 'exec_', new=comment_as_employee), \
              patch('kanban.bugzilla.read_bug_details', return_value=dict(bug, **edited)), \
              patch('kanban.bugzilla.add_bug_comment', return_value=8) as send:
             reopened.open_bugzilla_card('42')
@@ -2575,7 +2639,8 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
                 release_comments.set()
             return QDialog.Accepted
 
-        with patch.object(QDialog, 'exec_', new=inspect), \
+        with patch.object(MainWindow, 'show_detail_window', new=inspect_detail_window), \
+             patch.object(QDialog, 'exec_', new=inspect), \
              patch('kanban.bugzilla.read_bug_details', side_effect=read_bug), \
              patch('kanban.bugzilla.bug_edit_choices', return_value=([], {}, [])), \
              patch('kanban.bugzilla.read_bug_comments', side_effect=read_comments):
@@ -2625,7 +2690,8 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
             self.assertEqual(cached.get('cf_time_limit', ''), new)
             return dialog.result()
 
-        with patch.object(QDialog, 'exec_', new=edit), \
+        with patch.object(MainWindow, 'show_detail_window', new=inspect_detail_window), \
+             patch.object(QDialog, 'exec_', new=edit), \
              patch('kanban.bugzilla.read_bug_details', side_effect=read), \
              patch('kanban.bugzilla.bug_edit_choices', return_value=([], {}, [])), \
              patch('kanban.bugzilla.xml_request', side_effect=update):
@@ -2641,6 +2707,7 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
         self.store.set_redmine_settings(url, {'Утверждено': 'ТИ открыто'})
         names = ['Проект ТИ', 'ТИ открыто', 'Нет перехода']
         board = self.store.board_action('Разработка / ТИ', column_names=names)
+        other = self.store.board_action('Другой проект / ТИ', column_names=['Проект ТИ', 'Другая колонка'])
         self.store.link_redmine_issue(board, 42, 'Карточка ТИ', names[0], names[0],
                                       approvals=[{'department': 'ЦЗ', 'status': 'Нет'}, {'department': '55', 'status': 'Нет'}],
                                       issue_references={'check_sheet': 'Да', 'summary': {'created_at': '2026-11-01'}})
@@ -2669,6 +2736,8 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
 
         def inspect(dialog):
             dialog.show()
+            window.select_tree_board(window.board_items[other], 0)
+            wait_for(lambda: window.project_sections_board == other and not window.loading)
             combo = next(widget for widget in dialog.findChildren(QComboBox)
                          if widget.accessibleName() == 'Статус задачи ТИ')
             self.assertEqual(combo.parentWidget().objectName(), 'TiIdentity')
@@ -2703,10 +2772,14 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
             dialog.hide()
             return QDialog.Accepted
 
-        with patch.object(QDialog, 'exec_', new=inspect):
+        with patch.object(MainWindow, 'show_detail_window', new=inspect_detail_window), \
+             patch.object(QDialog, 'exec_', new=inspect):
             window.open_task(window.card_lists[0].item(0).data(Qt.UserRole))
             wait_for(lambda: opened and not window.loading and not window.mutating)
         client.issue.update.assert_called_once_with(42, status_id=2)
+        self.assertEqual(window.board_id, other)
+        window.select_tree_board(window.board_items[board], 0)
+        wait_for(lambda: window.project_sections_board == board and not window.loading)
         self.assertEqual(window.card_lists[1].item(0).data(Qt.UserRole)['redmine_id'], 42)
         saved = self.store.redmine_tasks(board)[0]
         self.assertEqual(saved['status'], 'Утверждено')
@@ -2870,7 +2943,8 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
         task = {'board_id': board, 'redmine_id': 42}
         with patch('kanban.installation.load_redmine_project_id', return_value=49) as project_id, \
                 patch('kanban.kris_queue.redmine.connect', return_value=client), \
-                patch.object(window, 'redmine_config_base', return_value=base), patch.object(QDialog, 'exec_', new=inspect):
+                patch.object(window, 'redmine_config_base', return_value=base), patch.object(MainWindow, 'show_detail_window', new=inspect_detail_window), \
+                patch.object(QDialog, 'exec_', new=inspect):
             window.show_redmine_task(task)
             wait_for(lambda: inspected and not window.loading and not window.mutating)
             client.issue.create.assert_not_called()
@@ -2891,7 +2965,8 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
             inspected.append(True)
             return QDialog.Accepted
 
-        with patch.object(QDialog, 'exec_', new=inspect_employee):
+        with patch.object(MainWindow, 'show_detail_window', new=inspect_detail_window), \
+             patch.object(QDialog, 'exec_', new=inspect_employee):
             employee.show_redmine_task(task)
             wait_for(lambda: len(inspected) == 2)
 
@@ -2950,6 +3025,7 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
 
             with patch.object(window, 'redmine_project_id', return_value=49), \
                     patch.object(QInputDialog, 'getItem', return_value=(component, True)) as choose, \
+                    patch.object(MainWindow, 'show_detail_window', new=inspect_detail_window), \
                     patch.object(QDialog, 'exec_', new=inspect):
                 window.show_redmine_task({'board_id': board, 'redmine_id': issue})
                 wait_for(lambda: issue in finished and not window.jobs)
@@ -3556,7 +3632,8 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
             return QDialog.Accepted
 
         with patch.object(window, 'redmine_project_id', return_value=49), \
-                patch('kanban.kris_creation.create_plan') as create_plan, patch.object(QDialog, 'exec_', new=inspect):
+                patch('kanban.kris_creation.create_plan') as create_plan, patch.object(MainWindow, 'show_detail_window', new=inspect_detail_window), \
+                patch.object(QDialog, 'exec_', new=inspect):
             window.show_redmine_task({'board_id': board, 'redmine_id': 42})
             wait_for(lambda: shown and not window.loading and not window.mutating)
             create_plan.assert_not_called()
@@ -3659,7 +3736,8 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
             inspected.append(True)
             return QDialog.Accepted
 
-        with patch.object(QDialog, 'exec_', new=inspect):
+        with patch.object(MainWindow, 'show_detail_window', new=inspect_detail_window), \
+             patch.object(QDialog, 'exec_', new=inspect):
             window.show_redmine_task({'board_id': board, 'redmine_id': 42})
             wait_for(lambda: inspected and not window.loading and not window.mutating)
 
@@ -3723,6 +3801,7 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
             return QDialog.Accepted
 
         with patch.object(window, 'redmine_project_id', return_value=49), \
+                patch.object(MainWindow, 'show_detail_window', new=inspect_detail_window), \
                 patch.object(QDialog, 'exec_', new=inspect):
             window.show_redmine_task({'board_id': board, 'redmine_id': 42})
             wait_for(lambda: sent)
@@ -3886,7 +3965,8 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
             dialog.hide()
             return QDialog.Accepted
 
-        with patch.object(window, 'redmine_config_base', return_value=base), patch.object(QDialog, 'exec_', new=dialog_exec):
+        with patch.object(window, 'redmine_config_base', return_value=base), patch.object(MainWindow, 'show_detail_window', new=inspect_detail_window), \
+        patch.object(QDialog, 'exec_', new=dialog_exec):
             window.open_task(window.card_lists[0].item(0).data(Qt.UserRole))
             wait_for(lambda: observed and not window.loading and not window.mutating)
         self.assertEqual(observed, [True])
@@ -4347,7 +4427,8 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
             opened.append(True)
             return dialog.result()
 
-        with patch.object(QDialog, 'exec_', new=inspect):
+        with patch.object(MainWindow, 'show_detail_window', new=inspect_detail_window), \
+             patch.object(QDialog, 'exec_', new=inspect):
             window.open_task(item.data(Qt.UserRole))
             wait_for(lambda: opened)
 
@@ -4394,7 +4475,8 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
             opened.append(chips)
             return QDialog.Accepted
 
-        with patch.object(QDialog, 'exec_', new=inspect):
+        with patch.object(MainWindow, 'show_detail_window', new=inspect_detail_window), \
+             patch.object(QDialog, 'exec_', new=inspect):
             window.show_redmine_task({'board_id': board, 'redmine_id': 101})
             wait_for(lambda: opened and not window.loading and not window.mutating)
         self.assertTrue({'#7', '#99', '#42', '#43'} <= set(opened[0]), opened[0])
@@ -5257,8 +5339,8 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
         self.assertIn(issues[-1]['subject'], review_card.toolTip())
         self.assertIn('20.12.2026', review_card.toolTip())
         QTest.mouseClick(cards.viewport(), Qt.LeftButton, pos=cards.visualItemRect(cards.item(0)).center())
-        wait_for(lambda: isinstance(reader.uot_dialog, UotTaskDialog))
-        detail = reader.uot_dialog
+        wait_for(lambda: isinstance(reader.detail_windows.get(('uot', None, 102)), UotTaskDialog))
+        detail = reader.detail_windows.get(('uot', None, 102))
         body = next(field for field in detail.findChildren(QPlainTextEdit) if field.accessibleName() == 'Описание')
         self.assertTrue(body.isReadOnly())
         self.assertFalse(body.isVisible())
@@ -5272,6 +5354,13 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
         with patch('kanban.ui.QDesktopServices.openUrl', return_value=True) as open_url:
             next(button for button in detail.findChildren(QPushButton) if button.text() == 'Открыть в Redmine').click()
             self.assertEqual(open_url.call_args.args[0].toString(), url + '/issues/102')
+        reader.open_uot_task(review_card.data(Qt.UserRole)['id'])
+        second_uot = ('uot', None, review_card.data(Qt.UserRole)['id'])
+        wait_for(lambda: second_uot in reader.detail_windows)
+        self.assertTrue(detail.isVisible())
+        self.assertIsNone(APP.activeModalWidget())
+        reader.detail_windows[second_uot].close()
+        self.assertTrue(detail.isVisible())
         detail.close()
         next(button for button in reader.uot_views.view_controls if button.text() == 'Список').click()
         self.assertEqual(reader.uot_list.rowCount(), 2)
@@ -5280,8 +5369,8 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
         self.assertEqual(reader.uot_list.editTriggers(), QTableWidget.NoEditTriggers)
         reader.uot_list.setCurrentCell(0, 0)
         QTest.keyClick(reader.uot_list, Qt.Key_Return)
-        wait_for(lambda: isinstance(reader.uot_dialog, UotTaskDialog))
-        reader.uot_dialog.close()
+        wait_for(lambda: isinstance(reader.detail_windows.get(('uot', None, 102)), UotTaskDialog))
+        reader.detail_windows.get(('uot', None, 102)).close()
         next(button for button in reader.uot_views.view_controls if button.text() == 'Диаграмма Ганта').click()
         chart = reader.uot_timeline
         chart.date.editor.setDate(QDate(2026, 12, 10))
@@ -5317,8 +5406,8 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
         self.assertTrue(chart.grid.bars[0][-1].accessibleName().startswith('#102'))
         reader.uot_kind.setCurrentIndex(0)
         QTest.keyClick(chart.grid.bars[0][-1], Qt.Key_Space)
-        wait_for(lambda: isinstance(reader.uot_dialog, UotTaskDialog))
-        reader.uot_dialog.close()
+        wait_for(lambda: isinstance(reader.detail_windows.get(('uot', None, 102)), UotTaskDialog))
+        reader.detail_windows.get(('uot', None, 102)).close()
         self.store.set_redmine_settings(url, {'Завершено в Redmine': 'Готово'})
         issues[1]['status']['name'] = 'Завершено в Redmine'
         issues[1]['due_date'] = '2026-12-31'
@@ -5363,12 +5452,12 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
         reader.uot_search.setText('Соколова')
         self.assertEqual(len(chart.grid.bars), 1)
         chart.grid.bars[0][-1].click()
-        wait_for(lambda: isinstance(reader.uot_dialog, UotTaskDialog))
-        self.assertEqual(reader.uot_dialog.issue_id, 101)
+        wait_for(lambda: isinstance(reader.detail_windows.get(('uot', None, 101)), UotTaskDialog))
+        self.assertEqual(reader.detail_windows.get(('uot', None, 101)).issue_id, 101)
         colleague.setCheckState(3, Qt.Unchecked)
         wait_for(lambda: not directory.jobs)
         reader.refresh()
-        wait_for(lambda: reader.uot_dialog is None)
+        wait_for(lambda: reader.detail_windows.get(('uot', None, 101)) is None)
         self.assertNotIn('без статуса', reader.uot_board.columns)
         reader.uot_search.clear()
         client.issue.filter.side_effect = OSError('timed out')
@@ -5450,7 +5539,8 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
         try:
             for dark in (False, True):
                 apply_theme(APP, dark)
-                with patch.object(QDialog, 'exec_', new=inspect):
+                with patch.object(MainWindow, 'show_detail_window', new=inspect_detail_window), \
+                     patch.object(QDialog, 'exec_', new=inspect):
                     window.show_redmine_task({'board_id': board, 'redmine_id': 42})
                     wait_for(lambda: not window.jobs)
         finally:
@@ -5500,7 +5590,8 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
             checked.append(True)
             return QDialog.Accepted
 
-        with patch.object(QDialog, 'exec_', new=inspect):
+        with patch.object(MainWindow, 'show_detail_window', new=inspect_detail_window), \
+             patch.object(QDialog, 'exec_', new=inspect):
             window.show_redmine_task({'board_id': board, 'redmine_id': 42})
             wait_for(lambda: not window.jobs and bool(checked))
         self.assertEqual([entry['body'] for entry in colleague.ti_discussion(board, 42)[0]],
@@ -5567,7 +5658,8 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
             opened.append(True)
             return QDialog.Accepted
 
-        with patch.object(QDialog, 'exec_', new=inspect):
+        with patch.object(MainWindow, 'show_detail_window', new=inspect_detail_window), \
+             patch.object(QDialog, 'exec_', new=inspect):
             window.show_redmine_task({'board_id': board, 'redmine_id': 42})
             wait_for(lambda: not window.jobs)
         self.assertEqual(opened, [True])
