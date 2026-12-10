@@ -3663,6 +3663,61 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
             window.show_redmine_task({'board_id': board, 'redmine_id': 42})
             wait_for(lambda: inspected and not window.loading and not window.mutating)
 
+    def test_employee_queues_admin_status_and_assignee_changes_from_the_table(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from PyQt5.QtWidgets import QInputDialog
+        import json
+        from kanban.kris_queue import KrisQueue
+
+        board = self.store.board_action('Проект / ТИ', column_names=['Проект ТИ'])
+        self.store.set_redmine_settings('https://redmine.example.test', {})
+        self.store.link_redmine_issue(board, 42, 'ТИ', 'Проект ТИ', 'Проект ТИ')
+        self.store.save_kris_progress(board, 42, 1, {
+            'parent_id': 72, 'done': 0, 'total': 1, 'subtasks': [
+                {'id': 81, 'title': 'Док', 'status': 'Новая задача', 'assignee': '', 'due_date': None}]})
+        employee_id = add_active_user(self.store, 'granted-worker', 'Сотрудник')
+        self.store.set_board_access(board, [employee_id], self.store.profile()['id'])
+        KrisQueue(self.store).configure(None, [employee_id])
+        employee = Store(self.store.folder, 'granted-worker')
+        with patch('kanban.ui.Store', return_value=employee):
+            window = MainWindow(str(self.store.folder))
+            self.windows.append(window)
+            window.show()
+            wait_for(lambda: not window.loading and window.permissions.get('kris_delegated'))
+        client = window.redmine_client = Mock()
+        client.issue_status.all.return_value = [SimpleNamespace(id=1, name='Новая задача'),
+                                                SimpleNamespace(id=3, name='Согласование')]
+        set_kris_members(client, ['Исполнитель проекта'])
+        sent = []
+
+        def inspect(dialog):
+            dialog.show()
+            page = dialog.findChild(QTabWidget, 'TiDetailTabs')
+            page.setCurrentIndex(1)
+            table = dialog.findChild(QTableWidget, 'KrisApprovalTable')
+            status = next(b for b in dialog.findChildren(QPushButton) if b.text() == 'Статус через админа…')
+            assign = next(b for b in dialog.findChildren(QPushButton) if b.text() == 'Исполнитель через админа…')
+            self.assertFalse(status.isEnabled())
+            table.item(0, 0).setCheckState(Qt.Checked)
+            for control, value in ((status, 'Согласование (#3)'), (assign, 'Исполнитель проекта (#100)')):
+                with patch.object(QInputDialog, 'getItem', return_value=(value, True)) as selector:
+                    control.click()
+                    wait_for(lambda: selector.called and not window.jobs and not window.mutating)
+                    self.assertEqual(selector.call_args.args[3], [value])
+            sent.append(True)
+            return QDialog.Accepted
+
+        with patch.object(window, 'redmine_project_id', return_value=49), patch.object(QDialog, 'exec_', new=inspect):
+            window.show_redmine_task({'board_id': board, 'redmine_id': 42})
+            wait_for(lambda: sent)
+        client.issue.update.assert_not_called()
+        with self.store.connection() as c:
+            requests = [json.loads(row[0]) for row in c.execute(
+                "SELECT plan FROM kris_requests WHERE operation='admin_edit' ORDER BY id")]
+        self.assertEqual([(entry['action'], entry['target_id'], entry['issue_ids']) for entry in requests],
+                         [('status', 3, [81]), ('assign', 100, [81])])
+
     def test_assigned_employee_changes_kris_status_and_due_date_from_table(self):
         from importlib.util import find_spec
         from threading import Event

@@ -18,7 +18,7 @@ from .redmine import (TI_NUMBER, basis_number, bug_reference_values, issue_label
                       ti_sort_key, uot_cancelled, uot_name_key, validate_url)
 
 
-SCHEMA_VERSION = 17
+SCHEMA_VERSION = 18
 ACTIVITY_INTERVAL_SECONDS = 60
 CHAT_TYPING_SECONDS = 7
 BOARD_TASK_EDITOR = 'task_editor'
@@ -92,7 +92,8 @@ CREATE TABLE IF NOT EXISTS kris_requests(
     redmine_url TEXT NOT NULL, plan TEXT, state TEXT NOT NULL,
     created_at TEXT NOT NULL, started_at TEXT, finished_at TEXT,
     lease_until REAL NOT NULL DEFAULT 0, next_attempt REAL NOT NULL DEFAULT 0,
-    root_id INTEGER, child_count INTEGER, message TEXT NOT NULL DEFAULT '');
+    root_id INTEGER, child_count INTEGER, message TEXT NOT NULL DEFAULT '',
+    operation TEXT NOT NULL DEFAULT 'create');
 CREATE INDEX IF NOT EXISTS kris_requests_queue ON kris_requests(manager_id,state,id);
 CREATE TABLE IF NOT EXISTS ti_open_notifications(
     id INTEGER PRIMARY KEY AUTOINCREMENT, board_id INTEGER NOT NULL, issue_id INTEGER NOT NULL,
@@ -237,6 +238,11 @@ class Store:
                 if version < 17:
                     c.execute('INSERT OR IGNORE INTO schema_migrations VALUES(17,?)', (now(),))
                     c.execute('PRAGMA user_version=17')
+                if version < 18:
+                    if 'operation' not in {row[1] for row in c.execute('PRAGMA table_info(kris_requests)')}:
+                        c.execute("ALTER TABLE kris_requests ADD COLUMN operation TEXT NOT NULL DEFAULT 'create'")
+                    c.execute('INSERT OR IGNORE INTO schema_migrations VALUES(18,?)', (now(),))
+                    c.execute('PRAGMA user_version=18')
                 c.execute("""CREATE TRIGGER IF NOT EXISTS restrict_new_users
                     AFTER INSERT ON users
                     WHEN NEW.restricted=0 AND NEW.role<>'admin' AND EXISTS(SELECT 1 FROM users WHERE role='admin')
@@ -498,6 +504,8 @@ class Store:
                 raise ValueError('Сначала восстановите сотруднику доступ к TeamSync')
             if role == 'admin' and target['role'] != 'admin':
                 c.execute("UPDATE users SET role='manager' WHERE role='admin'")
+                c.execute("""UPDATE kris_requests SET manager_id=? WHERE operation='admin_edit' AND state='queued'""",
+                          (user_id,))
             c.execute('UPDATE users SET role=? WHERE id=?', (role, user_id))
             self.audit_access(c, 'role', [user_id, role])
             return True
@@ -2247,19 +2255,26 @@ class Store:
     def kris_status_context(self, board_id, ti_id, kris_id, parent_id):
         return self.kris_edit_context(board_id, ti_id, (kris_id,), parent_id)
 
-    def kris_edit_context(self, board_id, ti_id, kris_ids, parent_id):
+    def kris_edit_context(self, board_id, ti_id, kris_ids, parent_id, *, include_project=False):
         with self.connection() as c:
             c.execute('BEGIN')
-            actor = self.require(c, 'read', board_id)
-            self.active_board(c, board_id)
-            row = c.execute('SELECT revision,kris_progress FROM redmine_links WHERE board_id=? AND issue_id=?',
-                            (board_id, ti_id)).fetchone()
-            progress = (json.loads(row['kris_progress']) or {}) if row else {}
-            belongs_to_ti = parent_id and progress.get('parent_id') == parent_id and set(kris_ids).issubset(
-                task.get('id') for task in progress.get('subtasks', ()))
-            if not belongs_to_ti:
-                raise ValueError('Связь с КРИС_ТИ изменилась. Откройте карточку ТИ заново.')
-            return actor['role'], row['revision']
+            result = self.kris_edit_context_in(c, board_id, ti_id, kris_ids, parent_id)
+            if include_project:
+                board = c.execute('SELECT name FROM boards WHERE id=?', (board_id,)).fetchone()
+                return (*result, board['name'].partition(' / ')[0])
+            return result
+
+    def kris_edit_context_in(self, c, board_id, ti_id, kris_ids, parent_id):
+        actor = self.require(c, 'read', board_id)
+        self.active_board(c, board_id)
+        row = c.execute('SELECT revision,kris_progress FROM redmine_links WHERE board_id=? AND issue_id=?',
+                        (board_id, ti_id)).fetchone()
+        progress = (json.loads(row['kris_progress']) or {}) if row else {}
+        belongs_to_ti = parent_id and progress.get('parent_id') == parent_id and set(kris_ids).issubset(
+            task.get('id') for task in progress.get('subtasks', ()))
+        if not belongs_to_ti:
+            raise ValueError('Связь с КРИС_ТИ изменилась. Откройте карточку ТИ заново.')
+        return actor['role'], row['revision']
 
     def ti_editable_link_in(self, c, board_id, issue_id):
         board = c.execute('SELECT name,personal,archived FROM boards WHERE id=?', (board_id,)).fetchone()

@@ -2443,7 +2443,7 @@ class MainWindow(QMainWindow, Async):
         self.apply_menu_permissions(menu)
         permissions = getattr(self, 'permissions', {})
         kris_delegation.setEnabled(permissions.get('sync_integrations', False))
-        kris_login.setEnabled(permissions.get('sync_integrations', False) and not permissions.get('admin', False))
+        kris_login.setEnabled(permissions.get('sync_integrations', False))
 
         dialog = QDialog(self)
         dialog.setWindowTitle('Настройки')
@@ -4905,6 +4905,7 @@ class MainWindow(QMainWindow, Async):
             kris_create = None
             kris_manual = None
             kris_plan = None
+            delegated_status = delegated_assignee = None
             drafts = {}
             checked = set()
             shared = {}
@@ -4945,6 +4946,12 @@ class MainWindow(QMainWindow, Async):
 
             def update_kris_selection():
                 kris_save.setEnabled(table.isEnabled() and bool(drafts or (checked and shared)))
+                if delegated_status is not None:
+                    ready = bool(parent_id and checked and table.isEnabled() and card_redmine_url)
+                    delegated_status.setEnabled(ready and any(
+                        subtask.get('id') in checked and redmine.status_key(subtask['status']) != redmine.KRIS_CODING_STATUS
+                        for subtask in subtasks))
+                    delegated_assignee.setEnabled(ready)
                 if not checked:
                     selection_info.setText('Отметьте нужные строки и измените статус или срок в одной из них.')
                     return
@@ -5388,6 +5395,48 @@ class MainWindow(QMainWindow, Async):
                 if accepted:
                     preview_kris(append_component=component)
 
+            def request_admin_edit(action):
+                ids = tuple(sorted(checked))
+                if not ids or not parent_id:
+                    return
+                statuses = [entry['status'] for entry in subtasks if entry.get('id') in ids]
+                url = self.redmine_url
+                board, ti = current['board_id'], current['issue_id']
+                set_busy(True)
+
+                def read(client, _rid, _statuses):
+                    _, _, project = store.kris_edit_context(board, ti, ids, parent_id, include_project=True)
+                    if action == 'status':
+                        return redmine.kris_admin_status_choices(client, statuses), []
+                    members, _ = kris_creation.project_members(client, self.redmine_project_id(project))
+                    return {uid: person.get('name') or f'#{uid}' for uid, person in members.items()}, []
+
+                def loaded(result, error):
+                    if not dialog_open:
+                        return
+                    if error or not result:
+                        finished(error or 'Redmine не вернул доступных вариантов.')
+                        return
+                    options = {f'{name} (#{uid})': uid for uid, name in result.items()}
+                    label = 'Новый статус' if action == 'status' else 'Новый исполнитель'
+                    value, accepted = QInputDialog.getItem(dialog, label, f'{label} · подзадач выбрано {len(ids)}',
+                                                          sorted(options, key=str.casefold), 0, False)
+                    if not accepted:
+                        finished('')
+                        return
+
+                    def queued(request_id, failure):
+                        if dialog_open:
+                            finished(error_text(failure) if failure else f'Заявка #{request_id} отправлена администратору.')
+
+                    self.work_with_loading(
+                        lambda: KrisQueue(store).enqueue_admin_edit(board, ti, parent_id, ids, url, action, options[value]),
+                        queued, 'Отправка заявки…', owner=dialog)
+
+                if not self.redmine_operation(read, 'Варианты загружены', completed=loaded, owner=dialog,
+                                              refresh_board=False, busy_message='Загрузка вариантов из Redmine…'):
+                    finished(self.status.text())
+
             subtask_page = QWidget()
             subtask_layout = QVBoxLayout(subtask_page)
             subtask_layout.setContentsMargins(2, 12, 2, 12)
@@ -5414,6 +5463,14 @@ class MainWindow(QMainWindow, Async):
                 if not card_redmine_url:
                     kris_create.setToolTip('Адрес Redmine не настроен')
             subtask_panel.addLayout(toolbar)
+            if not current['archived'] and (self.permissions.get('sync_integrations') or
+                                            self.permissions.get('kris_delegated')):
+                delegated_actions = QHBoxLayout()
+                delegated_status = button('Статус через админа…', lambda: request_admin_edit('status'), delegated_actions, 'chip')
+                delegated_assignee = button('Исполнитель через админа…', lambda: request_admin_edit('assign'),
+                                            delegated_actions, 'chip')
+                delegated_actions.addStretch()
+                subtask_panel.addLayout(delegated_actions)
             empty_notice = ti_text('', 'Muted')
             subtask_panel.addWidget(empty_notice)
             kris_save = QPushButton('Сохранить изменения')
@@ -5590,7 +5647,7 @@ class MainWindow(QMainWindow, Async):
         store, url = self.store, self.redmine_url
         permissions = getattr(self, 'permissions', {})
         if (store is None or not url or self.access_restricted or self.kris_queue_running
-                or not permissions.get('sync_integrations') or permissions.get('admin')):
+                or not permissions.get('sync_integrations')):
             return
         self.kris_queue_running = True
         base = self.redmine_config_base()
@@ -5599,12 +5656,14 @@ class MainWindow(QMainWindow, Async):
         queue = self.kris_worker
 
         def run():
-            if not queue.worker_enabled():
+            operation = queue.worker_operation()
+            if operation is None:
                 return
-            credentials = self.saved_passwords.load('kris-redmine', url)
-            if credentials is None:
+            admin = operation == 'admin_edit'
+            credentials = self.saved_passwords.load('kris-admin-redmine' if admin else 'kris-redmine', url)
+            if credentials is None and not admin:
                 credentials = self.saved_passwords.load('redmine', url, store.login)
-            queue.process_one(url, credentials, base)
+            queue.process_one(url, credentials, base, expected_operation=operation)
 
         def done(_, error):
             self.kris_queue_running = False
@@ -5615,6 +5674,7 @@ class MainWindow(QMainWindow, Async):
 
     def edit_kris_queue_login(self):
         store, url = self.store, self.redmine_url
+        admin = self.permissions.get('admin', False)
         if store is None or not url:
             self.status.setText('Сначала настройте адрес Redmine.')
             return
@@ -5648,10 +5708,13 @@ class MainWindow(QMainWindow, Async):
             password.clear()
 
             def verify():
-                if self.store is not store or not KrisQueue(store).worker_enabled():
-                    raise AccessDenied('Этот вход настраивает только выбранный менеджер.')
-                redmine.connect(url, name, secret)
-                self.saved_passwords.save('kris-redmine', url, name, secret)
+                expected = 'admin_edit' if admin else 'create'
+                if self.store is not store or KrisQueue(store).worker_operation() != expected:
+                    raise AccessDenied('Эти настройки доступны выполняющему заявки пользователю.')
+                client = redmine.connect(url, name, secret)
+                if admin:
+                    redmine.require_redmine_admin(client)
+                self.saved_passwords.save('kris-admin-redmine' if admin else 'kris-redmine', url, name, secret)
 
             def saved(_, error):
                 if not opened:
@@ -5774,7 +5837,7 @@ class MainWindow(QMainWindow, Async):
         layout.setContentsMargins(0, 0, 0, 0)
         table = QTableWidget(0, 7)
         table.setAccessibleName('История создания КРИС ТИ')
-        table.setHorizontalHeaderLabels(['Заявка', 'Создана', 'Сотрудник', 'Менеджер', 'Проект', 'ТИ', 'Статус'])
+        table.setHorizontalHeaderLabels(['Заявка', 'Создана', 'Сотрудник', 'Выполняет', 'Проект', 'ТИ', 'Статус'])
         table.setEditTriggers(QTableWidget.NoEditTriggers)
         table.setSelectionBehavior(QTableWidget.SelectRows)
         table.setSelectionMode(QTableWidget.SingleSelection)
@@ -5801,11 +5864,12 @@ class MainWindow(QMainWindow, Async):
             if entry is None:
                 details.clear()
                 return
-            lines = []
+            lines = ['Изменение через администратора'] if entry['operation'] == 'admin_edit' else []
             if entry['finished_at']:
                 lines.append('Завершено · ' + date_text(entry['finished_at'], True, self.timezone))
             if entry['root_id']:
-                lines.append(f'КРИС_ТИ #{entry["root_id"]} · новых подзадач: {entry["child_count"] or 0}')
+                label = 'обработано подзадач' if entry['operation'] == 'admin_edit' else 'новых подзадач'
+                lines.append(f'КРИС_ТИ #{entry["root_id"]} · {label}: {entry["child_count"] or 0}')
             details.setPlainText('\n'.join(filter(None, (*lines, entry['message']))))
 
         def open_link():
@@ -5828,9 +5892,11 @@ class MainWindow(QMainWindow, Async):
                 entries[:] = result
                 table.setRowCount(len(entries))
                 for row, entry in enumerate(entries):
+                    state = ('Ожидает администратора' if entry['operation'] == 'admin_edit' and entry['state'] == 'queued'
+                             else KRIS_REQUEST_STATES[entry['state']])
                     values = (f'#{entry["id"]}', date_text(entry['created_at'], True, self.timezone),
                               entry['requester'], entry['manager'], entry['project'], f'#{entry["issue_id"]}',
-                              KRIS_REQUEST_STATES[entry['state']])
+                              state)
                     for column, value in enumerate(values):
                         table.setItem(row, column, QTableWidgetItem(value))
                 if entries:

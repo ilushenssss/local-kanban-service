@@ -914,6 +914,75 @@ def change_kris_fields(client, ti_id, issue_id, parent_id, role, *, status=None,
         raise RedmineError('Redmine не подтвердил изменения. Проверьте подзадачу перед повтором.') from None
 
 
+KRIS_NEW_STATUS = 'новая задача'
+KRIS_CODING_STATUS = 'кодирование'
+
+
+def kris_admin_status_choices(client, statuses):
+    from redminelib.exceptions import AuthError
+
+    allow_all = all(status_key(status) == KRIS_NEW_STATUS for status in statuses)
+    current = {status_key(status) for status in statuses}
+    try:
+        return {entry.id: entry.name for entry in client.issue_status.all()
+                if (allow_all or status_key(entry.name) == KRIS_CODING_STATUS)
+                and current != {status_key(entry.name)}}
+    except AuthError:
+        raise RedmineAuthError('Сеанс Redmine недействителен. Войдите заново.') from None
+    except Exception:
+        raise RedmineError('Не удалось получить список статусов из Redmine.') from None
+
+
+def require_redmine_admin(client):
+    try:
+        admin = client.user.get('current').raw().get('admin')
+    except Exception:
+        raise RedmineError('Redmine не подтвердил права администратора.') from None
+    if admin is not True:
+        raise RedmineError('Для очереди изменений нужна учётная запись администратора Redmine.')
+
+
+def change_kris_as_admin(client, ti_id, issue_id, parent_id, project_id, action, target_id):
+    from redminelib.exceptions import AuthError, ForbiddenError, ResourceNotFoundError, ValidationError
+
+    try:
+        parent = client.issue.get(parent_id).raw()
+        if (parent.get('project') or {}).get('id') != project_id or str(ti_id) not in kris_ti_ids(parent):
+            raise RedmineError('Связь КРИС_ТИ с этой ТИ или проектом изменилась.')
+        issue = (client.issue.get(issue_id, include='allowed_statuses') if action == 'status'
+                 else client.issue.get(issue_id)).raw()
+        require_kris_subtask(client, issue, issue_id, parent_id, 'admin', 'Подзадачу')
+        if (issue.get('project') or {}).get('id') != project_id:
+            raise RedmineError('Подзадача больше не относится к проекту КРИС_ТИ.')
+        if action == 'status':
+            status = status_key((issue.get('status') or {}).get('name') or '')
+            if (issue.get('status') or {}).get('id') == target_id:
+                return
+            _, options, _ = kris_transitions(client, issue, ())
+            if target_id not in options:
+                raise RedmineError('Redmine не разрешает переход в выбранный статус.')
+            if status != KRIS_NEW_STATUS and status_key(options[target_id]) != KRIS_CODING_STATUS:
+                raise RedmineError('Через администратора разрешены только переходы из «Новая задача» или в «Кодирование».')
+            field, value = 'status', target_id
+        elif action == 'assign' and type(target_id) is int and target_id > 0:
+            field, value = 'assigned_to', target_id
+        else:
+            raise RedmineError('Недопустимое изменение подзадачи КРИС_ТИ.')
+        if (issue.get(field) or {}).get('id') == value:
+            return
+        if (not client.issue.update(issue_id, **{field + '_id': value})
+                or (client.issue.get(issue_id).raw().get(field) or {}).get('id') != value):
+            raise RedmineError('Redmine не подтвердил изменение подзадачи.')
+    except AuthError:
+        raise RedmineAuthError('Сеанс Redmine недействителен. Войдите заново.') from None
+    except (ForbiddenError, ResourceNotFoundError, ValidationError):
+        raise RedmineError('Redmine отклонил изменение подзадачи. Проверьте права администратора и настройки проекта.') from None
+    except RedmineError:
+        raise
+    except Exception:
+        raise RedmineError('Redmine не подтвердил изменение. Проверьте подзадачу перед повтором.') from None
+
+
 def change_ti_status(client, issue_id, expected, column, mapping, *, columns=()):
     from redminelib.exceptions import AuthError, ForbiddenError, ResourceNotFoundError, ValidationError
 
