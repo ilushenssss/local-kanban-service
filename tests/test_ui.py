@@ -664,8 +664,13 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
         self.windows.append(roster)
         roster.show()
         wait_for(lambda: not roster.jobs)
-        self.assertGreaterEqual(roster.width(), 780)
-        self.assertGreaterEqual(roster.height(), 640)
+        screen = roster.screen().availableGeometry()
+        self.assertEqual((roster.width(), roster.height()), (min(940, screen.width() - 24), min(700, screen.height() - 40)))
+        roster.employee_search.setText('COLLEAGUE')
+        self.assertEqual(roster.employee_count.text(), f'1 из {roster.list.topLevelItemCount()}')
+        roster.employee_search.setText('Нет такого сотрудника')
+        self.assertEqual(roster.status.text(), 'Сотрудники не найдены.')
+        roster.employee_search.clear()
         item = next(item for item in (roster.list.topLevelItem(i) for i in range(roster.list.topLevelItemCount()))
                     if item.data(0, Qt.UserRole)['login'] == 'colleague')
 
@@ -677,7 +682,8 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
 
         with patch.object(QDialog, 'exec_', new=profile):
             roster.list.scrollToItem(item)
-            QTest.mouseClick(roster.list.viewport(), Qt.LeftButton, pos=roster.list.visualItemRect(item).center())
+            name_cell = roster.list.visualRect(roster.list.indexFromItem(item, 0))
+            QTest.mouseClick(roster.list.viewport(), Qt.LeftButton, pos=name_cell.center())
             wait_for(lambda: sender.private_chats.dialog is not None)
         dialog = sender.private_chats.dialog
         colleague_id = colleague.profile()['id']
@@ -697,6 +703,7 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
         sender_id = self.store.profile()['id']
         stamp = next(iter(chat.outgoing_stamps.values()))
         self.assertEqual(stamp.toolTip(), 'Доставлено')
+        self.assertEqual(stamp.receipt.state, 'delivered')
         inbox_dialog = receiver.private_chats.dialog
         self.assertFalse(inbox_dialog.isVisible())
         self.assertIn('Непрочитанных сообщений: 1', receiver.private_chat_button.accessibleName())
@@ -706,7 +713,8 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
         self.assertIs(inbox_dialog.stack.currentWidget(), inbox)
         self.assertEqual(inbox.avatar.accessibleName(), 'Инициалы собеседника')
         wait_for(lambda: receiver.private_chat_button.unread == 0 and stamp.toolTip() == 'Прочитано')
-        self.assertTrue(stamp.text().endswith('✓✓'))
+        self.assertEqual(stamp.receipt.state, 'read')
+        self.assertRegex(stamp.time.text(), r'^\d\d:\d\d$')
         outgoing, out_body = chat.timeline.bubbles[0]
         incoming, in_body = inbox.timeline.bubbles[0]
         self.assertEqual((out_body.toPlainText(), in_body.toPlainText()), (body, body))
@@ -779,7 +787,7 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
 
     def test_private_group_can_be_created_from_launcher_and_marks_reads(self):
         from PyQt5.QtCore import QTimer
-        from PyQt5.QtWidgets import QListWidget
+        from PyQt5.QtWidgets import QInputDialog, QLineEdit, QListWidget
         from kanban.private_chat import MessageSticker
         from test_stickers import image_bytes
 
@@ -817,6 +825,7 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
             wait_for(lambda: items[offline_id].icon().isNull())
             self.assertTrue(all(items[user_id].checkState() == Qt.Checked for user_id in ids[1:]))
             actions = picker.findChild(QDialogButtonBox)
+            picker.findChild(QLineEdit).setText('План выпуска')
             self.assertTrue(actions.button(QDialogButtonBox.Ok).isEnabled())
             actions.button(QDialogButtonBox.Ok).click()
             return picker.result()
@@ -825,12 +834,14 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
             next(button for button in dialog.findChildren(QPushButton) if button.text() == 'Новая переписка…').click()
             wait_for(lambda: members in dialog.conversations)
         chat = dialog.conversations[members]
+        self.assertEqual(chat.title.text(), 'План выпуска')
         body = 'Проверка общей беседы'
         chat.input.setPlainText(body)
         QTest.keyClick(chat.input, Qt.Key_Return)
         wait_for(lambda: chat.retry is None and all(w.private_chat_button.unread == 1 for w in receivers))
         for window in receivers:
             group = window.private_chats.dialog.conversations[members]
+            self.assertEqual(group.title.text(), 'План выпуска')
             self.assertEqual(group.timeline.bubbles[-1][1].toPlainText(), body)
             self.assertIn(self.store.profile()['display_name'],
                           [label.text() for label in group.timeline.bubbles[-1][0].findChildren(QLabel)])
@@ -838,6 +849,12 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
             self.assertIs(window.private_chats.dialog.stack.currentWidget(), group)
         stamp = next(iter(chat.outgoing_stamps.values()))
         wait_for(lambda: stamp.toolTip() == 'Прочитано')
+        with patch.object(QInputDialog, 'getText', return_value=('Полная готовность', True)):
+            chat.rename.click()
+        wait_for(lambda: all(w.private_chats.dialog.conversations[members].title.text() == 'Полная готовность'
+                             for w in receivers))
+        self.assertEqual(dialog.items[members].text(), 'Полная готовность')
+        self.assertTrue(all(w.private_chat_button.unread == 0 for w in receivers))
 
         sender.private_chats.prepare_chat_sticker(chat, image_bytes(96, 64))
         wait_for(chat.preview.isVisible)

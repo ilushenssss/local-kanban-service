@@ -284,6 +284,17 @@ QTreeWidget { background: %(background)s; color: %(text)s; border: none; padding
 QTreeWidget::branch:selected { background: %(selection)s; }
 QTreeWidget::item { padding: 7px 4px; border-radius: 4px; }
 QTreeWidget::item:selected { background: %(selection)s; color: %(accent)s; }
+QTreeWidget#EmployeeDirectory {
+  border: 1px solid %(border)s; border-radius: 9px; padding: 2px;
+  background: %(background)s; alternate-background-color: %(properties)s;
+}
+QTreeWidget#EmployeeDirectory::item { padding: 5px 7px; }
+QTreeWidget#EmployeeDirectory::item:selected { background: %(selection)s; color: %(selected_text)s; }
+QTreeWidget#EmployeeDirectory QHeaderView::section {
+  padding: 7px 8px; color: %(secondary)s; background: %(properties)s;
+  border: none; border-bottom: 1px solid %(border)s;
+}
+QFrame#EmployeeEditor { background: %(properties)s; border: 1px solid %(border)s; border-radius: 9px; }
 QTreeWidget#BugzillaGroups { background: transparent; padding: 0; }
 QWidget#Header { background: %(background)s; border-bottom: 1px solid %(border)s; }
 QSplitter::handle { background: %(border)s; }

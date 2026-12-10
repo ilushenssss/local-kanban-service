@@ -15,7 +15,7 @@ from PyQt5.QtCore import Qt, QTimer, QObject, QRunnable, QThreadPool, pyqtSignal
 from PyQt5.QtGui import QDesktopServices, QDrag, QIcon, QPixmap
 from PyQt5.QtWidgets import (QApplication, QMainWindow, QWidget, QHBoxLayout, QVBoxLayout, QBoxLayout,
     QListWidget, QListWidgetItem, QPushButton, QLabel, QLineEdit, QTextEdit, QTextBrowser, QPlainTextEdit, QComboBox,
-    QCheckBox, QDialog, QDialogButtonBox, QFormLayout, QGridLayout, QMessageBox, QInputDialog,
+    QCheckBox, QDialog, QDialogButtonBox, QFormLayout, QFrame, QGridLayout, QMessageBox, QInputDialog,
     QScrollArea, QFileDialog, QTabWidget, QTableWidget, QTableWidgetItem, QHeaderView, QMenu, QWidgetAction, QTabBar, QSplitter, QSpinBox,
     QStackedWidget, QTreeWidget, QTreeWidgetItem, QSizePolicy)
 from .store import Store, Busy, Conflict, AccessDenied, AccessRestricted, DatabaseTooNew, ACTIVITY_INTERVAL_SECONDS
@@ -38,7 +38,7 @@ from .kris_assignees_dialog import KrisAssigneesDialog
 from .my_tasks import MyTasksPage
 from .board_views import BoardView, ProjectList, display_switch
 from .messenger import Messenger
-from .people import EmployeeList, open_employee_profile
+from .people import EmployeeList, employee_avatar, open_employee_profile
 from .dance import DanceDialog
 from .private_chat import PrivateChatLauncher, PrivateChats
 from .notifications import Notifications
@@ -264,22 +264,56 @@ class CatalogDialog(QDialog, Async):
         self.retry = None
         self.delete_retry = None
         self.setWindowTitle('Сотрудники' if kind == 'users' else 'Метки доски')
-        self.resize(QSize(780, 640) if kind == 'users' else QSize(540, 540))
+        if kind == 'users':
+            screen = self.screen().availableGeometry()
+            self.resize(min(940, screen.width() - 24), min(700, screen.height() - 40))
+        else:
+            self.resize(540, 540)
         root = QVBoxLayout(self)
         heading = QLabel(self.windowTitle())
         heading.setObjectName('Heading')
-        root.addWidget(heading)
+        if kind == 'users':
+            root.setContentsMargins(20, 16, 20, 16)
+            root.setSpacing(12)
+            header = QHBoxLayout()
+            header.addWidget(heading)
+            self.employee_count = QLabel()
+            self.employee_count.setObjectName('CountBadge')
+            self.employee_count.hide()
+            header.addWidget(self.employee_count)
+            header.addStretch()
+            self.employee_search = QLineEdit()
+            self.employee_search.setClearButtonEnabled(True)
+            self.employee_search.setPlaceholderText('Поиск по имени')
+            self.employee_search.setAccessibleName('Поиск сотрудников')
+            self.employee_search.setMinimumWidth(210)
+            self.employee_search.textChanged.connect(self.filter_employees)
+            header.addWidget(self.employee_search)
+            root.addLayout(header)
+        else:
+            root.addWidget(heading)
         self.list = EmployeeList() if kind == 'users' else QListWidget()
-        self.edit_intro = QLabel('Новые сотрудники ждут разрешения. Чтобы предоставить доступ, снимите отметку слева от ФИО.'
+        self.edit_intro = QLabel('Галочка рядом с именем ограничивает доступ к TeamSync.'
                                  if kind == 'users' else 'Метки доступны всем задачам этой доски.')
         self.edit_intro.setObjectName('Muted')
         self.edit_intro.setWordWrap(True)
-        root.addWidget(self.edit_intro)
         if kind == 'users':
-            self.list.setIconSize(QSize(36, 36))
+            self.list.setIconSize(QSize(38, 38))
             self.list.itemChanged.connect(self.change_restriction)
             self.list.profile_requested.connect(self.open_profile)
+        else:
+            root.addWidget(self.edit_intro)
         root.addWidget(self.list, 1)
+        controls = root
+        if kind == 'users':
+            self.employee_editor = QFrame()
+            self.employee_editor.setObjectName('EmployeeEditor')
+            controls = QVBoxLayout(self.employee_editor)
+            controls.setContentsMargins(12, 8, 12, 10)
+            controls.setSpacing(6)
+            controls.addWidget(self.edit_intro)
+            root.addWidget(self.employee_editor)
+            self.employee_editor.hide()
         self.edit_form = QWidget()
         form = QFormLayout(self.edit_form)
         form.setContentsMargins(0, 0, 0, 0)
@@ -292,7 +326,9 @@ class CatalogDialog(QDialog, Async):
             form.addRow('Пользователь Windows', self.login)
         form.addRow('ФИО сотрудника' if kind == 'users' else 'Название метки', self.name)
         style_form(form)
-        root.addWidget(self.edit_form)
+        if kind == 'users':
+            form.setRowWrapPolicy(QFormLayout.DontWrapRows)
+        controls.addWidget(self.edit_form)
         actions = QHBoxLayout()
         self.save_button = button('Добавить', self.save_entry, actions, 'primary')
         self.edit_button = button('Изменить имя' if kind == 'users' else 'Переименовать', self.edit_entry, actions)
@@ -300,18 +336,37 @@ class CatalogDialog(QDialog, Async):
             self.delete_button = button('Удалить', self.delete_entry, actions, 'danger')
         if kind == 'users':
             actions.addStretch()
-            self.dance_button = button('Кайфонизатор', self.open_dance, actions)
+            controls.addLayout(actions)
+            actions = QHBoxLayout()
+            self.dance_button = button('Кайфонизатор', self.open_dance, actions, 'quiet')
             self.dance_button.setEnabled(False)
+            actions.addStretch()
         button('Закрыть', self.reject, actions)
         root.addLayout(actions)
         self.status = QLabel('Загрузка справочника…')
         self.status.setWordWrap(True)
         self.status.setTextFormat(Qt.PlainText)
         root.addWidget(self.status)
-        if kind == 'users':
-            for control in (self.edit_intro, self.edit_form, self.save_button, self.edit_button):
-                control.hide()
         self.load()
+
+    def filter_employees(self):
+        words = self.employee_search.text().casefold().split()
+        shown = 0
+        total = self.list.topLevelItemCount()
+        for index in range(total):
+            item = self.list.topLevelItem(index)
+            row = item.data(0, Qt.UserRole)
+            search_text = f"{row['display_name']} {row.get('login', '')}".casefold()
+            matches = all(word in search_text for word in words)
+            item.setHidden(not matches)
+            shown += matches
+        if self.list.currentItem() and self.list.currentItem().isHidden():
+            self.list.setCurrentItem(None)
+        self.employee_count.setText(f'{shown} из {total}' if words else str(total))
+        self.employee_count.setAccessibleName(f'Показано сотрудников: {shown} из {total}')
+        self.employee_count.show()
+        if words:
+            self.status.setText('' if shown else 'Сотрудники не найдены.')
 
     def open_dance(self):
         avatars = []
@@ -341,12 +396,16 @@ class CatalogDialog(QDialog, Async):
                 return
             allowed = self.can_manage = data.get('permissions', {}).get('manage', False)
             show_activity = data['permissions'].get('view_activity', False)
+            selected_user = self.select_user_id
+            self.select_user_id = None
             if self.kind == 'users':
                 self.list.show_activity(show_activity)
                 self.list.setColumnHidden(2, not allowed)
                 self.list.setColumnHidden(3, not allowed)
-                for control in (self.edit_intro, self.edit_form, self.save_button, self.edit_button):
-                    control.setVisible(allowed)
+                self.employee_editor.setVisible(allowed)
+                self.employee_search.setPlaceholderText('Имя или логин' if allowed else 'Поиск по имени')
+                if selected_user is not None:
+                    self.employee_search.clear()
             self.save_button.setEnabled(allowed)
             self.edit_button.setEnabled(allowed)
             if self.kind == 'labels':
@@ -360,16 +419,15 @@ class CatalogDialog(QDialog, Async):
                     self.list.addItem(item)
                     continue
                 title = row['display_name']
-                if allowed:
-                    title += ' · ' + row['login']
                 item = QTreeWidgetItem([title])
                 item.setData(0, Qt.UserRole, row)
-                item.setSizeHint(0, QSize(0, 44))
+                item.setSizeHint(0, QSize(0, 52))
+                item.setIcon(0, employee_avatar(row['display_name'], row['avatar']))
+                item.setToolTip(0, f"{title} · {row['login']}" if allowed else title)
                 if show_activity:
                     stamp = row['last_active_at']
                     item.setText(1, date_text(stamp, True, data['timezone']) if stamp else 'Нет данных')
-                if row['avatar']:
-                    item.setIcon(0, QIcon(QPixmap.fromImage(avatar_image(row['avatar']))))
+                    item.setText(4, 'Ограничен' if row['restricted'] else 'Разрешён')
                 if not allowed:
                     item.setFlags(item.flags() & ~Qt.ItemIsUserCheckable)
                     if row['restricted']:
@@ -388,12 +446,15 @@ class CatalogDialog(QDialog, Async):
                     item.setData(3, Qt.AccessibleDescriptionRole, 'Начальник сектора')
                     item.setToolTip(3, 'Показывать задачи всех сотрудников в УОТ')
                 self.list.addTopLevelItem(item)
-                if allowed and row['id'] == self.select_user_id:
+                if allowed and row['id'] == selected_user:
                     self.list.setCurrentItem(item)
                     self.list.scrollToItem(item)
-            self.status.setText('Записей: {}'.format(len(rows)))
             if self.kind == 'users':
+                self.status.clear()
+                self.filter_employees()
                 self.dance_button.setEnabled(True)
+            else:
+                self.status.setText('Записей: {}'.format(len(rows)))
         self.work(self.store.employee_directory if self.kind == 'users' else lambda: self.store.catalogs(self.board_id),
                   done)
 
@@ -411,6 +472,8 @@ class CatalogDialog(QDialog, Async):
             blocker = QSignalBlocker(self.list)
             item.setCheckState(column, Qt.Checked if value else Qt.Unchecked)
             item.setData(0, Qt.UserRole, dict(row, **{field: value}))
+            if column == 0:
+                item.setText(4, 'Ограничен' if value else 'Разрешён')
             del blocker
 
         if self.jobs or self.retry:

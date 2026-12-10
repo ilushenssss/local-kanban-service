@@ -36,30 +36,38 @@ class PrivateChatTest(unittest.TestCase):
             bob_id = add_active_user(alice, 'bob', 'Борис')
             irina_id = add_active_user(alice, 'irina', 'Ирина')
             members = tuple(sorted([alice.profile()['id'], bob_id, irina_id]))
-            bob_messages, irina_messages = [], []
+            bob_messages, irina_messages, titles = [], [], []
             sender = PrivateChatTransport(alice, lambda *_: None, group_deliver=lambda *_: None)
             bob = PrivateChatTransport(Store(folder, 'bob'), lambda *_: None,
                                        group_deliver=lambda *args: bob_messages.append(args[1:]))
             irina = PrivateChatTransport(Store(folder, 'irina'), lambda *_: None,
-                                         group_deliver=lambda *args: irina_messages.append(args[1:]))
+                                         group_deliver=lambda *args: irina_messages.append(args[1:]),
+                                         group_title=lambda *args: titles.append(args[1:]))
             try:
                 sender.start()
                 bob.start()
                 message_id = uuid4().bytes
                 body = 'Временная беседа'
-                failed = sender.send_group(members, [bob_id, irina_id], message_id, body)
+                title = (1, sender.user_id, 'План выпуска')
+                failed = sender.send_group(members, [bob_id, irina_id], message_id, body, title=title)
                 self.assertEqual(set(failed), {irina_id})
                 self.assertEqual(bob_messages[0][-2:], (body, message_id))
                 self.assertEqual(bob_messages[0][0], members)
                 irina.start()
-                self.assertEqual(sender.send_group(members, failed, message_id, body), {})
+                self.assertEqual(sender.send_group(members, failed, message_id, body, title=title), {})
+                self.assertEqual([(group, value) for group, _, value in titles], [(members, title)])
                 self.assertEqual(irina_messages, bob_messages)
                 self.assertEqual(sender.send_group(members, [bob_id], message_id, body), {})
                 self.assertEqual(len(bob_messages), 1)
+                renamed = (2, sender.user_id, 'Готовность к выпуску')
+                self.assertEqual(sender.send_group(members, [bob_id, irina_id], uuid4().bytes, None, title=renamed), {})
+                self.assertEqual(titles[-1][-1], renamed)
+                self.assertEqual((len(bob_messages), len(irina_messages)), (1, 1))
                 png = image_bytes(96, 64)
                 self.assertEqual(sender.send_group(members, [bob_id, irina_id], uuid4().bytes, png, sticker=True), {})
                 self.assertEqual([inbox[-1][-2].width() for inbox in (bob_messages, irina_messages)], [96, 96])
                 self.assertNotIn(body.encode(), alice.db.read_bytes())
+                self.assertNotIn(renamed[2].encode(), alice.db.read_bytes())
                 self.assertNotIn(png, alice.db.read_bytes())
                 alice.set_user_restricted(irina_id, True)
                 with self.assertRaisesRegex(ValueError, 'недоступен'):

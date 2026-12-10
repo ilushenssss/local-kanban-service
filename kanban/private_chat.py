@@ -6,20 +6,22 @@ import time
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
+from html import escape
 from math import ceil
 from uuid import uuid4
 
-from PyQt5.QtCore import QEvent, QObject, QRect, QSize, Qt, QTime, QTimer, pyqtSignal
-from PyQt5.QtGui import QColor, QIcon, QImage, QPainter, QPixmap, QTextOption
-from PyQt5.QtWidgets import (QDialog, QDialogButtonBox, QFrame, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
-                             QPushButton, QScrollArea, QStackedWidget, QTextEdit, QToolButton, QVBoxLayout, QWidget)
+from PyQt5.QtCore import QEvent, QObject, QPointF, QRect, QSize, Qt, QTime, QTimer, pyqtSignal
+from PyQt5.QtGui import QColor, QIcon, QImage, QPainter, QPen, QPixmap, QTextOption
+from PyQt5.QtWidgets import (QDialog, QDialogButtonBox, QFrame, QHBoxLayout, QInputDialog, QLabel, QLineEdit,
+                             QListWidget, QListWidgetItem, QPushButton, QScrollArea, QStackedWidget, QTextEdit,
+                             QToolButton, QVBoxLayout, QWidget)
 
 from .avatars import avatar_image
 from .chat_typing import TypingLabel, TypingPublisher
 from .sticker_pack import StickerInput, StickerPackDialog, show_sticker
 from .stickers import MAX_PNG, STICKER_SIDE, prepare_sticker, read_image
 from .store import StickerRestricted
-from .theme import symbol_icon
+from .theme import TOKENS, symbol_icon
 
 
 MAX_TEXT = 8192
@@ -28,8 +30,12 @@ HEADER = struct.Struct('!BQ16s16s')
 STICKER_MARKER = b'\xff'
 TYPING_MARKER = b'\xfe'
 GROUP_MARKER = b'\xfd'
+GROUP_TITLE_MARKER = b'\xfc'
+GROUP_TITLE_HEADER = struct.Struct('!QQH')
+MAX_GROUP_TITLE = 80
 MAX_GROUP_SIZE = 12
-MAX_FRAME = HEADER.size + 16 + len(STICKER_MARKER) + MAX_PNG + 2 + 8 * MAX_GROUP_SIZE
+MAX_FRAME = (HEADER.size + 16 + 1 + max(MAX_PNG, MAX_TEXT) + 2 + 8 * MAX_GROUP_SIZE
+             + 1 + GROUP_TITLE_HEADER.size + 4 * MAX_GROUP_TITLE)
 
 
 def receive_frame(conn, max_size=MAX_FRAME):
@@ -94,12 +100,13 @@ class PrivateChatHandler(socketserver.BaseRequestHandler):
 
 
 class PrivateChatTransport:
-    def __init__(self, store, deliver, read_receipt=None, typing=None, group_deliver=None):
+    def __init__(self, store, deliver, read_receipt=None, typing=None, group_deliver=None, group_title=None):
         self.store = store
         self.deliver = deliver
         self.read_receipt = read_receipt
         self.typing = typing
         self.group_deliver = group_deliver
+        self.group_title = group_title
         self.session = uuid4().bytes
         self.seen = OrderedDict()
         self.lock = threading.Lock()
@@ -118,6 +125,7 @@ class PrivateChatTransport:
                 return
             self.server = PrivateChatServer(self)
             self.endpoint = {'session': self.session.hex(), 'version': PROTOCOL_VERSION, 'stickers': True,
+                             'group_titles': self.group_title is not None,
                              'typing': self.typing is not None, 'groups': self.group_deliver is not None, 'addresses': list(
                 dict.fromkeys([*addresses, hostname, '127.0.0.1']))[:8], 'port': self.server.server_address[1]}
             threading.Thread(target=self.server.serve_forever, kwargs={'poll_interval': 0.1}, daemon=True).start()
@@ -159,25 +167,33 @@ class PrivateChatTransport:
             raise ValueError('Недопустимый размер стикера.')
         self.send_packet(user_id, message_id, STICKER_MARKER + png)
 
-    def send_group(self, members, recipients, message_id, payload, *, sticker=False):
+    def send_group(self, members, recipients, message_id, payload, *, sticker=False, title=None):
         if self.user_id not in members or not 3 <= len(members) <= MAX_GROUP_SIZE or tuple(sorted(set(members))) != members:
             raise ValueError('Некорректный состав беседы.')
         if not set(recipients) <= (set(members) - {self.user_id}):
             raise ValueError('Получатель не входит в беседу.')
-        encoded = payload if sticker else payload.encode('utf-8')
-        if not 0 < len(encoded) <= (MAX_PNG if sticker else MAX_TEXT):
+        encoded = b'' if payload is None else (payload if sticker else payload.encode('utf-8'))
+        if (payload is None and (title is None or sticker)
+                or payload is not None and not 0 < len(encoded) <= (MAX_PNG if sticker else MAX_TEXT)):
             raise ValueError('Сообщение пустое или слишком длинное.')
         people = self.store.private_chat_people(members)
         if len(people) != len(members):
             raise ValueError('Один из участников беседы больше недоступен.')
         if sticker:
             self.store.check_sticker_access()
-        roster = bytes([len(members)]) + struct.pack('!' + 'Q' * len(members), *members)
-        body = GROUP_MARKER + roster + (STICKER_MARKER if sticker else b'') + encoded
+        roster = GROUP_MARKER + bytes([len(members)]) + struct.pack('!' + 'Q' * len(members), *members)
+        body = (STICKER_MARKER if sticker else b'') + encoded
+        metadata = b''
+        if title is not None:
+            revision, author, name = title
+            if not 0 < revision < 2**64 or author not in members or len(name) > MAX_GROUP_TITLE:
+                raise ValueError('Некорректное название беседы.')
+            name = name.encode('utf-8')
+            metadata = GROUP_TITLE_MARKER + GROUP_TITLE_HEADER.pack(revision, author, len(name)) + name
 
         def deliver(user_id):
             try:
-                self.send_packet(user_id, message_id, body, group=True, sticker=sticker)
+                self.send_packet(user_id, message_id, body, group=roster, sticker=sticker, group_title=metadata)
             except (OSError, ValueError) as error:
                 return user_id, f'{people[user_id]} — {error}'
             return user_id, ''
@@ -185,7 +201,7 @@ class PrivateChatTransport:
         with ThreadPoolExecutor(max_workers=4) as pool:
             return {user_id: error for user_id, error in pool.map(deliver, sorted(recipients)) if error}
 
-    def send_packet(self, user_id, message_id, encoded, *, group=False, sticker=False):
+    def send_packet(self, user_id, message_id, encoded, *, group=b'', sticker=False, group_title=b''):
         if self.stopped.is_set() or self.user_id is None:
             raise ValueError('Личная переписка сейчас недоступна.')
         peer, _ = self.store.private_chat_peer(user_id)
@@ -196,13 +212,19 @@ class PrivateChatTransport:
         if peer.get('version') != PROTOCOL_VERSION:
             raise ValueError('Попросите сотрудника обновить и перезапустить TeamSync.')
         if group and peer.get('groups') is not True:
+            if not encoded:
+                return
             raise ValueError('Для участия в беседе сотруднику нужно обновить и перезапустить TeamSync.')
+        if group_title and peer.get('group_titles') is not True:
+            if not encoded:
+                return
+            group_title = b''
         if encoded.startswith(TYPING_MARKER) and peer.get('typing') is not True:
             return
         if sticker and peer.get('stickers') is not True:
             raise ValueError('Для получения стикеров сотруднику нужно обновить и перезапустить TeamSync.')
         header = HEADER.pack(PROTOCOL_VERSION, self.user_id, self.session, bytes.fromhex(peer['session']))
-        body = header + message_id + encoded
+        body = header + message_id + group + group_title + encoded
         for address in peer['addresses']:
             if self.stopped.is_set():
                 break
@@ -227,6 +249,7 @@ class PrivateChatTransport:
             raise ValueError('Недопустимый размер сообщения.')
         message_id, data = body[:16], body[16:]
         members = None
+        title = None
         if data.startswith(GROUP_MARKER):
             if len(data) < 2 or not self.group_deliver or not 3 <= data[1] <= MAX_GROUP_SIZE:
                 raise ValueError('Некорректная беседа.')
@@ -239,10 +262,23 @@ class PrivateChatTransport:
                     or sender_id not in members or self.user_id not in members):
                 raise ValueError('Некорректный состав беседы.')
             data = data[boundary:]
+            if data.startswith(GROUP_TITLE_MARKER):
+                start = 1 + GROUP_TITLE_HEADER.size
+                if self.group_title is None or len(data) < start:
+                    raise ValueError('Некорректное название беседы.')
+                revision, author, length = GROUP_TITLE_HEADER.unpack_from(data, 1)
+                end = start + length
+                if not revision or author not in members or length > 4 * MAX_GROUP_TITLE or end > len(data):
+                    raise ValueError('Некорректное название беседы.')
+                name = data[start:end].decode('utf-8')
+                if len(name) > MAX_GROUP_TITLE or any(not c.isprintable() for c in name):
+                    raise ValueError('Некорректное название беседы.')
+                title = revision, author, name.strip()
+                data = data[end:]
         peer, name = self.store.private_chat_peer(sender_id, sticker_sender=data.startswith(STICKER_MARKER))
         if peer.get('version') != PROTOCOL_VERSION or peer['session'] != sender_session.hex():
             raise ValueError('Сеанс отправителя изменился.')
-        if not data:
+        if not data and members is None:
             if self.read_receipt is not None:
                 self.read_receipt(self, sender_id, message_id)
             return message_id
@@ -252,7 +288,9 @@ class PrivateChatTransport:
             if self.typing is not None:
                 self.typing(self, sender_id, bool(data[-1]))
             return message_id
-        if data.startswith(STICKER_MARKER):
+        if not data:
+            content = None
+        elif data.startswith(STICKER_MARKER):
             if not 0 < len(data) - len(STICKER_MARKER) <= MAX_PNG:
                 raise ValueError('Недопустимый размер стикера.')
             content = read_image(data[len(STICKER_MARKER):], STICKER_SIDE, png_only=True)
@@ -270,7 +308,10 @@ class PrivateChatTransport:
             key = (sender_id, message_id, members)
             if key not in self.seen:
                 if members:
-                    self.group_deliver(self, members, people, sender_id, content, message_id)
+                    if title is not None:
+                        self.group_title(self, members, people, title)
+                    if content is not None:
+                        self.group_deliver(self, members, people, sender_id, content, message_id)
                 else:
                     self.deliver(self, sender_id, name, content, message_id)
                 self.seen[key] = None
@@ -323,6 +364,47 @@ class MessageSticker(QToolButton):
         self.setFixedSize(size + QSize(4, 4))
 
 
+class ReceiptIcon(QWidget):
+    def __init__(self):
+        super().__init__()
+        self.state = ''
+        self.setFixedSize(17, 13)
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        color = TOKENS['selected_text'] if self.state == 'read' else TOKENS['muted']
+        painter.setPen(QPen(QColor(color), 1.5, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        if self.state == 'partial':
+            painter.drawEllipse(QPointF(8, 6), 2.5, 2.5)
+        else:
+            painter.drawLine(QPointF(2.5, 6.5), QPointF(5.5, 9.5))
+            painter.drawLine(QPointF(5.5, 9.5), QPointF(11.5, 3.5))
+            if self.state == 'read':
+                painter.drawLine(QPointF(9.5, 9.5), QPointF(15.5, 3.5))
+
+
+class MessageStamp(QWidget):
+    def __init__(self):
+        super().__init__()
+        row = QHBoxLayout(self)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(3)
+        self.time = QLabel(QTime.currentTime().toString('HH:mm'))
+        self.time.setObjectName('PrivateChatTime')
+        row.addWidget(self.time)
+        self.receipt = ReceiptIcon()
+        self.receipt.hide()
+        row.addWidget(self.receipt)
+
+    def set_receipt(self, state, description):
+        self.receipt.state = state
+        self.receipt.show()
+        self.receipt.update()
+        self.setToolTip(description)
+        self.setAccessibleName(f'{self.time.text()} · {description}')
+
+
 class MessageTimeline(QScrollArea):
     def __init__(self):
         super().__init__()
@@ -363,10 +445,8 @@ class MessageTimeline(QScrollArea):
             layout.addWidget(label)
         body = MessageSticker(content, outgoing) if isinstance(content, QImage) else MessageText(content, outgoing)
         layout.addWidget(body)
-        stamp = QLabel(QTime.currentTime().toString('HH:mm'))
-        stamp.setObjectName('PrivateChatTime')
-        stamp.setAlignment(Qt.AlignRight)
-        layout.addWidget(stamp)
+        stamp = MessageStamp()
+        layout.addWidget(stamp, 0, Qt.AlignRight)
         row_layout.addWidget(bubble, 0, Qt.AlignTop | (Qt.AlignRight if outgoing else Qt.AlignLeft))
         self.rows.insertWidget(self.rows.count() - 1, row, alignment=Qt.AlignLeft)
         body.ensurePolished()
@@ -425,6 +505,8 @@ class PrivateConversation(QWidget):
         self.early_read = None
         self.avatar_loading = False
         self.peer_name = name
+        self.group_members_label = name
+        self.group_title = None
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
@@ -442,13 +524,18 @@ class PrivateConversation(QWidget):
         heading = QVBoxLayout()
         heading.setSpacing(3)
         header_row.addLayout(heading, 1)
-        title = QLabel(name)
-        title.setTextFormat(Qt.PlainText)
-        title.setWordWrap(True)
-        title.setObjectName('SectionTitle')
-        heading.addWidget(title)
+        self.title = QLabel(name)
+        self.title.setTextFormat(Qt.PlainText)
+        self.title.setWordWrap(True)
+        self.title.setObjectName('SectionTitle')
+        heading.addWidget(self.title)
         self.typing = TypingLabel('История хранится до выхода из TeamSync')
         heading.addWidget(self.typing)
+        self.rename = QPushButton('Название…')
+        self.rename.setAutoDefault(False)
+        self.rename.setAccessibleName('Изменить название беседы')
+        self.rename.hide()
+        header_row.addWidget(self.rename)
         layout.addWidget(header)
         self.timeline = MessageTimeline()
         layout.addWidget(self.timeline, 1)
@@ -688,12 +775,30 @@ class PrivateChatDialog(QDialog):
         item.setData(Qt.AccessibleDescriptionRole, 'Непрочитанных сообщений: {}'.format(count))
         self.unread_changed.emit(sum(self.unread.values()))
 
+    def set_group_title(self, members, title):
+        chat = self.conversations[members]
+        if chat.group_title is not None and chat.group_title[:2] >= title[:2]:
+            return
+        chat.group_title = title
+        chat.peer_name = title[2] or chat.group_members_label
+        chat.title.setText(chat.peer_name)
+        chat.avatar.setText(''.join(word[0].upper() for word in title[2].split()[:2]) or 'Г')
+        roster = escape(chat.group_members_label)
+        chat.title.setToolTip(f'<qt>{roster}</qt>')
+        item = self.items[members]
+        item.setData(Qt.UserRole + 1, chat.peer_name)
+        count = self.unread.get(members, 0)
+        item.setText(f'({count}) {chat.peer_name}' if count else chat.peer_name)
+        tooltip = f'{escape(chat.peer_name)}<br>{roster}' if title[2] else roster
+        item.setToolTip(f'<qt>{tooltip}</qt>')
+
 
 class PrivateChats(QObject):
     delivered = pyqtSignal(object, 'qint64', str, object, object)
     read_received = pyqtSignal(object, 'qint64', object)
     typing_received = pyqtSignal(object, 'qint64', bool)
     group_delivered = pyqtSignal(object, object, object, 'qint64', object, object)
+    group_title_received = pyqtSignal(object, object, object, object)
     unread_changed = pyqtSignal(int)
     incoming_message = pyqtSignal(object, str)
 
@@ -711,12 +816,14 @@ class PrivateChats(QObject):
         self.read_received.connect(self.receive_receipt)
         self.typing_received.connect(self.receive_typing)
         self.group_delivered.connect(self.receive_group)
+        self.group_title_received.connect(self.receive_group_title)
 
     def start(self, store):
         if self.transport is not None:
             return
         transport = self.transport = PrivateChatTransport(store, self.delivered.emit, self.read_received.emit,
-                                                          self.typing_received.emit, self.group_delivered.emit)
+                                                          self.typing_received.emit, self.group_delivered.emit,
+                                                          self.group_title_received.emit)
         self.error = ''
 
         def done(_, error):
@@ -809,6 +916,14 @@ class PrivateChats(QObject):
                     item.setData(Qt.UserRole, user_id)
                     item.setCheckState(Qt.Unchecked)
             layout.addWidget(users)
+            title_label = QLabel('Название беседы')
+            title = QLineEdit()
+            title.setAccessibleName('Название беседы')
+            title_label.setBuddy(title)
+            title.setPlaceholderText('Необязательно')
+            title.setMaxLength(MAX_GROUP_TITLE)
+            layout.addWidget(title_label)
+            layout.addWidget(title)
             actions = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
             create = actions.button(QDialogButtonBox.Ok)
             create.setText('Открыть')
@@ -822,7 +937,10 @@ class PrivateChats(QObject):
                         if users.item(row).checkState() == Qt.Checked]
 
             def enable_open():
-                create.setEnabled(0 < len(selected()) < MAX_GROUP_SIZE)
+                count = len(selected())
+                create.setEnabled(0 < count < MAX_GROUP_SIZE)
+                title_label.setVisible(count > 1)
+                title.setVisible(count > 1)
 
             users.itemChanged.connect(enable_open)
             enable_open()
@@ -858,6 +976,7 @@ class PrivateChats(QObject):
             picker_open = False
             presence_timer.stop()
             peers = selected()
+            name = ' '.join(title.text().split())
             picker.deleteLater()
             if not accepted or self.transport is not transport or self.dialog is not dialog:
                 return
@@ -865,7 +984,9 @@ class PrivateChats(QObject):
                 self.open(peers[0], people[peers[0]])
             elif 1 < len(peers) < MAX_GROUP_SIZE:
                 members = tuple(sorted([transport.user_id, *peers]))
-                self.group_conversation(members, people)
+                chat = self.group_conversation(members, people)
+                if name:
+                    self.set_group_title(members, chat, name)
                 dialog.show_conversation(members)
 
         self.window.work(transport.store.private_chat_candidates, loaded)
@@ -874,12 +995,59 @@ class PrivateChats(QObject):
         name = ', '.join(people[member] for member in members if member != self.transport.user_id)
         return self.conversation(members, 'Беседа · ' + name)
 
+    def set_group_title(self, members, chat, name):
+        current = chat.group_title
+        if not current and not name or current and current[2] == name:
+            return None
+        if any(not c.isprintable() for c in name):
+            chat.status.setText('Название содержит недопустимые символы.')
+            return None
+        title = ((current[0] if current else 0) + 1, self.transport.user_id, name)
+        self.dialog.set_group_title(members, title)
+        return title
+
+    def rename_group(self, members, chat):
+        transport = self.transport
+        dialog = self.dialog
+        if not self.ready or transport is None or transport.user_id is None:
+            return
+        current = chat.group_title[2] if chat.group_title else ''
+        name, accepted = QInputDialog.getText(chat, 'Название беседы', 'Название', text=current)
+        if not accepted or self.transport is not transport or self.dialog is not dialog:
+            return
+        name = ' '.join(name.split())
+        if len(name) > MAX_GROUP_TITLE:
+            chat.status.setText(f'Введите название длиной до {MAX_GROUP_TITLE} символов.')
+            return
+        title = self.set_group_title(members, chat, name)
+        if title is None:
+            return
+        recipients = set(members) - {transport.user_id}
+        message_id = uuid4().bytes
+
+        def done(failed, error):
+            if self.transport is transport and self.dialog is dialog and chat.group_title == title:
+                if error or failed:
+                    chat.status.setText('Название обновится у остальных участников при следующей доставке сообщения.')
+
+        self.window.work(lambda: transport.send_group(members, recipients, message_id, None, title=title), done)
+
+    def receive_group_title(self, transport, members, people, title):
+        if self.transport is transport and not self.window.access_restricted:
+            self.group_conversation(members, people)
+            self.dialog.set_group_title(members, title)
+
     def conversation(self, user_id, name):
         dialog = self.window_dialog()
         existing = dialog.conversations.get(user_id)
         if existing is not None:
             return existing
         chat = dialog.conversation(user_id, name, lambda chat: self.send(user_id, chat))
+        if isinstance(user_id, tuple):
+            chat.avatar.setText('Г')
+            chat.avatar.setAccessibleName('Групповая беседа')
+            chat.rename.show()
+            chat.rename.clicked.connect(lambda: self.rename_group(user_id, chat))
         chat.typing_publisher = TypingPublisher(chat.input, self.window, lambda _: self.typing_target(user_id))
         chat.sticker_button.clicked.connect(lambda: self.choose_sticker(chat))
         chat.input.imagePasted.connect(lambda png: self.prepare_chat_sticker(chat, png, pasted=True))
@@ -986,10 +1154,7 @@ class PrivateChats(QObject):
 
     @staticmethod
     def mark_stamp(stamp, read):
-        stamp.setText(stamp.text().split(' ')[0] + (' ✓✓' if read else ' ✓'))
-        label = 'Прочитано' if read else 'Доставлено'
-        stamp.setToolTip(label)
-        stamp.setAccessibleName(label)
+        stamp.set_receipt('read' if read else 'delivered', 'Прочитано' if read else 'Доставлено')
 
     def receive_receipt(self, transport, user_id, message_id):
         if self.transport is not transport or not self.dialog or self.window.access_restricted:
@@ -1096,6 +1261,7 @@ class PrivateChats(QObject):
         recipients = set(members) - {transport.user_id}
         pending = chat.group_failures.get(message_id, recipients)
         read_by = chat.group_reads.setdefault(message_id, set())
+        title = chat.group_title
         chat.set_sending(True)
         chat.status.setText('Отправка участникам беседы…')
 
@@ -1120,7 +1286,7 @@ class PrivateChats(QObject):
                 chat.outgoing_stamps[message_id] = stamp
             if failed:
                 if stamp is not None:
-                    stamp.setToolTip(f'Доставлено {delivered} из {len(recipients)}')
+                    stamp.set_receipt('partial', f'Доставлено {delivered} из {len(recipients)}')
                 chat.status.setText('\n'.join([*failed.values(), 'Повторите отправку для оставшихся участников.']))
                 return
             self.mark_stamp(stamp, read_by.issuperset(recipients))
@@ -1131,4 +1297,5 @@ class PrivateChats(QObject):
             chat.status.clear()
             chat.retry = None
 
-        self.window.work(lambda: transport.send_group(members, pending, message_id, payload, sticker=sticker is not None), done)
+        self.window.work(lambda: transport.send_group(members, pending, message_id, payload,
+                                                      sticker=sticker is not None, title=title), done)
