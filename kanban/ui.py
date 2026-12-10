@@ -5999,8 +5999,15 @@ class MainWindow(QMainWindow, Async):
         details.setReadOnly(True)
         details.setMaximumHeight(120)
         layout.addWidget(details)
+        if own:
+            feedback = QLabel()
+            feedback.setTextFormat(Qt.PlainText)
+            feedback.setWordWrap(True)
+            feedback.hide()
+            layout.addWidget(feedback)
         actions = QHBoxLayout()
         refresh = button('Обновить', lambda: load(), actions)
+        cancel = button('Отменить заявку', lambda: cancel_request(), actions, 'danger') if own else None
         redmine_link = button('Открыть КРИС ТИ в Redmine', lambda: open_link(), actions)
         actions.addStretch()
         layout.addLayout(actions)
@@ -6013,6 +6020,8 @@ class MainWindow(QMainWindow, Async):
         def show_details():
             entry = selected()
             redmine_link.setEnabled(bool(entry and entry['root_id']))
+            if cancel is not None:
+                cancel.setEnabled(bool(refresh.isEnabled() and entry and entry['state'] == 'queued'))
             if entry is None:
                 details.clear()
                 return
@@ -6025,7 +6034,8 @@ class MainWindow(QMainWindow, Async):
                 if edit.get('due_date'):
                     lines.append('Срок завершения · ' + date_text(edit['due_date']))
             if entry['finished_at']:
-                lines.append('Завершено · ' + date_text(entry['finished_at'], True, self.timezone))
+                label = 'Отменено' if entry['state'] == 'cancelled' else 'Завершено'
+                lines.append(f'{label} · ' + date_text(entry['finished_at'], True, self.timezone))
             if entry['started_at']:
                 lines.append('Последняя попытка · ' + date_text(entry['started_at'], True, self.timezone))
             if entry['state'] == 'queued':
@@ -6052,7 +6062,11 @@ class MainWindow(QMainWindow, Async):
         def load():
             if not refresh.isEnabled():
                 return
+            entry = selected()
+            selected_id = entry['id'] if entry else None
             refresh.setEnabled(False)
+            if cancel is not None:
+                cancel.setEnabled(False)
 
             def loaded(result, error):
                 if sip.isdeleted(panel):
@@ -6063,7 +6077,10 @@ class MainWindow(QMainWindow, Async):
                     return
                 entries[:] = result
                 table.setRowCount(len(entries))
+                selected_row = 0
                 for row, entry in enumerate(entries):
+                    if entry['id'] == selected_id:
+                        selected_row = row
                     state = KRIS_REQUEST_STATES[entry['state']]
                     values = (f'#{entry["id"]}', date_text(entry['created_at'], True, self.timezone),
                               entry['requester'], entry['manager'], entry['project'], f'#{entry["issue_id"]}',
@@ -6071,15 +6088,47 @@ class MainWindow(QMainWindow, Async):
                     for column, value in enumerate(values):
                         table.setItem(row, column, QTableWidgetItem(value))
                 if entries:
-                    table.selectRow(0)
+                    table.selectRow(selected_row)
                     show_details()
                 else:
                     details.setPlainText('Пока нет записей.')
 
             self.work(lambda: queue.history(own=own), loaded)
 
+        def cancel_request():
+            entry = selected()
+            if cancel is None or not cancel.isEnabled() or entry is None:
+                return
+            request_id = entry['id']
+            prompt = f'Отменить заявку КРИС ТИ #{request_id}?'
+            if entry['started_at']:
+                prompt += '\nУже выполненные в Redmine изменения сохранятся.'
+            if QMessageBox.question(panel, 'Отмена заявки', prompt, QMessageBox.Yes | QMessageBox.No,
+                                    QMessageBox.No) != QMessageBox.Yes:
+                return
+            refresh.setEnabled(False)
+            cancel.setEnabled(False)
+            feedback.setText('Отмена заявки…')
+            feedback.show()
+
+            def cancelled(result, error):
+                if sip.isdeleted(panel):
+                    return
+                refresh.setEnabled(True)
+                if error:
+                    feedback.setText(error_text(error))
+                elif result:
+                    feedback.setText(f'Заявка #{request_id} отменена.')
+                else:
+                    feedback.setText(f'Статус заявки #{request_id} изменился. Отмена недоступна.')
+                load()
+
+            self.work(lambda: queue.cancel(request_id), cancelled)
+
         table.itemSelectionChanged.connect(show_details)
         redmine_link.setEnabled(False)
+        if cancel is not None:
+            cancel.setEnabled(False)
         return panel, load
 
     def open_project_kris_creation(self):

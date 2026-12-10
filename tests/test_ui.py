@@ -3502,6 +3502,53 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
         self.assertEqual(selected, manager.profile()['id'])
         self.assertTrue(next(user for user in users if user['id'] == employee)['allowed'])
 
+    def test_employee_cancels_their_waiting_kris_request_from_history(self):
+        from kanban.kris_queue import KrisQueue
+
+        url = 'https://redmine.example.test'
+        self.store.board_action('Разработка / Доска')
+        self.store.set_redmine_settings(url, {})
+        worker = add_active_user(self.store, 'queue-manager', 'Менеджер очереди')
+        self.store.set_role(worker, 'manager')
+        employee = add_active_user(self.store, 'queue-employee', 'Сотрудник очереди')
+        KrisQueue(self.store).configure(worker, [employee])
+        employee_store = Store(self.store.folder, 'queue-employee')
+        queue = KrisQueue(employee_store)
+        rows = [{'point': 1, 'tracker': 'КРИС_КОД_Р', 'component': 'БД ПИВ'}]
+        running = queue.enqueue('Разработка', 41, url, rows, [])
+        manager_queue = KrisQueue(Store(self.store.folder, 'queue-manager'))
+        self.assertEqual(manager_queue.claim(url)['id'], running)
+        waiting = queue.enqueue('Разработка', 42, url, rows, [])
+
+        with patch('kanban.ui.Store', return_value=employee_store):
+            window = MainWindow(str(self.store.folder))
+            self.windows.append(window)
+            window.show()
+            wait_for(lambda: window.store is employee_store and not window.loading)
+
+        def inspect(dialog):
+            table = dialog.findChild(QTableWidget)
+            cancel = next(b for b in dialog.findChildren(QPushButton) if b.text() == 'Отменить заявку')
+            wait_for(lambda: table.rowCount() == 2 and cancel.isEnabled())
+            self.assertEqual(table.item(0, 0).text(), f'#{waiting}')
+            table.selectRow(1)
+            self.assertFalse(cancel.isEnabled())
+            table.selectRow(0)
+            with patch.object(QMessageBox, 'question', side_effect=[QMessageBox.No, QMessageBox.Yes]):
+                cancel.click()
+                self.assertEqual(table.item(0, 6).text(), 'Ожидает менеджера')
+                cancel.click()
+                wait_for(lambda: table.item(0, 6).text() == 'Отменено')
+            self.assertFalse(cancel.isEnabled())
+            details = dialog.findChild(QPlainTextEdit)
+            self.assertIn('Заявка отменена отправителем.', details.toPlainText())
+            return QDialog.Accepted
+
+        with patch.object(QDialog, 'exec_', new=inspect):
+            window.open_kris_request_history()
+        self.assertEqual([(entry['id'], entry['state']) for entry in queue.history(own=True)],
+                         [(waiting, 'cancelled'), (running, 'running')])
+
     def test_employee_sends_kris_plan_to_the_selected_manager_queue(self):
         from types import SimpleNamespace
         from unittest.mock import Mock

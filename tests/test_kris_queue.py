@@ -32,6 +32,29 @@ class KrisQueueTest(unittest.TestCase):
     def enqueue(self):
         return self.employee.enqueue('Проект', 42, self.url, self.rows, self.points)
 
+    def test_only_requester_can_cancel_before_claim_and_submit_again(self):
+        self.admin.configure(self.manager_id, [self.employee_id])
+        request_id = self.enqueue()
+        for other in (self.manager, self.admin):
+            with self.assertRaises(AccessDenied):
+                other.cancel(request_id)
+        self.assertTrue(self.employee.cancel(request_id))
+        self.assertFalse(self.employee.cancel(request_id))
+        self.assertIsNone(self.manager.claim(self.url))
+        cancelled, = self.employee.history(own=True)
+        self.assertEqual(cancelled['state'], 'cancelled')
+        self.assertTrue(cancelled['finished_at'])
+        self.assertEqual(cancelled['message'], 'Заявка отменена отправителем.')
+
+        replacement = self.enqueue()
+        request = self.manager.claim(self.url)
+        self.assertEqual(request['id'], replacement)
+        self.assertFalse(self.employee.cancel(replacement))
+        self.manager.finish(request, 'queued', 'Повтор после ошибки')
+        self.assertTrue(self.employee.cancel(replacement))
+        self.assertIn('Повтор после ошибки', self.employee.history(own=True)[0]['message'])
+        self.assertIsNone(self.manager.claim(self.url))
+
     def test_waiting_history_reports_queue_blocker_and_retry_time(self):
         self.admin.configure(self.manager_id, [self.employee_id])
         first_id = self.admin.enqueue('Проект', 41, self.url, self.rows, self.points)

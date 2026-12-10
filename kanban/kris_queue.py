@@ -289,6 +289,24 @@ class KrisQueue:
 
         self.store.write('kris_queue_result', [request['id'], state, root_id, count], apply)
 
+    def cancel(self, request_id):
+        def apply(c, uid):
+            entry = c.execute('SELECT state, message FROM kris_requests WHERE id=? AND requester_id=?',
+                              (request_id, uid)).fetchone()
+            if entry is None:
+                raise AccessDenied('Доступна отмена только своих заявок.')
+            if entry['state'] != 'queued':
+                return False
+            message = 'Заявка отменена отправителем.'
+            if entry['message']:
+                message += '\nПредыдущая попытка · ' + entry['message']
+            c.execute("""UPDATE kris_requests SET state='cancelled',finished_at=?,message=?
+                         WHERE id=? AND requester_id=? AND state='queued'""",
+                      (now(), message, request_id, uid))
+            return True
+
+        return self.store.write('kris_queue_cancel', [request_id], apply)
+
     def history(self, *, own=False):
         with self.store.connection() as c:
             c.execute('BEGIN')
