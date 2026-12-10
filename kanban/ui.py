@@ -6026,6 +6026,19 @@ class MainWindow(QMainWindow, Async):
                     lines.append('Срок завершения · ' + date_text(edit['due_date']))
             if entry['finished_at']:
                 lines.append('Завершено · ' + date_text(entry['finished_at'], True, self.timezone))
+            if entry['started_at']:
+                lines.append('Последняя попытка · ' + date_text(entry['started_at'], True, self.timezone))
+            if entry['state'] == 'queued':
+                if entry['manager_changed']:
+                    lines.append('Назначенный менеджер больше не выполняет заявки КРИС ТИ.')
+                elif entry['retry_at']:
+                    retry = dt.datetime.fromtimestamp(entry['retry_at'], dt.timezone.utc).isoformat()
+                    lines.append('Следующая попытка возможна после · ' + date_text(retry, True, self.timezone))
+                elif entry['queue_busy']:
+                    other = f" #{entry['blocking_id']}" if entry['blocking_id'] else ''
+                    lines.append(f'Менеджер обрабатывает другую заявку{other}.')
+                elif not entry['started_at']:
+                    lines.append('TeamSync менеджера ещё не зафиксировал начало обработки.')
             if entry['root_id']:
                 label = 'обработано подзадач' if edit else 'новых подзадач'
                 lines.append(f'КРИС_ТИ #{entry["root_id"]} · {label}: {entry["child_count"] or 0}')

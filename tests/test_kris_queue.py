@@ -32,6 +32,28 @@ class KrisQueueTest(unittest.TestCase):
     def enqueue(self):
         return self.employee.enqueue('Проект', 42, self.url, self.rows, self.points)
 
+    def test_waiting_history_reports_queue_blocker_and_retry_time(self):
+        self.admin.configure(self.manager_id, [self.employee_id])
+        first_id = self.admin.enqueue('Проект', 41, self.url, self.rows, self.points)
+        waiting_id = self.enqueue()
+        request = self.manager.claim(self.url)
+        self.assertEqual(request['id'], first_id)
+
+        waiting = self.manager.history()[0]
+        self.assertEqual((waiting['id'], waiting['state'], waiting['blocking_id']),
+                         (waiting_id, 'queued', first_id))
+        own, = self.employee.history(own=True)
+        self.assertTrue(own['queue_busy'])
+        self.assertIsNone(own['blocking_id'])
+        self.assertIsNone(own['started_at'])
+
+        self.manager.finish(request, 'queued', 'Повтор после ошибки')
+        waiting, retrying = self.manager.history()
+        self.assertFalse(waiting['queue_busy'])
+        self.assertGreater(retrying['retry_at'], 0)
+        self.assertIsNotNone(retrying['started_at'])
+        self.assertEqual(retrying['message'], 'Повтор после ошибки')
+
     def test_staff_permissions_manager_selection_and_history(self):
         with self.assertRaisesRegex(ValueError, 'выбрать менеджера'):
             self.enqueue()

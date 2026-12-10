@@ -293,16 +293,35 @@ class KrisQueue:
         with self.store.connection() as c:
             c.execute('BEGIN')
             actor = self.store.actor(c) if own else self.store.require(c, 'sync_integrations')
-            entries = [dict(row) for row in c.execute("""SELECT r.id,r.project,r.issue_id,r.redmine_url,
-                CASE WHEN r.state='running' AND r.lease_until<=? THEN 'interrupted' ELSE r.state END AS state,
+            timestamp = time.time()
+            manager = self.manager_in(c)
+            entries = [dict(row) for row in c.execute("""SELECT r.id,r.project,r.issue_id,r.redmine_url,r.manager_id,
+                CASE WHEN r.state='running' AND r.lease_until<=:now THEN 'interrupted' ELSE r.state END AS state,
                 r.created_at,r.started_at,r.finished_at,r.root_id,r.child_count,r.message,r.operation,
                 CASE WHEN r.operation IN ('manager_edit','admin_edit') THEN r.plan ELSE NULL END AS edit,
+                CASE WHEN r.state='queued' THEN COALESCE(r.edit_next_attempt,r.next_attempt) END AS retry_at,
+                CASE WHEN r.state='queued' AND r.manager_id=:manager THEN (
+                    SELECT active.id FROM kris_requests active
+                    WHERE active.manager_id=r.manager_id AND active.state='running' AND active.lease_until>:now
+                        AND active.plan IS NOT NULL AND active.operation IN ('create','manager_edit')
+                    ORDER BY active.id LIMIT 1
+                ) END AS blocking_id,
                 a.display_name AS requester,b.display_name AS manager
                 FROM kris_requests r JOIN users a ON a.id=r.requester_id JOIN users b ON b.id=r.manager_id
-                WHERE ? IS NULL OR r.requester_id=? ORDER BY r.id DESC""",
-                (time.time(), actor['id'] if own else None, actor['id']))]
+                WHERE :requester IS NULL OR r.requester_id=:requester ORDER BY r.id DESC""",
+                {'now': timestamp, 'requester': actor['id'] if own else None,
+                 'manager': manager['id'] if manager else None})]
         for entry in entries:
             entry['edit'] = json.loads(entry['edit']) if entry['edit'] else None
+            if entry['retry_at'] is not None and not timestamp < entry['retry_at'] < float('inf'):
+                entry['retry_at'] = None
+            entry['manager_changed'] = entry['state'] == 'queued' and (
+                manager is None or entry['manager_id'] != manager['id'])
+            del entry['manager_id']
+            entry['queue_busy'] = entry['blocking_id'] is not None
+            if own:
+                # The employee may see that the queue is occupied, but not another employee's request ID.
+                entry['blocking_id'] = None
         return entries
 
     def apply_manager_edit(self, client, request, plan, base):
