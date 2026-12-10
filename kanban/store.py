@@ -18,7 +18,7 @@ from .redmine import (TI_NUMBER, basis_number, bug_reference_values, issue_label
                       ti_sort_key, uot_cancelled, uot_name_key, validate_url)
 
 
-SCHEMA_VERSION = 18
+SCHEMA_VERSION = 19
 ACTIVITY_INTERVAL_SECONDS = 60
 CHAT_TYPING_SECONDS = 7
 BOARD_TASK_EDITOR = 'task_editor'
@@ -243,6 +243,12 @@ class Store:
                         c.execute("ALTER TABLE kris_requests ADD COLUMN operation TEXT NOT NULL DEFAULT 'create'")
                     c.execute('INSERT OR IGNORE INTO schema_migrations VALUES(18,?)', (now(),))
                     c.execute('PRAGMA user_version=18')
+                if version < 19:
+                    c.execute("""UPDATE kris_requests SET state='cancelled',finished_at=?,message=?
+                                 WHERE operation='admin_edit' AND state='queued'""",
+                              (now(), 'Изменился порядок обработки. Отправьте заявку менеджеру заново.'))
+                    c.execute('INSERT OR IGNORE INTO schema_migrations VALUES(19,?)', (now(),))
+                    c.execute('PRAGMA user_version=19')
                 c.execute("""CREATE TRIGGER IF NOT EXISTS restrict_new_users
                     AFTER INSERT ON users
                     WHEN NEW.restricted=0 AND NEW.role<>'admin' AND EXISTS(SELECT 1 FROM users WHERE role='admin')
@@ -504,8 +510,6 @@ class Store:
                 raise ValueError('Сначала восстановите сотруднику доступ к TeamSync')
             if role == 'admin' and target['role'] != 'admin':
                 c.execute("UPDATE users SET role='manager' WHERE role='admin'")
-                c.execute("""UPDATE kris_requests SET manager_id=? WHERE operation='admin_edit' AND state='queued'""",
-                          (user_id,))
             c.execute('UPDATE users SET role=? WHERE id=?', (role, user_id))
             self.audit_access(c, 'role', [user_id, role])
             return True

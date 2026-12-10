@@ -137,41 +137,45 @@ class KrisQueueTest(unittest.TestCase):
         self.assertIsNone(restarted.claim(self.url))
         self.assertEqual(restarted.history()[0]['state'], 'interrupted')
 
-    def test_only_admin_processes_granted_employee_edits_and_rechecks_project_members(self):
+    def test_only_selected_manager_processes_granted_employee_edits_and_rechecks_project_members(self):
         board = self.admin.store.board_action('Проект / ТИ', column_names=['Проект ТИ'])
         self.admin.store.link_redmine_issue(board, 42, 'ТИ', 'Проект ТИ', 'Проект ТИ')
         progress = {'parent_id': 72, 'subtasks': [{'id': 81}], 'done': 0, 'total': 1}
         self.admin.store.save_kris_progress(board, 42, 1, progress)
         args = (board, 42, 72, (81,), self.url)
         with self.assertRaises(AccessDenied):
-            self.employee.enqueue_admin_edit(*args, 'assign', 29)
+            self.employee.enqueue_manager_edit(*args, 'assign', 29)
         self.admin.configure(self.manager_id, [self.employee_id])
         with self.assertRaises(AccessDenied):
-            self.employee.enqueue_admin_edit(*args, 'assign', 29)
+            self.employee.enqueue_manager_edit(*args, 'assign', 29)
         self.admin.store.set_board_access(board, [self.employee_id], self.admin.store.profile()['id'])
         with self.assertRaises(ValueError):
-            self.employee.enqueue_admin_edit(board, 42, 72, (999,), self.url, 'status', 3)
+            self.employee.enqueue_manager_edit(board, 42, 72, (999,), self.url, 'status', 3)
         with self.assertRaises(ValueError):
-            self.employee.enqueue_admin_edit(*args, 'due', 29)
-        request = self.employee.enqueue_admin_edit(*args, 'assign', 29)
+            self.employee.enqueue_manager_edit(*args, 'due', 29)
+        with self.assertRaisesRegex(ValueError, 'Укажите срок'):
+            self.employee.enqueue_manager_edit(*args, 'status', 2, target_name='Кодирование')
+        request = self.employee.enqueue_manager_edit(*args, 'assign', 29, target_name='Участник')
         self.admin.configure(self.manager_id, [self.employee_id])
-        self.assertIsNone(self.manager.claim(self.url))
+        self.assertIsNone(self.admin.claim(self.url))
         with patch('kanban.kris_queue.redmine.connect') as connect, \
                 patch('kanban.kris_queue.installation.load_redmine_project_id', return_value=49), \
                 patch('kanban.kris_queue.kris_creation.project_members', side_effect=[({}, {}), ({29: {}}, {})]), \
-                patch('kanban.kris_queue.redmine.change_kris_as_admin') as change, \
+                patch('kanban.kris_queue.redmine.change_kris_as_manager') as change, \
                 patch('kanban.kris_queue.redmine.read_kris_children', return_value=progress):
             client = connect.return_value
-            client.user.get.return_value.raw.return_value = {'admin': True}
-            self.admin.process_one(self.url, ('admin-rm', 'local'), '.')
+            self.manager.process_one(self.url, ('manager-rm', 'local'), '.')
             self.assertEqual(self.admin.history()[0]['state'], 'failed')
             change.assert_not_called()
             self.assertEqual(self.admin.history()[0]['id'], request)
-            self.employee.enqueue_admin_edit(*args, 'assign', 29)
-            self.admin.process_one(self.url, ('admin-rm', 'local'), '.')
-            change.assert_called_once_with(client, 42, 81, 72, 49, 'assign', 29)
+            self.employee.enqueue_manager_edit(*args, 'assign', 29, target_name='Участник')
+            self.manager.process_one(self.url, ('manager-rm', 'local'), '.')
+            change.assert_called_once_with(client, 42, 81, 72, 49, 'assign', 29, due_date=None)
         entry = self.employee.history(own=True)[0]
-        self.assertEqual((entry['operation'], entry['state'], entry['child_count']), ('admin_edit', 'done', 1))
+        self.assertEqual((entry['operation'], entry['state'], entry['child_count']), ('manager_edit', 'done', 1))
+        self.assertEqual(entry['edit']['target_name'], 'Участник')
+        self.assertIn('manager-rm', entry['message'])
+        self.assertEqual(entry['manager'], 'Менеджер')
 
     def test_append_queue_uses_existing_parent_and_records_new_group(self):
         board = self.admin.store.board_action('Проект / Интеграция', column_names=['Проект ТИ'])
@@ -223,6 +227,25 @@ class KrisQueueTest(unittest.TestCase):
         queue = KrisQueue(Store(self.admin.store.folder, login))
         entry, = queue.history()
         self.assertEqual((entry['operation'], entry['state'], entry['issue_id']), ('create', 'queued', 42))
+
+    def test_migration_cancels_pending_admin_edits_and_preserves_history(self):
+        uid = self.admin.store.profile()['id']
+        plan = json.dumps({'action': 'status', 'target_id': 2, 'issue_ids': [81]})
+        with self.admin.store.connection() as c:
+            c.executemany("""INSERT INTO kris_requests(requester_id,manager_id,project,issue_id,
+                         redmine_url,plan,state,created_at,operation)
+                         VALUES(?,?,'Проект',42,?,?,?,'2026-12-10',?)""",
+                          ((uid, uid, self.url, plan, 'queued', 'admin_edit'),
+                           (uid, uid, self.url, plan, 'done', 'admin_edit'),
+                           (uid, self.manager_id, self.url, '[]', 'queued', 'create')))
+            c.execute('PRAGMA user_version=18')
+            c.commit()
+        queue = KrisQueue(Store(self.admin.store.folder, self.admin.store.login))
+        creation, completed, cancelled = queue.history()
+        self.assertEqual((creation['state'], completed['state'], cancelled['state']),
+                         ('queued', 'done', 'cancelled'))
+        self.assertEqual(completed['edit'], json.loads(plan))
+        self.assertIn('Отправьте заявку менеджеру заново', cancelled['message'])
 
     def test_retries_saving_the_result_without_resending_to_redmine(self):
         self.admin.configure(self.manager_id, [self.employee_id])

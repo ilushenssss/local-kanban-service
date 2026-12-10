@@ -642,7 +642,7 @@ class RedmineTest(unittest.TestCase):
         self.assertIsNone(child['due_date'])
 
     @unittest.skipUnless(find_spec('redminelib'), 'python-redmine is optional')
-    def test_admin_kris_transitions_allow_either_named_endpoint_and_assignment_only(self):
+    def test_manager_kris_transitions_allow_either_named_endpoint_and_assignment_only(self):
         client = Mock()
         parent = {'project': {'id': 49}, 'custom_fields': [{'name': 'Расположение ТИ', 'value': '#42'}]}
         statuses = [{'id': 1, 'name': 'Новая задача'}, {'id': 2, 'name': 'Кодирование'},
@@ -654,28 +654,35 @@ class RedmineTest(unittest.TestCase):
         def update(_uid, **fields):
             if 'status_id' in fields:
                 issue['status'] = statuses[fields['status_id'] - 1]
+            if 'due_date' in fields:
+                issue['due_date'] = fields['due_date']
             if 'assigned_to_id' in fields:
                 issue['assigned_to'] = {'id': fields['assigned_to_id']}
             return True
 
         client.issue.update.side_effect = update
-        self.assertEqual(redmine.kris_admin_status_choices(client, ['Новая задача']),
+        self.assertEqual(redmine.kris_delegated_status_choices(client, ['Новая задача']),
                          {2: 'Кодирование', 3: 'Согласование', 4: 'На проверке'})
-        self.assertEqual(redmine.kris_admin_status_choices(client, ['Согласование']), {2: 'Кодирование'})
+        self.assertEqual(redmine.kris_delegated_status_choices(client, ['Согласование']), {2: 'Кодирование'})
         args = (client, 42, 81, 80, 49)
-        redmine.change_kris_as_admin(*args, 'status', 3)
+        redmine.change_kris_as_manager(*args, 'status', 3)
         with self.assertRaisesRegex(redmine.RedmineError, 'разрешены только'):
-            redmine.change_kris_as_admin(*args, 'status', 4)
+            redmine.change_kris_as_manager(*args, 'status', 4)
         issue['allowed_statuses'] = []
         with self.assertRaisesRegex(redmine.RedmineError, 'не разрешает'):
-            redmine.change_kris_as_admin(*args, 'status', 2)
+            redmine.change_kris_as_manager(*args, 'status', 2)
         issue['allowed_statuses'] = statuses
-        redmine.change_kris_as_admin(*args, 'status', 2)
-        redmine.change_kris_as_admin(*args, 'assign', 17)
+        with self.assertRaisesRegex(redmine.RedmineError, 'Укажите срок'):
+            redmine.change_kris_as_manager(*args, 'status', 2)
+        redmine.change_kris_as_manager(*args, 'status', 2, due_date='2026-12-20')
+        redmine.change_kris_as_manager(*args, 'status', 2, due_date='2026-12-20')
+        with self.assertRaisesRegex(redmine.RedmineError, 'уже'):
+            redmine.change_kris_as_manager(*args, 'status', 2, due_date='2026-12-21')
+        redmine.change_kris_as_manager(*args, 'assign', 17)
         with self.assertRaisesRegex(redmine.RedmineError, 'Недопустимое'):
-            redmine.change_kris_as_admin(*args, 'due', 17)
+            redmine.change_kris_as_manager(*args, 'due', 17)
         self.assertEqual(client.issue.update.call_args_list, [
-            call(81, status_id=3), call(81, status_id=2), call(81, assigned_to_id=17)])
+            call(81, status_id=3), call(81, status_id=2, due_date='2026-12-20'), call(81, assigned_to_id=17)])
 
     @unittest.skipUnless(find_spec('redminelib'), 'python-redmine is optional')
     def test_kris_combined_edit_does_not_change_status_if_due_date_conflicts(self):

@@ -846,13 +846,17 @@ def kris_transitions(client, data, keywords):
     return current_id, options, from_catalog
 
 
-def kris_status_options(client, issue_id, parent_id, role, *, keywords=None):
+def kris_status_options(client, issue_id, parent_id, role, *, keywords=None, personal_only=False):
     from redminelib.exceptions import AuthError, ForbiddenError, ResourceNotFoundError
 
     try:
         data = client.issue.get(issue_id, include='allowed_statuses').raw()
         require_kris_subtask(client, data, issue_id, parent_id, role, 'Статус')
-        return kris_transitions(client, data, keywords)
+        current, options, from_catalog = kris_transitions(client, data, keywords)
+        if personal_only:
+            source = (data.get('status') or {}).get('name') or ''
+            options = {uid: name for uid, name in options.items() if not is_manager_transition(source, name)}
+        return current, options, from_catalog
     except AuthError:
         raise RedmineAuthError('Сеанс Redmine недействителен. Войдите заново.') from None
     except (ForbiddenError, ResourceNotFoundError):
@@ -867,7 +871,8 @@ def change_kris_status(client, ti_id, issue_id, parent_id, role, expected_status
     change_kris_fields(client, ti_id, issue_id, parent_id, role, status=(expected_status, status_id), keywords=keywords)
 
 
-def change_kris_fields(client, ti_id, issue_id, parent_id, role, *, status=None, due=None, keywords=None):
+def change_kris_fields(client, ti_id, issue_id, parent_id, role, *, status=None, due=None, keywords=None,
+                       personal_only=False):
     from redminelib.exceptions import AuthError, ForbiddenError, ResourceNotFoundError, ValidationError
 
     try:
@@ -883,6 +888,8 @@ def change_kris_fields(client, ti_id, issue_id, parent_id, role, *, status=None,
                 baseline = status_key(expected) if isinstance(expected, str) else expected
                 if actual != baseline or desired_status not in options:
                     raise RedmineError('Статус или допустимые переходы изменились. Выберите статус заново.')
+                if personal_only and is_manager_transition(data['status'].get('name') or '', options[desired_status]):
+                    raise RedmineError('Этот переход выполняется через менеджера КРИС_ТИ.')
                 changes['status_id'] = desired_status
         if due:
             expected, desired_due = due
@@ -918,7 +925,11 @@ KRIS_NEW_STATUS = 'новая задача'
 KRIS_CODING_STATUS = 'кодирование'
 
 
-def kris_admin_status_choices(client, statuses):
+def is_manager_transition(source, target):
+    return status_key(source) == KRIS_NEW_STATUS or status_key(target) == KRIS_CODING_STATUS
+
+
+def kris_delegated_status_choices(client, statuses):
     from redminelib.exceptions import AuthError
 
     allow_all = all(status_key(status) == KRIS_NEW_STATUS for status in statuses)
@@ -933,16 +944,7 @@ def kris_admin_status_choices(client, statuses):
         raise RedmineError('Не удалось получить список статусов из Redmine.') from None
 
 
-def require_redmine_admin(client):
-    try:
-        admin = client.user.get('current').raw().get('admin')
-    except Exception:
-        raise RedmineError('Redmine не подтвердил права администратора.') from None
-    if admin is not True:
-        raise RedmineError('Для очереди изменений нужна учётная запись администратора Redmine.')
-
-
-def change_kris_as_admin(client, ti_id, issue_id, parent_id, project_id, action, target_id):
+def change_kris_as_manager(client, ti_id, issue_id, parent_id, project_id, action, target_id, *, due_date=None):
     from redminelib.exceptions import AuthError, ForbiddenError, ResourceNotFoundError, ValidationError
 
     try:
@@ -951,32 +953,51 @@ def change_kris_as_admin(client, ti_id, issue_id, parent_id, project_id, action,
             raise RedmineError('Связь КРИС_ТИ с этой ТИ или проектом изменилась.')
         issue = (client.issue.get(issue_id, include='allowed_statuses') if action == 'status'
                  else client.issue.get(issue_id)).raw()
-        require_kris_subtask(client, issue, issue_id, parent_id, 'admin', 'Подзадачу')
+        require_kris_subtask(client, issue, issue_id, parent_id, 'manager', 'Подзадачу')
         if (issue.get('project') or {}).get('id') != project_id:
             raise RedmineError('Подзадача больше не относится к проекту КРИС_ТИ.')
+        changes = {}
         if action == 'status':
-            status = status_key((issue.get('status') or {}).get('name') or '')
-            if (issue.get('status') or {}).get('id') == target_id:
-                return
-            _, options, _ = kris_transitions(client, issue, ())
-            if target_id not in options:
-                raise RedmineError('Redmine не разрешает переход в выбранный статус.')
-            if status != KRIS_NEW_STATUS and status_key(options[target_id]) != KRIS_CODING_STATUS:
-                raise RedmineError('Через администратора разрешены только переходы из «Новая задача» или в «Кодирование».')
-            field, value = 'status', target_id
-        elif action == 'assign' and type(target_id) is int and target_id > 0:
-            field, value = 'assigned_to', target_id
+            current = issue.get('status') or {}
+            status = status_key(current.get('name') or '')
+            target_status = status
+            if current.get('id') != target_id:
+                _, options, _ = kris_transitions(client, issue, ())
+                if target_id not in options:
+                    raise RedmineError('Redmine не разрешает переход в выбранный статус.')
+                target_status = status_key(options[target_id])
+                if status != KRIS_NEW_STATUS and target_status != KRIS_CODING_STATUS:
+                    raise RedmineError('Через менеджера разрешены только переходы из «Новая задача» или в «Кодирование».')
+                changes['status_id'] = target_id
+            if target_status == KRIS_CODING_STATUS:
+                if not due_date:
+                    raise RedmineError('Укажите срок завершения для перехода в «Кодирование».')
+                due_date = date.fromisoformat(due_date).isoformat()
+                if 'status_id' in changes:
+                    changes['due_date'] = due_date
+                elif issue.get('due_date') != due_date:
+                    raise RedmineError('Подзадача уже в «Кодировании». Срок можно изменить обычным способом.')
+            elif due_date is not None:
+                raise RedmineError('Срок доступен только при переходе в «Кодирование».')
+            field = 'status'
+        elif action == 'assign' and type(target_id) is int and target_id > 0 and due_date is None:
+            field = 'assigned_to'
+            if (issue.get(field) or {}).get('id') != target_id:
+                changes['assigned_to_id'] = target_id
         else:
             raise RedmineError('Недопустимое изменение подзадачи КРИС_ТИ.')
-        if (issue.get(field) or {}).get('id') == value:
+        if not changes:
             return
-        if (not client.issue.update(issue_id, **{field + '_id': value})
-                or (client.issue.get(issue_id).raw().get(field) or {}).get('id') != value):
+        if not client.issue.update(issue_id, **changes):
             raise RedmineError('Redmine не подтвердил изменение подзадачи.')
+        saved = client.issue.get(issue_id).raw()
+        if (saved.get(field) or {}).get('id') != target_id or (
+                due_date is not None and saved.get('due_date') != due_date):
+            raise RedmineError('Redmine не подтвердил выбранное изменение подзадачи.')
     except AuthError:
         raise RedmineAuthError('Сеанс Redmine недействителен. Войдите заново.') from None
     except (ForbiddenError, ResourceNotFoundError, ValidationError):
-        raise RedmineError('Redmine отклонил изменение подзадачи. Проверьте права администратора и настройки проекта.') from None
+        raise RedmineError('Redmine отклонил изменение подзадачи. Проверьте права менеджера и настройки проекта.') from None
     except RedmineError:
         raise
     except Exception:

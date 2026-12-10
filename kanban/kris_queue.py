@@ -1,5 +1,6 @@
 """Store and execute delegated KRIS TI creation requests."""
 import json
+from datetime import date
 import sqlite3
 import time
 
@@ -64,7 +65,7 @@ class KrisQueue:
                 c.execute("INSERT INTO settings VALUES('kris_manager',?)", (str(manager_id),))
             c.executemany("INSERT INTO settings VALUES(?,'1')", ((f'kris_allowed:{uid}',) for uid in allowed))
             c.execute("""UPDATE kris_requests SET state='cancelled',finished_at=?,message=?
-                WHERE state='queued' AND ((operation='create' AND manager_id IS NOT ?) OR NOT EXISTS(
+                WHERE state='queued' AND ((operation IN ('create','manager_edit') AND manager_id IS NOT ?) OR NOT EXISTS(
                     SELECT 1 FROM users u WHERE u.id=requester_id AND u.restricted=0 AND
                     (u.role IN ('admin','manager') OR EXISTS(
                         SELECT 1 FROM settings s WHERE s.key='kris_allowed:' || u.id))))""",
@@ -150,19 +151,21 @@ class KrisQueue:
 
         return self.store.write('kris_queue_enqueue', [project, issue_id, url, plan], apply)
 
-    def worker_operation(self):
+    def worker_enabled(self):
         with self.store.connection() as c:
             c.execute('BEGIN')
-            return self.worker_operation_in(c, self.store.actor(c))
+            return self.worker_enabled_in(c, self.store.actor(c))
 
-    def worker_operation_in(self, c, actor):
-        if actor['role'] == 'admin':
-            return 'admin_edit'
+    def can_request_edits(self):
+        with self.store.connection() as c:
+            c.execute('BEGIN')
+            return self.allowed_in(c, self.store.actor(c)['id'])
+
+    def worker_enabled_in(self, c, actor):
         manager = self.manager_in(c)
-        if manager is not None and manager['id'] == actor['id']:
-            return 'create'
+        return manager is not None and manager['id'] == actor['id']
 
-    def admin_edit_context_in(self, c, requester_id, board_id, ti_id, parent_id, issue_ids, url):
+    def manager_edit_context_in(self, c, requester_id, board_id, ti_id, parent_id, issue_ids, url):
         requester = c.execute('SELECT role FROM users WHERE id=?', (requester_id,)).fetchone()
         if not self.allowed_in(c, requester_id) or not c.execute(
                 'SELECT 1 FROM boards b WHERE b.id=:board AND b.archived=0 AND (' +
@@ -176,57 +179,64 @@ class KrisQueue:
         name = c.execute('SELECT name FROM boards WHERE id=?', (board_id,)).fetchone()[0]
         return name.partition(' / ')[0], revision
 
-    def enqueue_admin_edit(self, board_id, ti_id, parent_id, issue_ids, url, action, target_id):
+    def enqueue_manager_edit(self, board_id, ti_id, parent_id, issue_ids, url, action, target_id, *,
+                             target_name='', due_date=None):
         issue_ids = list(dict.fromkeys(issue_ids))
         if (not issue_ids or action not in ('status', 'assign')
                 or any(type(uid) is not int or uid <= 0 for uid in (parent_id, target_id, *issue_ids))):
             raise ValueError('Выберите подзадачи и целевое значение.')
-        plan = dict(board_id=board_id, parent_id=parent_id, issue_ids=issue_ids, action=action, target_id=target_id)
+        coding = action == 'status' and redmine.status_key(target_name) == redmine.KRIS_CODING_STATUS
+        if coding and not due_date:
+            raise ValueError('Укажите срок завершения для перехода в «Кодирование».')
+        if due_date is not None:
+            if not coding:
+                raise ValueError('Срок можно задать только при переходе в «Кодирование».')
+            due_date = date.fromisoformat(due_date).isoformat()
+        plan = dict(board_id=board_id, parent_id=parent_id, issue_ids=issue_ids, action=action,
+                    target_id=target_id, target_name=target_name, due_date=due_date)
 
         def apply(c, uid):
-            project, _ = self.admin_edit_context_in(c, uid, board_id, ti_id, parent_id, issue_ids, url)
-            admin = c.execute("SELECT id FROM users WHERE role='admin' AND restricted=0").fetchone()
-            if admin is None:
-                raise ValueError('В TeamSync нет действующего администратора.')
+            project, _ = self.manager_edit_context_in(c, uid, board_id, ti_id, parent_id, issue_ids, url)
+            manager = self.manager_in(c)
+            if manager is None:
+                raise ValueError('Выберите менеджера для выполнения заявок КРИС_ТИ.')
             return c.execute("""INSERT INTO kris_requests(requester_id,manager_id,project,issue_id,
-                redmine_url,plan,state,created_at,operation) VALUES(?,?,?,?,?,?,'queued',?,'admin_edit')""",
-                             (uid, admin['id'], project, ti_id, url, json.dumps(plan), now())).lastrowid
+                redmine_url,plan,state,created_at,operation) VALUES(?,?,?,?,?,?,'queued',?,'manager_edit')""",
+                             (uid, manager['id'], project, ti_id, url, json.dumps(plan, ensure_ascii=False), now())).lastrowid
 
-        return self.store.write('kris_admin_edit_enqueue', [ti_id, url, plan], apply)
+        return self.store.write('kris_manager_edit_enqueue', [ti_id, url, plan], apply)
 
-    def claim(self, url, *, expected_operation=None):
+    def claim(self, url):
         with self.store.connection() as c:
             c.execute('BEGIN')
             actor = self.store.actor(c)
-            operation = self.worker_operation_in(c, actor)
-            if (operation is None or (expected_operation is not None and operation != expected_operation)
-                    or not c.execute("""SELECT 1 FROM kris_requests
-                WHERE plan IS NOT NULL AND manager_id=? AND operation=? AND (state='queued' AND next_attempt<=?
+            if (not self.worker_enabled_in(c, actor) or not c.execute("""SELECT 1 FROM kris_requests
+                WHERE plan IS NOT NULL AND manager_id=? AND operation IN ('create','manager_edit') AND (state='queued' AND next_attempt<=?
                     OR state='running' AND lease_until<=?) LIMIT 1""",
-                                     (actor['id'], operation, time.time(), time.time())).fetchone()):
+                                     (actor['id'], time.time(), time.time())).fetchone()):
                 return None
 
         def apply(c, actor):
             uid = actor['id']
-            if (self.worker_operation_in(c, actor) != operation
+            if (not self.worker_enabled_in(c, actor)
                     or (self.store.redmine_settings_in(c) or {}).get('url') != url):
                 return None
             timestamp = time.time()
             c.execute("""UPDATE kris_requests SET state='interrupted',finished_at=?,message=?
-                WHERE plan IS NOT NULL AND state='running' AND lease_until<=? AND manager_id=? AND operation=?""",
-                      (now(), 'Проверьте Redmine перед повторной отправкой.', timestamp, uid, operation))
+                WHERE plan IS NOT NULL AND state='running' AND lease_until<=? AND manager_id=? AND operation IN ('create','manager_edit')""",
+                      (now(), 'Проверьте Redmine перед повторной отправкой.', timestamp, uid))
             c.execute("""UPDATE kris_requests SET state='cancelled',finished_at=?,message=?
-                WHERE state='queued' AND manager_id=? AND operation=? AND (redmine_url<>? OR NOT EXISTS(
+                WHERE state='queued' AND manager_id=? AND operation IN ('create','manager_edit') AND (redmine_url<>? OR NOT EXISTS(
                     SELECT 1 FROM users u WHERE u.id=requester_id AND u.restricted=0 AND
                     (u.role IN ('admin','manager') OR EXISTS(
                         SELECT 1 FROM settings s WHERE s.key='kris_allowed:' || u.id))))""",
-                      (now(), 'Адрес Redmine изменился или отозвано разрешение.', uid, operation, url))
-            if c.execute("""SELECT 1 FROM kris_requests WHERE manager_id=? AND operation=?
-                         AND state='running' AND plan IS NOT NULL""", (uid, operation)).fetchone():
+                      (now(), 'Адрес Redmine изменился или отозвано разрешение.', uid, url))
+            if c.execute("""SELECT 1 FROM kris_requests WHERE manager_id=? AND operation IN ('create','manager_edit')
+                         AND state='running' AND plan IS NOT NULL""", (uid,)).fetchone():
                 return None
             request = c.execute("""SELECT * FROM kris_requests
-                WHERE manager_id=? AND operation=? AND state='queued' AND next_attempt<=? ORDER BY id LIMIT 1""",
-                                (uid, operation, timestamp)).fetchone()
+                WHERE manager_id=? AND operation IN ('create','manager_edit') AND state='queued' AND next_attempt<=? ORDER BY id LIMIT 1""",
+                                (uid, timestamp)).fetchone()
             if request is None:
                 return None
             lease = timestamp + 3600
@@ -278,28 +288,35 @@ class KrisQueue:
         with self.store.connection() as c:
             c.execute('BEGIN')
             actor = self.store.actor(c) if own else self.store.require(c, 'sync_integrations')
-            return [dict(row) for row in c.execute("""SELECT r.id,r.project,r.issue_id,r.redmine_url,
+            entries = [dict(row) for row in c.execute("""SELECT r.id,r.project,r.issue_id,r.redmine_url,
                 CASE WHEN r.state='running' AND r.lease_until<=? THEN 'interrupted' ELSE r.state END AS state,
                 r.created_at,r.started_at,r.finished_at,r.root_id,r.child_count,r.message,r.operation,
+                CASE WHEN r.operation IN ('manager_edit','admin_edit') THEN r.plan ELSE NULL END AS edit,
                 a.display_name AS requester,b.display_name AS manager
                 FROM kris_requests r JOIN users a ON a.id=r.requester_id JOIN users b ON b.id=r.manager_id
                 WHERE ? IS NULL OR r.requester_id=? ORDER BY r.id DESC""",
                 (time.time(), actor['id'] if own else None, actor['id']))]
+        for entry in entries:
+            entry['edit'] = json.loads(entry['edit']) if entry['edit'] else None
+        return entries
 
-    def apply_admin_edit(self, client, request, plan, base):
+    def apply_manager_edit(self, client, request, plan, base):
         board_id, parent = plan['board_id'], plan['parent_id']
         ti_id, url = request['issue_id'], request['redmine_url']
         issues, action, target = plan['issue_ids'], plan['action'], plan['target_id']
+        due_date = plan.get('due_date')
 
         def recheck(ids):
             with self.store.connection() as c:
                 c.execute('BEGIN')
-                self.store.require(c, 'admin')
+                actor = self.store.actor(c)
+                if not self.worker_enabled_in(c, actor) or actor['id'] != request['manager_id']:
+                    raise AccessDenied('Изменился менеджер КРИС_ТИ.')
                 if not c.execute("""SELECT 1 FROM kris_requests WHERE id=? AND manager_id=?
-                             AND state='running' AND operation='admin_edit' AND lease_until=?""",
+                             AND state='running' AND operation='manager_edit' AND lease_until=?""",
                                  (request['id'], request['manager_id'], request['lease_until'])).fetchone():
                     raise AccessDenied('Заявка больше не выполняется.')
-                return self.admin_edit_context_in(c, request['requester_id'], board_id, ti_id, parent, ids, url)
+                return self.manager_edit_context_in(c, request['requester_id'], board_id, ti_id, parent, ids, url)
 
         project, revision = recheck(issues)
         if project != request['project']:
@@ -314,7 +331,7 @@ class KrisQueue:
             try:
                 if recheck((issue,))[0] != project:
                     raise ValueError('Проект доски изменился.')
-                redmine.change_kris_as_admin(client, ti_id, issue, parent, project_id, action, target)
+                redmine.change_kris_as_manager(client, ti_id, issue, parent, project_id, action, target, due_date=due_date)
             except ValueError as error:
                 errors.append(f'#{issue} · {error}')
                 if isinstance(error, (AccessDenied, redmine.RedmineAuthError)):
@@ -332,13 +349,13 @@ class KrisQueue:
         state = ('partial' if saved else 'failed') if errors else 'done'
         return state, '\n'.join(filter(None, (message, *errors))), parent, len(saved)
 
-    def process_one(self, url, credentials, base, *, expected_operation=None):
+    def process_one(self, url, credentials, base):
         if self.pending_result is not None:
             self.finish(*self.pending_result)
             self.pending_result = None
         if credentials is None:
             return
-        request = self.claim(url, expected_operation=expected_operation)
+        request = self.claim(url)
         if request is None:
             return
 
@@ -349,22 +366,20 @@ class KrisQueue:
 
         try:
             client = redmine.connect(url, *credentials)
-            if request['operation'] == 'admin_edit':
-                redmine.require_redmine_admin(client)
-        except redmine.RedmineError as error:
-            message = str(error) if request['operation'] == 'admin_edit' else 'Менеджеру нужно проверить локальный вход в Redmine.'
-            finish('queued', message)
+        except redmine.RedmineError:
+            finish('queued', 'Менеджеру нужно проверить локальный вход в Redmine.')
             return
-        if request['operation'] == 'admin_edit':
+        if request['operation'] == 'manager_edit':
             try:
-                result = self.apply_admin_edit(client, request, json.loads(request['plan']), base)
+                result = self.apply_manager_edit(client, request, json.loads(request['plan']), base)
             except redmine.RedmineAuthError as error:
                 result = 'interrupted', str(error)
             except (Busy, sqlite3.Error, OSError):
                 result = 'queued', 'Общая база недоступна. Заявка будет обработана позднее.'
             except (ValueError, KeyError, TypeError) as error:
                 result = 'failed', str(error)
-            finish(*result)
+            state, message, *summary = result
+            finish(state, '\n'.join(filter(None, (f'Вход Redmine · {credentials[0]}', message))), *summary)
             return
         try:
             plan = json.loads(request['plan'])
