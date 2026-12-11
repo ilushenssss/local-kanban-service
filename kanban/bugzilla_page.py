@@ -366,12 +366,11 @@ class BugCommentTimeline(QTextBrowser):
 
 
 class TiBugBatchDialog(QDialog):
-    def __init__(self, label, parent, *, editable):
+    def __init__(self, label, parent):
         super().__init__(parent)
         self.setWindowTitle(f'Изменить баги · {label}')
         self.resize(620, 510)
         self.pending = False
-        self.editable = editable
         self.workflow = {}
         layout = QVBoxLayout(self)
         hint = QLabel('Выбранные изменения будут отправлены во все доступные открытые баги из карточки ТИ.')
@@ -457,14 +456,14 @@ class TiBugBatchDialog(QDialog):
         self.comment.setReadOnly(not ready)
         for field in (self.action, self.assignee, self.status_choice, self.resolution):
             field.setEnabled(ready and field.count() > 1)
-        self.change_deadline.setEnabled(ready and self.editable)
+        self.change_deadline.setEnabled(ready)
         self.close_button.setEnabled(not pending)
         self.update_submit()
 
     def update_submit(self):
         comment = self.comment.toPlainText().strip()
         options = self.workflow.get(self.status_choice.currentData(), {})
-        self.deadline.setEnabled(self.ready and self.editable and self.change_deadline.isChecked())
+        self.deadline.setEnabled(self.ready and self.change_deadline.isChecked())
         self.submit.setEnabled(self.ready and bool(self.changes() or comment)
                                and (not options.get('resolutions') or self.resolution.currentData() is not None)
                                and (not options.get('comment_required') or bool(comment)))

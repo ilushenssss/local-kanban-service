@@ -646,7 +646,7 @@ class Store:
                            'redmine_summary'):
             permission = {'redmine_link': 'sync_integrations', 'redmine_unlink': 'archive_task',
                           'redmine_ti_status': 'create_task', 'redmine_ti_approval': 'create_task',
-                          'redmine_ti_bug_links': 'create_task', 'redmine_archive': 'archive_task',
+                          'redmine_archive': 'archive_task',
                           'redmine_summary': 'sync_integrations'}.get(operation, 'read')
             self.require(c, permission, payload[0])
             board = c.execute('SELECT name,personal,archived FROM boards WHERE id=?', (payload[0],)).fetchone()
@@ -718,10 +718,10 @@ class Store:
     def require_bugzilla_comment(self, board_id, config, number):
         self.require_bugzilla_card(board_id, config, number)
 
-    def ti_bug_targets(self, board_id, issue_id, config, *, edit=False):
+    def ti_bug_targets(self, board_id, issue_id, config):
         with self.connection() as c:
             c.execute('BEGIN')
-            self.require(c, 'create_task' if edit else 'read', board_id)
+            self.require(c, 'read', board_id)
             board = c.execute('SELECT name,personal,archived FROM boards WHERE id=?', (board_id,)).fetchone()
             if not board or not self.project_board(board) or self.bugzilla_settings_in(c) != config:
                 raise AccessDenied('Проверьте проектную доску и настройки Bugzilla.')
@@ -731,10 +731,10 @@ class Store:
                 raise AccessDenied('Карточка ТИ недоступна или архивирована.')
             return self.linked_bug_ids([row]) - {''}
 
-    def require_bugzilla_card(self, board_id, config, number, *, edit=False, include_card=False):
+    def require_bugzilla_card(self, board_id, config, number, *, include_card=False):
         with self.connection() as c:
             c.execute('BEGIN')
-            self.require(c, 'create_task' if edit else 'read', board_id)
+            self.require(c, 'read', board_id)
             self.active_board(c, board_id)
             board = c.execute('SELECT name,personal,archived FROM boards WHERE id=?', (board_id,)).fetchone()
             if not self.project_board(board) or self.bugzilla_settings_in(c) != config:
@@ -2429,6 +2429,12 @@ class Store:
             return approvals, revision + 1
 
         return self.write('redmine_ti_approval', [board_id, issue_id, revision, url], apply, request_id)
+
+    def require_ti_bug_link(self, board_id, issue_id):
+        with self.connection() as c:
+            c.execute('BEGIN')
+            self.require(c, 'read', board_id)
+            self.ti_editable_link_in(c, board_id, issue_id)
 
     def save_ti_bug_links(self, board_id, issue_id, revision, bugs, url, request_id):
         def apply(c, uid):

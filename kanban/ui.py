@@ -2901,9 +2901,6 @@ class MainWindow(QMainWindow, Async):
             board_id = self.project_sections_board if self.board_id == self.project_sections_board else None
         return self.store is not None and not self.access_restricted and board_id in self.board_items
 
-    def can_edit_bug(self):
-        return self.can_comment_bug() and getattr(self, 'permissions', {}).get('edit_external', False)
-
     def open_bugzilla_page(self, number):
         if self.access_restricted:
             return
@@ -2954,7 +2951,7 @@ class MainWindow(QMainWindow, Async):
             deadline_zone = self.bugzilla_deadline_zone(store)
             bug = read()
             cached_deadline = card.get(bugzilla.DEADLINE_FIELD)
-            editable = store.catalogs(board_id)['permissions']['edit_external'] and not bugzilla.is_closed(bug)
+            editable = not bugzilla.is_closed(bug)
             if not editable:
                 return bug, (None, None, []), cached_deadline, editable
             try:
@@ -3017,7 +3014,7 @@ class MainWindow(QMainWindow, Async):
             dialog.status.setText('Сохранение в Bugzilla…')
 
             def submit():
-                revision, card = store.require_bugzilla_card(board_id, config, number, edit=True, include_card=True)
+                revision, card = store.require_bugzilla_card(board_id, config, number, include_card=True)
                 current = read()
                 if bugzilla.is_closed(current):
                     raise bugzilla.BugzillaError('Баг закрыт в Bugzilla.')
@@ -3173,7 +3170,7 @@ class MainWindow(QMainWindow, Async):
         if self.can_comment_bug():
             self.open_bugzilla_card(number, focus_comment=True)
 
-    def edit_ti_bugs(self, task, owner, *, editable):
+    def edit_ti_bugs(self, task, owner):
         board_id, issue_id = task['board_id'], task['issue_id']
         if not self.can_comment_bug(board_id) or task['archived']:
             return
@@ -3192,7 +3189,7 @@ class MainWindow(QMainWindow, Async):
         base = self.redmine_config_base()
         label = redmine.issue_label(task['tracker_name'], issue_id, task['kris_progress'],
                                     references=task['issue_references'])
-        dialog = TiBugBatchDialog(label, owner, editable=editable)
+        dialog = TiBugBatchDialog(label, owner)
         bugs = {}
         skipped = []
         deadline_zone = None
@@ -3226,7 +3223,7 @@ class MainWindow(QMainWindow, Async):
                     found[number] = bug
             choices = None, None, []
             workflow = {}
-            if found and editable:
+            if found:
                 try:
                     employees = installation.load_bugzilla_employees(base)
                 except ValueError:
@@ -3259,7 +3256,7 @@ class MainWindow(QMainWindow, Async):
             for account, name in sorted((assignees or {}).items(), key=lambda item: item[1].casefold()):
                 dialog.assignee.addItem(name, account)
             dialog.set_workflow(workflow)
-            if editable and bugs and actions == []:
+            if bugs and actions == []:
                 warnings.append('Для этих багов нет общего дальнейшего действия.')
             warning = ''
             if self.store is store and self.bugzilla_config == config and not self.access_restricted:
@@ -3299,7 +3296,7 @@ class MainWindow(QMainWindow, Async):
                         results.append(f'#{number} · Не отправлено')
                         continue
                     try:
-                        if number not in store.ti_bug_targets(board_id, issue_id, config, edit=bool(fields)):
+                        if number not in store.ti_bug_targets(board_id, issue_id, config):
                             raise AccessDenied('Баг больше не связан с этой ТИ.')
                         current = read(number)
                         if bugzilla.is_closed(current):
@@ -5016,8 +5013,7 @@ class MainWindow(QMainWindow, Async):
             unlinked_entries = QVBoxLayout()
             unlinked_panel.addLayout(unlinked_entries)
             link_bugs_button = None
-            if (not current['archived']
-                    and card_permissions['edit_external'] and source_url is not None):
+            if not current['archived'] and source_url is not None:
                 link_bugs_button = button('Привязать баги', lambda: link_bugs(), unlinked_panel, 'chip')
             alert_buttons = []
             timer = QTimer(dialog)
@@ -5068,7 +5064,7 @@ class MainWindow(QMainWindow, Async):
                 elif (self.can_comment_bug(board_id) and not current['archived']
                       and all(self.bugzilla_config.get(key) for key in ('url', 'domain'))):
                     button('Изменить все баги ТИ…',
-                           lambda: self.edit_ti_bugs(current, dialog, editable=card_permissions['edit_external']),
+                           lambda: self.edit_ti_bugs(current, dialog),
                            linked_entries, 'chip')
                 unlinked = current.get('unlinked_bugs', ())
                 for number in unlinked:
@@ -5830,9 +5826,9 @@ class MainWindow(QMainWindow, Async):
         store, url = self.store, self.redmine_url
 
         def apply(client, rid, _statuses):
-            store.ti_approval_context(board_id, issue_id)
+            store.require_ti_bug_link(board_id, issue_id)
             with store.reserve_redmine_write(f'ti_bug_links:{issue_id}', 'Другой участник уже привязывает баги к этой ТИ.'):
-                current, = store.redmine_tasks(board_id, issue_id=issue_id, include_bug_deadline=True, editable=True)
+                current, = store.redmine_tasks(board_id, issue_id=issue_id, include_bug_deadline=True)
                 available = set(current.get('unlinked_bugs', ()))
                 pending = [number for number in numbers if number in available]
                 if not pending:

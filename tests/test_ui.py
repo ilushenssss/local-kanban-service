@@ -2027,7 +2027,9 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
                          'cf_time_limit': '2026-12-20'}
                 for number in ('42', '43', '44', '99')}
         self.store.save_bugzilla_cards(board, config, {'42': bugs['42'], '99': bugs['99']})
-        with patch('kanban.ui.Store', return_value=self.store):
+        self.grant_all(board)
+        employee = Store(self.store.folder, 'colleague')
+        with patch('kanban.ui.Store', return_value=employee):
             window = MainWindow(str(self.store.folder))
             self.windows.append(window)
             window.show()
@@ -2083,7 +2085,7 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
         fields = {'cf_event_1': 'Кодирование', 'assigned_to': 'anna@example.test', 'status': 'Закрыто',
                   'resolution': 'FIXED', 'cf_time_limit': '2026-12-29'}
         self.assertEqual(send.call_args_list, [
-            call(config['url'], number, fields, comment='Передано в кодирование', login='tester@example.test', password='sample')
+            call(config['url'], number, fields, comment='Передано в кодирование', login='colleague@example.test', password='sample')
             for number in ('42', '43')])
         add_comment.assert_not_called()
         self.assertEqual([request.args[1] for request in read.call_args_list], ['42', '43', '44', '42', '42', '43'])
@@ -2534,25 +2536,35 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
 
         self.store.set_role(reopened.store.profile()['id'], 'employee')
         reopened.refresh()
-        wait_for(lambda: not reopened.loading and not reopened.can_edit_bug())
+        wait_for(lambda: not reopened.loading and not reopened.permissions['edit_external'])
 
-        def comment_as_employee(dialog):
+        def edit_as_employee(dialog):
             wait_for(lambda: not dialog.pending)
             self.assertTrue(dialog.can_comment)
-            self.assertFalse(dialog.ti.isEnabled())
-            self.assertTrue(dialog.save_button.isHidden())
             dialog.comment.setPlainText('Комментарий сотрудника')
             dialog.send_button.click()
             wait_for(lambda: dialog.comment_status.text() == 'Комментарий отправлен.')
-            return QDialog.Rejected
+            self.assertTrue(dialog.ti.isEnabled())
+            dialog.ti.setText('ТИ-124')
+            dialog.save_button.click()
+            wait_for(lambda: not dialog.pending)
+            self.assertIn('сохранён', dialog.status.text())
+            return dialog.result()
 
+        employee_bug = dict(bug, **edited)
         with patch.object(MainWindow, 'show_detail_window', new=inspect_detail_window), \
-             patch.object(QDialog, 'exec_', new=comment_as_employee), \
-             patch('kanban.bugzilla.read_bug_details', return_value=dict(bug, **edited)), \
-             patch('kanban.bugzilla.add_bug_comment', return_value=8) as send:
+             patch.object(QDialog, 'exec_', new=edit_as_employee), \
+             patch('kanban.bugzilla.read_bug_details', side_effect=[
+                 employee_bug, employee_bug, dict(employee_bug, cf_cr_num='ТИ-124')]), \
+             patch('kanban.bugzilla.bug_edit_choices', return_value=choices), \
+             patch('kanban.bugzilla.add_bug_comment', return_value=8) as send, \
+             patch('kanban.bugzilla.update_bug_fields', return_value={}) as save:
             reopened.open_bugzilla_card('42')
         send.assert_called_once_with(url, '42', 'Комментарий сотрудника',
                                      login='colleague@example.test', password='пример-пароля')
+        save.assert_called_once_with(url, '42', {'cf_cr_num': 'ТИ-124'},
+                                     login='colleague@example.test', password='пример-пароля')
+        self.assertEqual(self.store.bugzilla_board_snapshot(board)['cards']['42']['cf_cr_num'], 'ТИ-124')
 
     def test_remembered_integration_passwords_survive_restart_and_can_be_forgotten(self):
         from PyQt5.QtWidgets import QCheckBox
@@ -4634,7 +4646,9 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
         self.store.save_bugzilla_cards(board, config, {str(number): {
             'id': number, 'cf_cr_num': '-0056р9', 'cf_event_1': 'Выпуск редакции ТИ', 'status': 'Открыто',
         } for number in (42, 43, 44)})
-        with patch('kanban.ui.Store', return_value=self.store):
+        self.grant_all(board)
+        employee = Store(self.store.folder, 'colleague')
+        with patch('kanban.ui.Store', return_value=employee):
             window = MainWindow(str(self.store.folder))
             self.windows.append(window)
             window.show()

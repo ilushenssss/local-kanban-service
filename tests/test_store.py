@@ -422,10 +422,9 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(member.board_snapshot(board, {}, 'bugs')[3], snapshot)
         self.s.require_bugzilla_comment(board, config, '42')
         member.require_bugzilla_comment(board, config, '42')
+        self.assertEqual(member.require_bugzilla_card(board, config, '42'), snapshot['revision'])
         with self.assertRaises(AccessDenied):
-            member.require_bugzilla_card(board, config, '42', edit=True)
-        with self.assertRaises(AccessDenied):
-            outsider.require_bugzilla_comment(board, config, '42')
+            outsider.require_bugzilla_card(board, config, '42')
         self.s.set_role(member.profile()['id'], 'manager')
         member.require_bugzilla_comment(board, config, '42')
         with self.assertRaises(AccessDenied):
@@ -440,11 +439,10 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(set(member.bugzilla_board_snapshot(board)['cards']), {'42', '43'})
         self.s.set_board_access(board, [], self.s.profile()['id'])
         self.assertEqual(set(member.bugzilla_board_snapshot(board)['cards']), {'42', '43'})
-        with self.assertRaises(AccessDenied):
-            member.require_bugzilla_card(board, config, '42', edit=True)
+        member.require_bugzilla_card(board, config, '42')
         self.s.set_role(member.profile()['id'], 'employee')
         with self.assertRaises(AccessDenied):
-            member.bugzilla_board_snapshot(board)
+            member.require_bugzilla_card(board, config, '42')
 
     def test_ti_normalizes_bug_references_from_saved_cards(self):
         board = self.s.board_action('Проект / Релиз', column_names=['Проект ТИ'])
@@ -632,13 +630,15 @@ class StoreTest(unittest.TestCase):
         bob = Store(self.s.folder, 'bob')
         with self.assertRaises(AccessDenied):
             bob.ti_bug_targets(board, 49, config)
+        with self.assertRaises(AccessDenied):
+            bob.require_ti_bug_link(board, 49)
         self.s.set_board_access(board, [bob.profile()['id']], self.s.profile()['id'])
         self.assertEqual(bob.ti_bug_targets(board, 49, config), {'42', '43'})
+        bob.require_ti_bug_link(board, 49)
         with self.assertRaises(AccessDenied):
-            bob.ti_bug_targets(board, 49, config, edit=True)
-        self.assertEqual(self.s.ti_bug_targets(board, 49, config, edit=True), {'42', '43'})
+            bob.ti_approval_context(board, 49)
         with self.assertRaises(AccessDenied):
-            self.s.ti_bug_targets(board, 50, config, edit=True)
+            bob.ti_bug_targets(board, 50, config)
 
     def test_ti_open_notification_targets_responsible_people_and_only_fires_on_entry(self):
         project, opened = 'Проект ТИ', 'ТИ открыто'
