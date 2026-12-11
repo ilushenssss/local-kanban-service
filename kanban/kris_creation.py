@@ -237,8 +237,13 @@ def confirm_custom_fields(client, issue_id, data, expected, *, existing=False):
     return data
 
 
-def manual_point_numbers(rows, children, subject, *, after=None):
-    manual = {row['point']: row['description'] for row in rows if row.get('description')}
+def manual_point_numbers(rows, children, subject, *, after=None, request_id=None):
+    if after is None:
+        manual = {row['point']: row['description'] for row in rows if row.get('description')}
+    else:
+        # Match descriptions written by older clients when recovering an existing request.
+        manual = {row['point']: f'{row["component"]}\n\nЗаявка TeamSync #{request_id}.'
+                  if request_id is not None else None for row in rows}
     if not manual:
         return {}
     pattern = re.compile(re.escape(subject) + r' п\.([0-9]+) (?:Док|Код)(?: Вер)?$')
@@ -267,7 +272,8 @@ def manual_point_numbers(rows, children, subject, *, after=None):
     return resolved
 
 
-def _prepare_plan(client, project_id, board_name, issue_id, url, rows, points, *, append_parent=None):
+def _prepare_plan(client, project_id, board_name, issue_id, url, rows, points, *,
+                  append_parent=None, request_id=None, point_numbers=None):
     from redminelib.exceptions import ForbiddenError, ResourceNotFoundError, ValidationError
 
     if not rows:
@@ -357,11 +363,12 @@ def _prepare_plan(client, project_id, board_name, issue_id, url, rows, points, *
                 children.append(data)
                 existing[(data.get('subject'), (data.get('tracker') or {}).get('id'))].append(data['id'])
     after = sum(bool(point['component']) for point in points) if append_parent is not None else None
-    manual_numbers = manual_point_numbers(rows, children, subject, after=after)
+    if point_numbers is None:
+        point_numbers = manual_point_numbers(rows, children, subject, after=after, request_id=request_id)
     tasks = []
     for row in rows:
         tracker, point = row['tracker'], row['point']
-        point = manual_numbers.get(point, point)
+        point = point_numbers.get(point, point)
         title = f'{subject} п.{point} {TITLE_ENDINGS[tracker]}'
         values = {'Приложение': point, 'Редакция ТИ': edition}
         if row['component'] != 'Приложение':
@@ -372,8 +379,6 @@ def _prepare_plan(client, project_id, board_name, issue_id, url, rows, points, *
                        fixed_version_id=version_id, assigned_to_id=assignees[row['name'], row['login']],
                        due_date=today if tracker == 'КРИС_ДОК_Р' else None,
                        custom_fields=[{'id': ids[name], 'value': value} for name, value in values.items()])
-        if description := row.get('description'):
-            payload['description'] = description
         tasks.append((point, tracker, payload))
 
     parent = None
@@ -401,14 +406,16 @@ def _prepare_plan(client, project_id, board_name, issue_id, url, rows, points, *
             task['payload']['status_id'] = status_id
             task['status_name'] = APPROVAL_STATUS
     return dict(project_id=project_id, project_name=project.get('name') or '', version_id=version_id, version_name=version_name,
-                root_id=root_id, root_subject=subject, parent=parent, tasks=planned)
+                root_id=root_id, root_subject=subject, parent=parent, tasks=planned, point_numbers=point_numbers)
 
 
-def review_plan(client, project_id, board_name, issue_id, url, rows, points, *, append_parent=None):
+def review_plan(client, project_id, board_name, issue_id, url, rows, points, *,
+                append_parent=None, request_id=None, point_numbers=None):
     from redminelib.exceptions import AuthError, ForbiddenError, ResourceNotFoundError, ValidationError
 
     try:
-        return _prepare_plan(client, project_id, board_name, issue_id, url, rows, points, append_parent=append_parent)
+        return _prepare_plan(client, project_id, board_name, issue_id, url, rows, points,
+                             append_parent=append_parent, request_id=request_id, point_numbers=point_numbers)
     except AuthError:
         raise redmine.RedmineAuthError('Сеанс Redmine недействителен. Войдите заново.') from None
     except redmine.RedmineError:
@@ -421,7 +428,7 @@ def review_plan(client, project_id, board_name, issue_id, url, rows, points, *, 
         raise redmine.RedmineError('Не удалось получить план задач из Redmine.') from None
 
 
-def create_plan(client, project_id, board_name, issue_id, url, rows, points, *, reviewed, append_parent=None):
+def create_plan(client, project_id, board_name, issue_id, url, rows, points, *, reviewed, **options):
     from redminelib.exceptions import AuthError, ForbiddenError, ResourceNotFoundError, ValidationError
 
     root_id = None
@@ -430,7 +437,7 @@ def create_plan(client, project_id, board_name, issue_id, url, rows, points, *, 
     try:
         if reviewed is None:
             raise redmine.RedmineError('Сначала подтвердите список задач.')
-        current = review_plan(client, project_id, board_name, issue_id, url, rows, points, append_parent=append_parent)
+        current = review_plan(client, project_id, board_name, issue_id, url, rows, points, **options)
         if current != reviewed:
             raise redmine.RedmineError('План изменился в Redmine. Проверьте обновлённый список и подтвердите его заново.')
         root_id = current['root_id']

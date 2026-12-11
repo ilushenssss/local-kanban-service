@@ -298,6 +298,18 @@ class KrisQueue:
                 raise ValueError('Проект доски изменился. Отправьте заявку заново.')
             return context
 
+    def save_point_numbers(self, request, plan, point_numbers):
+        stored_plan = json.dumps(dict(plan, point_numbers=point_numbers), ensure_ascii=False)
+
+        def apply(c, uid):
+            cursor = c.execute("""UPDATE kris_requests SET plan=?
+                WHERE id=? AND manager_id=? AND state='running' AND lease_until=?""",
+                               (stored_plan, request['id'], uid, request['lease_until']))
+            if not cursor.rowcount:
+                raise AccessDenied('Заявка больше не обрабатывается этим сеансом.')
+
+        self.store.write('kris_queue_plan', [request['id'], point_numbers], apply)
+
     def finish(self, request, state, message='', root_id=None, count=None):
         def apply(c, uid):
             retry_at = time.time() + 60 if state == 'queued' else 0
@@ -481,12 +493,15 @@ class KrisQueue:
                 else:
                     options = {}
                     if append_parent is not None:
-                        options['append_parent'] = append_parent
-                        rows = [dict(row, description=f'{row["component"]}\n\nЗаявка TeamSync #{request["id"]}.')
-                                for row in rows]
+                        options.update(append_parent=append_parent, request_id=request['id'])
+                    saved_numbers = plan.get('point_numbers')
+                    if saved_numbers is not None:
+                        options['point_numbers'] = {int(point): number for point, number in saved_numbers.items()}
                     args = (client, project_id, context['board_name'], request['issue_id'], url, rows, points)
                     reviewed = kris_creation.review_plan(*args, **options)
                     self.validate(request, board_id, append_parent=append_parent)
+                    if saved_numbers is None and reviewed.get('point_numbers'):
+                        self.save_point_numbers(request, plan, reviewed['point_numbers'])
                     root_id, count, error = kris_creation.create_plan(*args, reviewed=reviewed, **options)
         except redmine.RedmineAuthError:
             finish('interrupted', 'Сеанс Redmine прерван. Проверьте уже созданные задачи.')

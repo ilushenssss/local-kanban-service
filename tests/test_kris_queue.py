@@ -288,15 +288,20 @@ class KrisQueueTest(unittest.TestCase):
         progress = {'parent_id': 72, 'subtasks': [], 'done': 0, 'total': 2}
         with patch('kanban.kris_queue.redmine.connect') as connect, \
                 patch('kanban.kris_queue.installation.load_redmine_project_id', return_value=49), \
-                patch('kanban.kris_queue.kris_creation.review_plan', return_value={}) as review, \
-                patch('kanban.kris_queue.kris_creation.create_plan', return_value=(72, 2, '')) as create, \
+                patch('kanban.kris_queue.kris_creation.review_plan', return_value={'point_numbers': {1: 3}}) as review, \
+                patch('kanban.kris_queue.kris_creation.create_plan', side_effect=[Busy('База занята'), (72, 2, '')]) as create, \
                 patch('kanban.kris_queue.redmine.read_kris_children', return_value=progress):
             parent = {'custom_fields': [{'name': 'Расположение ТИ', 'value': '#42'}]}
             connect.return_value.issue.get.return_value = SimpleNamespace(raw=lambda: parent)
             self.manager.process_one(self.url, ('manager', 'local-secret'), '.')
-        self.assertEqual(review.call_args.kwargs, {'append_parent': 72})
-        self.assertEqual(create.call_args.kwargs['append_parent'], 72)
-        self.assertTrue(all(f'Заявка TeamSync #{request}.' in row['description'] for row in create.call_args.args[5]))
+            self.assertEqual(review.call_args.kwargs, {'append_parent': 72, 'request_id': request})
+            with self.admin.store.connection() as c:
+                c.execute('UPDATE kris_requests SET next_attempt=0 WHERE id=?', (request,))
+                c.commit()
+            self.manager.process_one(self.url, ('manager', 'local-secret'), '.')
+        self.assertEqual(review.call_args.kwargs, {'append_parent': 72, 'request_id': request, 'point_numbers': {1: 3}})
+        self.assertEqual(create.call_args.kwargs['point_numbers'], {1: 3})
+        self.assertTrue(all('description' not in row for row in create.call_args.args[5]))
         saved = self.admin.store.redmine_tasks(board)[0]['kris_progress']
         self.assertEqual(saved['total'], 2)
         self.assertEqual(self.employee.history(own=True)[0]['state'], 'done')

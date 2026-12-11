@@ -73,13 +73,13 @@ class KrisCreationTest(unittest.TestCase):
         self.records[issue_id] = data
         return SimpleNamespace(id=issue_id, raw=lambda: data)
 
-    def review(self):
+    def review(self, **options):
         return kris_creation.review_plan(self.client, 49, '2.0-218', 42, 'https://redmine.test/redmine',
-                                         self.rows, self.points)
+                                         self.rows, self.points, **options)
 
     def create(self, **options):
         if 'reviewed' not in options:
-            options['reviewed'] = self.review()
+            options['reviewed'] = self.review(**options)
         return kris_creation.create_plan(self.client, 49, '2.0-218', 42, 'https://redmine.test/redmine',
                                          self.rows, self.points, **options)
 
@@ -139,15 +139,13 @@ class KrisCreationTest(unittest.TestCase):
         self.assertEqual([task['point'] for task in reviewed['tasks']], [1] * 3 + [3] * 4)
         root, count, error = self.create(reviewed=reviewed)
         self.assertEqual((count, error), (7, ''))
-        self.assertEqual([record['description'] for record in self.records.values()
-                          if record.get('parent', {}).get('id') == root and ' п.3 ' in record['subject']],
-                         ['Проверить интеграцию'] * 4)
-        self.assertEqual(self.create(), (root, 0, ''))
+        self.assertTrue(all('description' not in call.kwargs for call in self.client.issue.create.call_args_list))
+        self.assertEqual(self.create(point_numbers=reviewed['point_numbers']), (root, 0, ''))
         self.rows = [dict(row, description='Проверить совместимость') for row in manual]
         reviewed = self.review()
         self.assertEqual([task['point'] for task in reviewed['tasks']], [4] * 4)
         self.assertEqual(self.create(reviewed=reviewed), (root, 4, ''))
-        self.assertEqual(self.create(), (root, 0, ''))
+        self.assertEqual(self.create(point_numbers=reviewed['point_numbers']), (root, 0, ''))
 
     def test_appends_complete_groups_to_existing_parent_with_distinct_point_numbers(self):
         root, _, _ = self.create()
@@ -156,15 +154,25 @@ class KrisCreationTest(unittest.TestCase):
             if child.get('parent', {}).get('id') == root:
                 child['subject'] = self.records[root]['subject'] + ' п.' + child['subject'].split(' п.', 1)[1]
         for request_id, template, point in ((7, self.rows[:4], 3), (8, self.rows[4:], 4), (9, self.rows[4:], 5)):
-            rows = [dict(row, point=1, login='#82', description=f'Заявка TeamSync #{request_id}.') for row in template]
+            rows = [dict(row, point=1, login='#82') for row in template]
             args = (self.client, 49, '2.0-218', 42, 'https://redmine.test', rows, self.points)
-            plan = kris_creation.review_plan(*args, append_parent=root)
+            options = dict(append_parent=root, request_id=request_id)
+            plan = kris_creation.review_plan(*args, **options)
             self.assertIsNone(plan['parent'])
             self.assertEqual([task['point'] for task in plan['tasks']], [point] * len(rows))
             self.assertTrue(all(task['payload']['assigned_to_id'] == 82 for task in plan['tasks']))
-            self.assertEqual(kris_creation.create_plan(*args, reviewed=plan, append_parent=root), (root, len(rows), ''))
-            retry = kris_creation.review_plan(*args, append_parent=root)
-            self.assertEqual(kris_creation.create_plan(*args, reviewed=retry, append_parent=root), (root, 0, ''))
+            self.assertEqual(kris_creation.create_plan(*args, reviewed=plan, **options), (root, len(rows), ''))
+            if request_id == 7:
+                children = [record for record in self.records.values() if ' п.3 ' in record.get('subject', '')]
+                for child in children:
+                    child['description'] = f'{rows[0]["component"]}\n\nЗаявка TeamSync #{request_id}.'
+                legacy = kris_creation.review_plan(*args, **options)
+                self.assertEqual(legacy['point_numbers'], plan['point_numbers'])
+                self.assertTrue(all(task['existing_id'] for task in legacy['tasks']))
+            options['point_numbers'] = plan['point_numbers']
+            retry = kris_creation.review_plan(*args, **options)
+            self.assertEqual(kris_creation.create_plan(*args, reviewed=retry, **options), (root, 0, ''))
+        self.assertTrue(all('description' not in call.kwargs for call in self.client.issue.create.call_args_list))
 
     def test_creates_revision_then_its_children_with_project_assignees_and_dependencies(self):
         self.rows[1] = dict(self.rows[1], name='Анна Орлова', login='orlova')
