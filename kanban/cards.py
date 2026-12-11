@@ -1,6 +1,7 @@
 """Compact task cards with semantic badges and optional inline details."""
 import datetime as dt
-from PyQt5.QtCore import Qt, QRect, QRectF, QSize, QPointF, QTimer, pyqtSignal
+from PyQt5.QtCore import (QEasingCurve, QPersistentModelIndex, QPointF, QRect, QRectF, QSize, Qt, QTimer,
+                          QVariantAnimation, pyqtSignal)
 from PyQt5.QtGui import QColor, QFont, QFontMetrics, QPainterPath, QPen, QTextDocument, QDrag
 from PyQt5.QtWidgets import QStyledItemDelegate, QStyle, QApplication, QListWidget, QListWidgetItem
 from .avatars import avatar_image
@@ -27,6 +28,7 @@ REFERENCE_LABEL_HEIGHT = 22
 COMPACT_TI_HEIGHT = 38
 TASK_NUMBER_HEIGHT = 18
 BUG_ALERT_INTERVAL_MS = 650
+CARD_TRANSITION_MS = 180
 
 
 def bug_deadline_text(task):
@@ -154,6 +156,12 @@ class CardDelegate(QStyledItemDelegate):
         return None
 
     def sizeHint(self, option, index):
+        cards = self.parent()
+        if cards.is_animating_card(index):
+            return QSize(cards.animated_card_width, cards.animated_card_height)
+        return self.natural_size(option, index)
+
+    def natural_size(self, option, index):
         task = index.data(Qt.UserRole) or {}
         if task.get('redmine_id'):
             if self.parent().redmine_is_compact(task):
@@ -190,7 +198,7 @@ class CardDelegate(QStyledItemDelegate):
         if not t:
             return super().paint(p, option, index)
         if t.get('redmine_id'):
-            self.paint_redmine(p, option, t)
+            self.paint_redmine(p, option, t, collapsing=self.parent().is_collapsing_card(index))
             return
         p.save()
         p.setRenderHint(p.Antialiasing)
@@ -361,19 +369,19 @@ class CardDelegate(QStyledItemDelegate):
         p.setPen(QPen(QColor(TOKENS['muted']),1.5));p.setBrush(Qt.NoBrush)
         cx,cy=arrow.center().x(),arrow.center().y()
         p.drawPolyline(QPointF(cx-4,cy+(2 if expanded else -2)),QPointF(cx,cy+(-2 if expanded else 2)),QPointF(cx+4,cy+(2 if expanded else -2)))
-        if expanded:
-            top=option.rect.y()+height
+        top = option.rect.y() + height
+        if (expanded or self.parent().is_collapsing_card(index)) and box.bottom() > top + 8:
             p.setPen(QPen(QColor(TOKENS['border']),1));p.drawLine(x,top-4,x+w,top-4)
             details = index.data(DETAILS_ROLE)
             doc = details_document(details or dict(t, description='Загрузка подробностей…'), w)
             doc.setDefaultStyleSheet('body { color: '+TOKENS['text']+'; }')
             p.translate(x,top+4)
             context=doc.documentLayout().PaintContext();context.palette.setColor(context.palette.Text,QColor(TOKENS['text']))
-            p.setClipRect(QRectF(0,0,w,box.bottom()-top-8));doc.documentLayout().draw(p,context)
+            p.setClipRect(QRectF(0,0,w,box.bottom()-top-8), Qt.IntersectClip);doc.documentLayout().draw(p,context)
         p.restore()
 
 
-    def paint_redmine(self, painter, option, task):
+    def paint_redmine(self, painter, option, task, *, collapsing=False):
         painter.save()
         painter.setRenderHint(painter.Antialiasing)
         card = option.rect.adjusted(2, 2, -2, -5)
@@ -450,7 +458,7 @@ class CardDelegate(QStyledItemDelegate):
             direction = 1 if compact else -1
             painter.drawPolyline(QPointF(cx-4, cy-2*direction), QPointF(cx, cy+2*direction),
                                  QPointF(cx+4, cy-2*direction))
-        if compact:
+        if compact and not collapsing:
             deadline = kris_coding_deadline(progress)
             deadline_width = coding_width(deadline, max(0, width-control_width)//2) if deadline else 0
             text(task['title'], x, y-2, width-control_width-deadline_width-(4 if deadline_width else 0),
@@ -552,6 +560,16 @@ class Cards(QListWidget):
         self.column_id = column_id
         self.expanded_ids = expanded_ids if expanded_ids is not None else set()
         self.expanded_ti_ids = expanded_ti_ids
+        self.animated_card = QPersistentModelIndex()
+        self.animated_card_width = 0
+        self.animated_card_height = 0
+        self.collapsing_card = False
+        self.card_stack_without_animation = 0
+        self.card_transition = QVariantAnimation(self)
+        self.card_transition.setDuration(CARD_TRANSITION_MS)
+        self.card_transition.setEasingCurve(QEasingCurve.InOutCubic)
+        self.card_transition.valueChanged.connect(self.resize_animated_card)
+        self.card_transition.finished.connect(self.finish_card_transition)
         self.bug_alert_phase = True
         self.bug_alert_timer = QTimer(self)
         self.bug_alert_timer.setInterval(BUG_ALERT_INTERVAL_MS)
@@ -570,15 +588,67 @@ class Cards(QListWidget):
         self.setMinimumWidth(220)
         self.setAccessibleName('Задачи колонки')
         self.setFixedHeight(40)
-    def update_card_height(self):
+    def card_stack_height(self):
         option = self.viewOptions()
-        height = sum(self.itemDelegate().sizeHint(option, self.model().index(i, 0)).height() + self.spacing()*2
-                     for i in range(self.count())) + 8
+        return sum(self.itemDelegate().sizeHint(option, self.model().index(i, 0)).height() + self.spacing()*2
+                   for i in range(self.count())) + 8
+
+    def update_card_height(self):
+        height = self.card_stack_height()
+        if self.animated_card.isValid():
+            self.card_stack_without_animation = height - self.animated_card_height
         self.setFixedHeight(min(650, max(40, height)))
+
+    def is_animating_card(self, index):
+        return self.animated_card.isValid() and self.animated_card == index
+
+    def is_collapsing_card(self, index):
+        return self.collapsing_card and self.is_animating_card(index)
+
+    def stop_card_transition(self):
+        self.card_transition.stop()
+        self.animated_card = QPersistentModelIndex()
+        self.collapsing_card = False
+
+    def finish_card_transition(self):
+        self.stop_card_transition()
+        self.relayout_card_transition(self.card_stack_height())
+
+    def relayout_card_transition(self, height):
+        bar = self.verticalScrollBar()
+        position = bar.value()
+        self.setFixedHeight(min(650, max(40, height)))
+        self.doItemsLayout()
+        bar.setValue(position)
+        self.viewport().update()
+
+    def resize_animated_card(self, height):
+        if not self.animated_card.isValid():
+            return
+        self.animated_card_height = int(height)
+        self.relayout_card_transition(self.card_stack_without_animation + self.animated_card_height)
+
+    def animate_card_height(self, item, start):
+        self.stop_card_transition()
+        index = self.indexFromItem(item)
+        target = self.itemDelegate().natural_size(self.viewOptions(), index)
+        end = target.height()
+        if not self.isVisible() or start <= 0 or start == end:
+            self.finish_card_transition()
+            return
+        self.card_stack_without_animation = self.card_stack_height() - end
+        self.card_transition.setStartValue(start)
+        self.card_transition.setEndValue(end)
+        self.animated_card_width = target.width()
+        self.animated_card = QPersistentModelIndex(index)
+        self.collapsing_card = start > end
+        self.resize_animated_card(start)
+        self.card_transition.start()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
         if self.count() and event.size().width() != event.oldSize().width():
+            self.stop_card_transition()
             self.doItemsLayout()
             self.update_card_height()
 
@@ -589,6 +659,8 @@ class Cards(QListWidget):
     def hideEvent(self, event):
         self.bug_alert_timer.stop()
         self.bug_alert_phase = True
+        if self.animated_card.isValid():
+            self.finish_card_transition()
         super().hideEvent(event)
 
     def update_bug_alerts(self):
@@ -613,6 +685,7 @@ class Cards(QListWidget):
 
     def toggle_details(self, item):
         task = item.data(Qt.UserRole)
+        start = self.visualItemRect(item).height()
         if task.get('redmine_id'):
             if not self.redmine_can_collapse(task):
                 self.itemClicked.emit(item)
@@ -623,9 +696,7 @@ class Cards(QListWidget):
             else:
                 self.expanded_ti_ids.add(key)
             set_card_notice(item, item.data(TASK_NOTICE_ROLE) or 0)
-            self.doItemsLayout()
-            self.update_card_height()
-            self.scrollToItem(item)
+            self.animate_card_height(item, start)
             self.update_bug_alerts()
             self.viewport().update()
             return
@@ -642,9 +713,7 @@ class Cards(QListWidget):
             details = item.data(DETAILS_ROLE)
             if details and details.get('details_error'):
                 item.setData(DETAILS_ROLE, None)
-        self.doItemsLayout()
-        self.update_card_height()
-        self.viewport().update()
+        self.animate_card_height(item, start)
 
     def mouseReleaseEvent(self, event):
         item = self.itemAt(event.pos())
@@ -866,6 +935,7 @@ def update_cards(lists, tasks_by_column, counts, expanded_ids):
             cards.clearSelection()
         cards.blockSignals(False)
         if key in dirty:
+            cards.stop_card_transition()
             cards.doItemsLayout()
             cards.update_card_height()
             cards.update_bug_alerts()

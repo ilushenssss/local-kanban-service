@@ -12,6 +12,7 @@ import uuid
 from functools import partial
 from PyQt5 import sip
 from PyQt5.QtCore import Qt, QTimer, QObject, QRunnable, QThreadPool, pyqtSignal, pyqtSlot, QUrl, QDate, QPoint, QSize, QEvent, QElapsedTimer, QTimeZone, QSignalBlocker, QSaveFile, QIODevice, QStandardPaths
+from PyQt5.QtCore import QAbstractAnimation, QEasingCurve, QPropertyAnimation
 from PyQt5.QtGui import QDesktopServices, QDrag, QIcon, QPixmap
 from PyQt5.QtWidgets import (QApplication, QMainWindow, QWidget, QHBoxLayout, QVBoxLayout, QBoxLayout,
     QListWidget, QListWidgetItem, QPushButton, QLabel, QLineEdit, QTextEdit, QTextBrowser, QPlainTextEdit, QComboBox,
@@ -1566,6 +1567,7 @@ class MainWindow(QMainWindow, Async):
     sppi_card_saved = pyqtSignal(int)
     auto_refresh_started = pyqtSignal()
     bugzilla_progress = pyqtSignal(str)
+    redmine_progress = pyqtSignal(str)
 
     def __init__(self, folder, redmine_url='', redmine_statuses=None, installation_base=None):
         super().__init__()
@@ -2133,7 +2135,22 @@ class MainWindow(QMainWindow, Async):
 
         dialog.finished.connect(closed)
         dialog.setWindowModality(Qt.NonModal)
+        if key[0] in ('ti', 'identification', 'bug', 'uot'):
+            self.show_card_window(dialog)
+        else:
+            dialog.show()
+
+    @staticmethod
+    def show_card_window(dialog):
+        animation = QPropertyAnimation(dialog, b'windowOpacity', dialog)
+        animation.setObjectName('CardOpeningAnimation')
+        animation.setDuration(160)
+        animation.setStartValue(0.55)
+        animation.setEndValue(1.0)
+        animation.setEasingCurve(QEasingCurve.OutCubic)
+        dialog.setWindowOpacity(animation.startValue())
         dialog.show()
+        animation.start(QAbstractAnimation.DeleteWhenStopped)
 
     def work_with_loading(self, fn, callback, message, *, owner=None, progress=None):
         target = self if owner is None or sip.isdeleted(owner) else owner
@@ -2840,6 +2857,8 @@ class MainWindow(QMainWindow, Async):
         def page_received(checked, matched):
             progress(f'Проверено в Bugzilla: {checked} · Подходят для доски: {matched}')
 
+        if progress is not None:
+            progress(f'Поиск продукта и версий в Bugzilla · {project} / {board}')
         cards = bugzilla.search_board_bugs(config['url'], project, board, employees, login=login, password=password,
                                           summary=summary, deadline_zone=deadline_zone, linked_details=linked_details,
                                           progress=page_received if progress is not None else None)
@@ -4649,14 +4668,14 @@ class MainWindow(QMainWindow, Async):
                     data = current.data(Qt.UserRole)
                     if (data['id'], data['version']) != key or not current.data(EXPANDED_ROLE):
                         continue
+                    start = cards.visualItemRect(current).height()
                     if error:
                         current.setData(DETAILS_ROLE, dict(data, details_error=True, description='Подробности недоступны: ' + error_text(error)))
                     elif details['version'] == key[1]:
                         current.setData(DETAILS_ROLE, dict(data, **details))
                     else:
                         self.refresh()
-                    cards.doItemsLayout()
-                    cards.update_card_height()
+                    cards.animate_card_height(current, start)
         self.work(lambda: self.store.card_details(task['id']), done)
 
     def update_catalog_filters(self, catalogs):
@@ -4736,7 +4755,7 @@ class MainWindow(QMainWindow, Async):
         self.dialogs.add(d)
         d.changed.connect(self.refresh)
         d.destroyed.connect(lambda: self.dialogs.discard(d))
-        d.show()
+        self.show_card_window(d)
 
     def open_identification_card(self, card, *, board_id=None):
         if self.access_restricted:
@@ -6712,6 +6731,7 @@ class MainWindow(QMainWindow, Async):
             if client is None:
                 login, password = credentials
                 try:
+                    self.redmine_progress.emit('Подключение к Redmine…')
                     client = redmine.connect(url, login, password)
                     if remember:
                         saved = epoch, url, login, password
@@ -6720,6 +6740,7 @@ class MainWindow(QMainWindow, Async):
                     raise
                 finally:
                     credentials = None
+                self.redmine_progress.emit(busy_message)
             data = None
             try:
                 outcome = operation(client, rid, statuses)
@@ -6741,7 +6762,8 @@ class MainWindow(QMainWindow, Async):
                 completed(result['redmine_data'], '\n'.join(result['redmine_errors']))
 
         self.mutate(apply, success, busy_message=busy_message, completed=done if completed is not None else None,
-                    refresh_board=refresh_board, show_loading=True, loading_owner=owner)
+                    refresh_board=refresh_board, show_loading=True, loading_owner=owner,
+                    loading_progress=self.redmine_progress)
         return True
 
     def redmine_project_id(self, project):
@@ -6916,7 +6938,9 @@ class MainWindow(QMainWindow, Async):
             def update(client, rid, _statuses):
                 nonlocal tasks
                 if tasks is None:
+                    self.redmine_progress.emit(f'Загрузка задач УОТ · {project["name"]}')
                     tasks = redmine.read_uot_issues(client, project['id'])
+                self.redmine_progress.emit(f'Сохранение задач УОТ · Получено: {len(tasks)}')
                 skipped = store.save_uot_tasks(project, updated, url, tasks, rid)
                 return [f'Задачи УОТ обновлены. Пропущено без однозначного исполнителя: {skipped}.'] if skipped else []
 
@@ -6995,11 +7019,13 @@ class MainWindow(QMainWindow, Async):
             project = self.store.redmine_basis_project(board_id)
             if not project:
                 raise ValueError('Укажите проект поиска оснований в настройках доски.')
+            self.redmine_progress.emit(f'Загрузка ИД из Redmine · {project}')
             cards = redmine.read_identification_cards(client, self.redmine_project_id(project))
+            self.redmine_progress.emit(f'Сохранение карточек ИД · Получено: {len(cards)}')
             self.store.save_identification_cards(board_id, project, cards, rid)
             return []
 
-        self.redmine_operation(update, 'Карточки ИД обновлены')
+        self.redmine_operation(update, 'Карточки ИД обновлены', busy_message='Загрузка карточек ИД…')
 
     def refresh_identification_card(self, previous):
         board_id = self.board_id
@@ -7293,6 +7319,8 @@ class MainWindow(QMainWindow, Async):
         sppi_project = store.redmine_sppi_project(board_id)
         if not sppi_project:
             raise ValueError('Укажите проект СППИ в настройках.')
+        if publish:
+            self.redmine_progress.emit(f'Поиск задач СППИ · {sppi_project}')
         employees = installation.load_redmine_employees(self.redmine_config_base())
         source_id = self.redmine_project_id(sppi_project)
         linked = {task['issue_id']: task for task in store.redmine_tasks(board_id, include_archived=True)}
@@ -7315,6 +7343,8 @@ class MainWindow(QMainWindow, Async):
                 return
             if issue is None:
                 return
+            if publish:
+                self.redmine_progress.emit(f'Обработка ТИ #{issue_id} · Проверено: {len(attempted)}')
             updates, warnings = self.prepare_ti_updates(
                 client, board_id, project, statuses, linked, [(issue_id, issue)],
                 columns=columns, parent_status=parent_status, kris_options={'cache': kris_cache},
@@ -7340,6 +7370,8 @@ class MainWindow(QMainWindow, Async):
         except redmine.RedmineError as error:
             errors.append(str(error))
         else:
+            if publish:
+                self.redmine_progress.emit(f'Сохранение сводки СППИ · Проверено: {len(attempted)}')
             store.save_redmine_summary(board_id, f'{project} / {board_name}', sppi_project, summary,
                                        expected_url=redmine_url)
         for issue_id, task in linked.items():
@@ -7384,13 +7416,15 @@ class MainWindow(QMainWindow, Async):
         if not task.get('archived') and task['board_id'] == self.board_id == self.project_sections_board:
             self.sync_project_ti(task['redmine_id'])
 
-    def read_linked_ti_updates(self, store, client, board_id, project, statuses, issue_id=None):
+    def read_linked_ti_updates(self, store, client, board_id, project, statuses, issue_id=None, *, progress=None):
         issues, errors = [], []
         linked = {task['issue_id']: task for task in store.redmine_tasks(board_id, issue_id=issue_id)}
         if issue_id is not None and not linked:
             return [], ['Карточка ТИ уже убрана с доски.']
         responsible_cache = {}
-        for linked_id in linked:
+        for index, linked_id in enumerate(linked, 1):
+            if progress is not None:
+                progress(f'Загрузка ТИ #{linked_id} из Redmine · {index} из {len(linked)}')
             try:
                 issue = redmine.read_issue(client, linked_id, responsible_cache=responsible_cache)
             except redmine.RedmineAuthError:
@@ -7401,6 +7435,8 @@ class MainWindow(QMainWindow, Async):
             issues.append((linked_id, issue))
         if not issues:
             return [], errors
+        if progress is not None:
+            progress(f'Загрузка КРИС ТИ и оснований · Карточек ТИ: {len(issues)}')
         columns = {column['id']: column['name'] for column in store.columns(board_id)}
         updates, warnings = self.prepare_ti_updates(client, board_id, project, statuses, linked, issues,
                                                     columns=columns, store=store)
@@ -7418,9 +7454,11 @@ class MainWindow(QMainWindow, Async):
             nonlocal snapshot
             if snapshot is None:
                 self.sppi_progress.emit(board_id, '')
-                snapshot = self.read_linked_ti_updates(self.store, client, board_id, project, statuses, issue_id)
+                snapshot = self.read_linked_ti_updates(self.store, client, board_id, project, statuses, issue_id,
+                                                       progress=self.redmine_progress.emit)
             updates, errors = snapshot
             if updates:
+                self.redmine_progress.emit(f'Сохранение на доске · Карточек ТИ: {len(updates)}')
                 return errors + self.store.update_redmine_tasks(board_id, updates, request_id=rid)
             return errors
 
@@ -7447,7 +7485,9 @@ class MainWindow(QMainWindow, Async):
         def add(client, rid, statuses):
             nonlocal snapshot
             if snapshot is None:
+                self.redmine_progress.emit(f'Загрузка ТИ #{issue_id} из Redmine')
                 issue = redmine.read_issue(client, issue_id)
+                self.redmine_progress.emit(f'Загрузка КРИС ТИ и оснований · ТИ #{issue_id}')
                 progress, warnings = self.read_project_kris_progress(client, [issue_id], project)
                 basis_project, basis_statuses, basis_warnings = self.read_project_basis_statuses(client, board_id, [issue])
                 references = redmine.with_basis_statuses(issue['issue_references'], basis_project, basis_statuses)
@@ -7455,6 +7495,7 @@ class MainWindow(QMainWindow, Async):
             issue, progress, references, warnings = snapshot
             columns = [entry['name'] for entry in self.store.columns(board_id)]
             target = redmine.ti_column_name(issue['status'], statuses, columns)
+            self.redmine_progress.emit(f'Добавление ТИ #{issue_id} на доску')
             self.store.link_redmine_issue(board_id, issue_id, issue['title'], issue['status'], target, rid,
                                           tracker_name=issue['tracker_name'], approvals=issue['approvals'],
                                           issue_references=references, kris_progress=progress)
@@ -7477,7 +7518,7 @@ class MainWindow(QMainWindow, Async):
         self.open_task({'board_id': self.board_id, 'column_id': self.columns_data[0]['id']})
 
     def mutate(self, fn, success='Сохранено', retry=False, *, busy_message='Сохранение…', completed=None,
-               refresh_board=True, show_loading=False, loading_owner=None):
+               refresh_board=True, show_loading=False, loading_owner=None, loading_progress=None):
         if self.pending_action and not retry:
             self.status.setText('Результат прошлой записи неизвестен. Нажмите «Повторить запись»; новая операция пока недоступна.')
             return
@@ -7485,7 +7526,8 @@ class MainWindow(QMainWindow, Async):
             self.status.setText('Дождитесь текущей операции')
             return
         if not retry:
-            self.pending_action = (fn, success, uuid.uuid4().hex, completed, refresh_board, show_loading, busy_message)
+            self.pending_action = (fn, success, uuid.uuid4().hex, completed, refresh_board, show_loading, busy_message,
+                                   loading_progress)
         rid = self.pending_action[2]
         self.generation += 1
         self.mutating = True
@@ -7543,15 +7585,15 @@ class MainWindow(QMainWindow, Async):
                     self.load_project_summary()
             self.update_board_controls()
         if show_loading:
-            self.work_with_loading(lambda: fn(rid), done, busy_message, owner=loading_owner)
+            self.work_with_loading(lambda: fn(rid), done, busy_message, owner=loading_owner, progress=loading_progress)
         else:
             self.work(lambda: fn(rid), done)
 
     def retry_mutation(self):
         if self.pending_action:
-            fn, success, _, completed, refresh_board, show_loading, busy_message = self.pending_action
+            fn, success, _, completed, refresh_board, show_loading, busy_message, progress = self.pending_action
             self.mutate(fn, success, retry=True, completed=completed, refresh_board=refresh_board,
-                        show_loading=show_loading, busy_message=busy_message)
+                        show_loading=show_loading, busy_message=busy_message, loading_progress=progress)
         else:
             self.status.setText('Нет незавершённой записи')
 

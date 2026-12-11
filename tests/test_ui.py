@@ -83,6 +83,7 @@ def inspect_detail_window(window, key, dialog, show=MainWindow.show_detail_windo
 
 class UITest(unittest.TestCase):
     def test_ti_cards_keep_their_board_and_can_stay_open_with_chats(self):
+        from PyQt5.QtCore import QPropertyAnimation
         from PyQt5.QtWidgets import QComboBox
 
         first = self.store.board_action('Проект 1 / Доска', column_names=['Проект ТИ', 'ТИ открыто'])
@@ -104,6 +105,10 @@ class UITest(unittest.TestCase):
         card = window.detail_windows[first_key]
         self.assertEqual(card.windowModality(), Qt.NonModal)
         self.assertIsNone(APP.activeModalWidget())
+        opening = card.findChild(QPropertyAnimation, 'CardOpeningAnimation')
+        self.assertIsNotNone(opening)
+        self.assertLess(opening.startValue(), opening.endValue())
+        wait_for(lambda: card.windowOpacity() == 1.0)
 
         node = window.board_items[second]
         window.board_tree.scrollToItem(node)
@@ -4248,8 +4253,20 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
         wait_for(lambda: not member.loading and member.card_lists[1].count() == 1)
         self.assertEqual(member.card_lists[0].count(), 0)
         item = member.card_lists[1].item(0)
-        self.assertTrue(member.card_lists[1].redmine_is_compact(item.data(Qt.UserRole)))
-        member.card_lists[1].toggle_details(item)
+        cards = member.card_lists[1]
+        self.assertTrue(cards.redmine_is_compact(item.data(Qt.UserRole)))
+        compact_height = cards.visualItemRect(item).height()
+        cards.toggle_details(item)
+        self.assertTrue(cards.animated_card.isValid())
+        wait_for(lambda: not cards.animated_card.isValid())
+        expanded_height = cards.visualItemRect(item).height()
+        self.assertGreater(expanded_height, compact_height)
+        cards.toggle_details(item)
+        wait_for(lambda: compact_height < cards.visualItemRect(item).height() < expanded_height)
+        wait_for(lambda: not cards.animated_card.isValid())
+        self.assertEqual(cards.visualItemRect(item).height(), compact_height)
+        cards.toggle_details(item)
+        wait_for(lambda: not cards.animated_card.isValid())
         self.assertIn('Открытая ТИ', item.text())
         self.assertIn('Основание —', item.text())
         self.assertIn('Баги: 61428', item.toolTip())
@@ -4301,7 +4318,8 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
                 dialog.hide()
             return QDialog.Accepted
 
-        with patch.object(QDialog, 'exec_', new=read_dialog):
+        with patch.object(MainWindow, 'show_detail_window', new=inspect_detail_window), \
+                patch.object(QDialog, 'exec_', new=read_dialog):
             member.open_task(item.data(Qt.UserRole))
             wait_for(lambda: bool(dialog_tables))
         expected_rows = [[row['title'], row['assignee'] or 'Не назначена', row['status']] for row in subtasks]
@@ -4332,6 +4350,7 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
             button = CardDelegate.ti_disclosure_rect(cards.visualItemRect(item)).center()
             QTest.mouseClick(cards.viewport(), Qt.LeftButton, pos=button)
             open_task.assert_not_called()
+            wait_for(lambda: not cards.animated_card.isValid())
             self.assertLess(cards.visualItemRect(item).height(), full_height)
             self.assertIn('Кодирование до 04.02', item.toolTip())
             self.assertIn('Лист проверки оформлен? Да', item.toolTip())
@@ -4349,6 +4368,7 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
             QTest.keyClick(cards, Qt.Key_Return)
             open_task.assert_called_once()
             QTest.keyClick(cards, Qt.Key_Space)
+            wait_for(lambda: not cards.animated_card.isValid())
             self.assertEqual(cards.visualItemRect(item).height(), full_height)
             self.assertIn('Баги', item.toolTip())
 
@@ -4538,6 +4558,8 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
                 wait_for(lambda: getattr(window.sppi_log_lines[-1], 'full_text', '') == scan_lines[-1])
                 wait_for(lambda: window.card_lists[0].count() == 2)
                 self.assertTrue(window.mutating)
+                self.assertIn('Обработка ТИ #119', window.loading_overlay.accessibleName())
+                self.assertTrue(window.loading_overlay.timer.isActive())
                 self.assertTrue(window.sppi_log.isVisible())
                 self.assertEqual([line.full_text for line in window.sppi_log_lines], scan_lines[-4:])
                 self.assertIn('Ответственный', window.sppi_log_lines[-1].text())
@@ -6394,7 +6416,7 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
         self.assertEqual(task['checklist'], [{'text': 'Первый пункт', 'done': 1}, {'text': 'Второй пункт', 'done': 0}])
 
     def test_card_disclosure_preserves_data_and_survives_refresh(self):
-        from kanban.cards import CardDelegate, EXPANDED_ROLE
+        from kanban.cards import CardDelegate, DETAILS_ROLE, EXPANDED_ROLE
         w = MainWindow(str(self.store.folder))
         self.windows.append(w)
         w.show()
@@ -6408,6 +6430,7 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
         arrow = CardDelegate.disclosure_rect(rect, rect.height())
         QTest.mouseClick(cards.viewport(), Qt.LeftButton, pos=arrow.center())
         self.assertTrue(item.data(EXPANDED_ROLE))
+        wait_for(lambda: bool(item.data(DETAILS_ROLE)) and not cards.animated_card.isValid())
         self.assertGreater(cards.height(), height)
         self.assertFalse(w.dialogs)
         cards.grab().save(str(Path(__file__).resolve().parent.parent / 'docs/screenshots/card-expanded.png'))
@@ -6421,6 +6444,9 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
         cards.setCurrentItem(item)
         QTest.keyClick(cards, Qt.Key_Space)
         self.assertFalse(item.data(EXPANDED_ROLE))
+        self.assertTrue(cards.animated_card.isValid())
+        wait_for(lambda: not cards.animated_card.isValid())
+        self.assertEqual(cards.height(), height)
         self.assertFalse(w.dialogs)
 
     def test_raster_controls_and_tab_labels_fit(self):

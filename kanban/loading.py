@@ -127,5 +127,6 @@ class LoadingOverlay(QWidget):
         font.setBold(True)
         painter.setFont(font)
         painter.setPen(QColor('#edfdf9'))
-        painter.drawText(QRectF(24, center.y() + radius + 24, self.width() - 48, 48),
+        label_top = center.y() + radius + 24
+        painter.drawText(QRectF(24, label_top, self.width() - 48, max(0, self.height() - label_top - 12)),
                          Qt.AlignHCenter | Qt.AlignTop | Qt.TextWordWrap, self.accessibleName())
