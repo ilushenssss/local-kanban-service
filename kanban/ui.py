@@ -2534,10 +2534,12 @@ class MainWindow(QMainWindow, Async):
         heading.setObjectName('Heading')
         layout.addWidget(heading)
         tabs = QTabWidget()
-        tabs.tabBar().setObjectName('WorkspaceSettingsTabs')
-        tabs.tabBar().setAccessibleName('Разделы настроек')
-        tabs.tabBar().setUsesScrollButtons(True)
-        tabs.tabBar().setElideMode(Qt.ElideNone)
+        settings_tabs = tabs.tabBar()
+        settings_tabs.setObjectName('WorkspaceSettingsTabs')
+        settings_tabs.setAccessibleName('Разделы настроек')
+        settings_tabs.setExpanding(False)
+        settings_tabs.setUsesScrollButtons(True)
+        settings_tabs.setElideMode(Qt.ElideNone)
         layout.addWidget(tabs, 1)
         selected = None
 

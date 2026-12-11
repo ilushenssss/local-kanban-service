@@ -1517,7 +1517,8 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
         self.assertTrue(task_dialog.isVisible())
 
     def test_settings_tabs_group_actions_and_hide_admin_controls_from_employees(self):
-        from PyQt5.QtWidgets import QCheckBox, QWidget
+        from PyQt5.QtGui import QFont
+        from PyQt5.QtWidgets import QCheckBox, QToolButton, QWidget
         from kanban.theme import apply_theme, theme_settings
 
         project = self.store.board_action('Проект / Версия')
@@ -1565,10 +1566,21 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
                 self.assertEqual(tabs.tabText(tabs.currentIndex()), getattr(admin, 'last_settings_tab', 'Общие'))
             for dark in (False, True):
                 apply_theme(APP, dark)
-                APP.processEvents()
-                for index, name in enumerate(names):
-                    self.assertGreaterEqual(bar.tabRect(index).width(), bar.fontMetrics().horizontalAdvance(name) + 10)
-                self.assertFalse(dialog.grab().isNull())
+                for width in (430, 1200):
+                    dialog.resize(width, 390)
+                    APP.processEvents()
+                    self.assertGreaterEqual(bar.font().weight(), QFont.DemiBold)
+                    for index, name in enumerate(names):
+                        tabs.setCurrentIndex(index)
+                        rect = bar.tabRect(index)
+                        available = min((button.x() for button in bar.findChildren(QToolButton) if button.isVisible()),
+                                        default=bar.width())
+                        self.assertGreaterEqual(rect.width(), bar.fontMetrics().horizontalAdvance(name) + 24)
+                        self.assertGreaterEqual(rect.left(), 0)
+                        self.assertLess(rect.right(), available)
+                        if index:
+                            self.assertLess(bar.tabRect(index - 1).right(), rect.left())
+                    self.assertFalse(dialog.grab().isNull())
             bar.setFocus()
             tabs.setCurrentIndex(0)
             QTest.keyClick(bar, Qt.Key_Right)
