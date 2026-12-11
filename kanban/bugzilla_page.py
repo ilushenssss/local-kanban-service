@@ -38,6 +38,8 @@ class BugzillaGrid(QListWidget):
         self.setFlow(QListWidget.LeftToRight)
         self.setWrapping(True)
         self.setMovement(QListWidget.Static)
+        self.setLayoutMode(QListWidget.Batched)
+        self.setBatchSize(64)
 
     def resizeEvent(self, event):
         width = self.maximumViewportSize().width() - self.verticalScrollBar().sizeHint().width() - self.gap
@@ -248,7 +250,13 @@ class BugzillaPage(QWidget):
     def set_loading(self, loading):
         self.loading = loading
         self.refresh_button.setEnabled(not loading)
+        if loading:
+            self.progress.setText('Запрос к Bugzilla…')
         self.progress.setVisible(loading)
+
+    def set_progress(self, message):
+        if self.loading:
+            self.progress.setText(message)
 
     def bug_menu(self, cards, point):
         card = cards.indexAt(point).data(Qt.UserRole)
@@ -265,11 +273,12 @@ class BugzillaPage(QWidget):
     def show_cards(self, cards, linked=(), login='', *, query=''):
         snapshot = tuple(card for card in cards if not is_closed(card))
         linked = frozenset(linked)
-        update_filter_choices(self.assignee_filter, 'Все исполнители', (
-            (card.get('assigned_to_name') or card['assigned_to'], card['assigned_to'])
-            for card in snapshot if card.get('assigned_to')))
-        update_filter_choices(self.action_filter, 'Все действия', (
-            (action_category(card['cf_event_1']), action_category(card['cf_event_1'])) for card in snapshot))
+        if snapshot != self.snapshot:
+            update_filter_choices(self.assignee_filter, 'Все исполнители', (
+                (card.get('assigned_to_name') or card['assigned_to'], card['assigned_to'])
+                for card in snapshot if card.get('assigned_to')))
+            categories = {action_category(card['cf_event_1']) for card in snapshot}
+            update_filter_choices(self.action_filter, 'Все действия', ((label, label) for label in categories))
         assignee_filter, action_filter = self.assignee_filter.currentData(), self.action_filter.currentData()
         if (snapshot == self.snapshot and linked == self.linked and login == self.login and query == self.query
                 and (assignee_filter, action_filter) == self.filter_values):
@@ -289,7 +298,8 @@ class BugzillaPage(QWidget):
         for bug in snapshot:
             if assignee_filter and bug.get('assigned_to') != assignee_filter:
                 continue
-            if action_filter and action_category(bug['cf_event_1']) != action_filter:
+            category = action_category(bug['cf_event_1'])
+            if action_filter and category != action_filter:
                 continue
             if query and not any(query in field_text(value).casefold() for value in
                                  (bug['id'], bug['summary'], bug['cf_cr_num'], bug['cf_event_1'])):
@@ -314,23 +324,25 @@ class BugzillaPage(QWidget):
             tooltip = summary + '\n' + description + 'Нажмите, чтобы открыть карточку. Действия доступны в контекстном меню.'
             accessibility = description + 'Enter — открыть карточку. Действия доступны в контекстном меню.'
             if is_assigned_to(bug, login):
-                groups.setdefault(action_category(bug['cf_event_1']), []).append((card, summary, tooltip, accessibility))
+                groups.setdefault(category, []).append((card, summary, tooltip, accessibility))
                 continue
-            item = QListWidgetItem(self.columns[int(is_linked)])
+            item = QListWidgetItem()
             item.setData(Qt.UserRole, card)
             item.setData(Qt.AccessibleTextRole, summary)
             item.setToolTip(tooltip)
             item.setData(Qt.AccessibleDescriptionRole, accessibility)
+            self.columns[int(is_linked)].addItem(item)
         for category, cards in sorted(groups.items(), key=lambda pair: (pair[0] == 'Без действия', pair[0].casefold())):
             heading = QTreeWidgetItem(self.mine, [category])
             heading.setFlags(Qt.ItemIsEnabled)
             heading.setSizeHint(0, QSize(0, 30))
             for card, summary, tooltip, accessibility in cards:
-                item = QTreeWidgetItem(heading)
+                item = QTreeWidgetItem()
                 item.setData(0, Qt.UserRole, card)
                 item.setData(0, Qt.AccessibleTextRole, summary)
                 item.setToolTip(0, tooltip)
                 item.setData(0, Qt.AccessibleDescriptionRole, accessibility)
+                heading.addChild(item)
             heading.setExpanded(True)
         for column, position in zip(views, scroll_positions):
             column.doItemsLayout()

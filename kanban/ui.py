@@ -1565,6 +1565,7 @@ class MainWindow(QMainWindow, Async):
     sppi_progress = pyqtSignal(int, str)
     sppi_card_saved = pyqtSignal(int)
     auto_refresh_started = pyqtSignal()
+    bugzilla_progress = pyqtSignal(str)
 
     def __init__(self, folder, redmine_url='', redmine_statuses=None, installation_base=None):
         super().__init__()
@@ -1917,7 +1918,8 @@ class MainWindow(QMainWindow, Async):
                                                       self.open_identification_card, self.open_board_ti)
         self.project_sections.addTab(self.identification_page, 'ИД')
         self.bugzilla_page = BugzillaPage(lambda: self.export_bugzilla_bug(mode='bulk'), self.open_bugzilla_card,
-                                         self.open_bugzilla_page, self.comment_bugzilla_bug, self.can_comment_bug)
+                                          self.open_bugzilla_page, self.comment_bugzilla_bug, self.can_comment_bug)
+        self.bugzilla_progress.connect(self.bugzilla_page.set_progress, Qt.QueuedConnection)
         self.project_sections.addTab(self.bugzilla_page, 'Баги')
         self.project_summary = ProjectSummaryPage()
         self.summary_request = 0
@@ -2779,7 +2781,8 @@ class MainWindow(QMainWindow, Async):
             if store.bugzilla_settings() != config:
                 raise bugzilla.BugzillaError('Настройки Bugzilla изменились. Обновите TeamSync и повторите выгрузку.')
             if mode != 'single':
-                warning = self.sync_board_bugs(store, board_id, project, board, config, login, password)
+                warning = self.sync_board_bugs(store, board_id, project, board, config, login, password,
+                                               progress=self.bugzilla_progress.emit)
                 snapshot = store.bugzilla_board_snapshot(board_id)
                 if snapshot is not None and warning:
                     snapshot['deadline_warning'] = ' ' + warning
@@ -2800,7 +2803,10 @@ class MainWindow(QMainWindow, Async):
         self.bugzilla_loading = True
         self.bugzilla_page.set_loading(True)
         self.status.setText('Запрос к Bugzilla…' if mode != 'single' else f'Загрузка бага #{number} из Bugzilla…')
-        self.work_with_loading(load, done, self.status.text())
+        if mode == 'single':
+            self.work_with_loading(load, done, self.status.text())
+        else:
+            self.work(load, done)
 
     @staticmethod
     def bugzilla_deadline_zone(store):
@@ -2808,28 +2814,48 @@ class MainWindow(QMainWindow, Async):
         zone = QTimeZone(timezone_id.encode('utf-8')) if timezone_id else QTimeZone.systemTimeZone()
         return zone if zone.isValid() else QTimeZone.utc()
 
-    def sync_board_bugs(self, store, board_id, project, board, config, login, password):
+    def sync_board_bugs(self, store, board_id, project, board, config, login, password, *, progress=None):
         shared = store.bugzilla_board_snapshot(board_id)
         employees = installation.load_bugzilla_employees(self.redmine_config_base())
         deadline_zone = self.bugzilla_deadline_zone(store)
         summary = {}
+        linked_details = dict.fromkeys(store.board_linked_bug_ids(board_id))
+
+        def page_received(checked, matched):
+            progress(f'Проверено в Bugzilla: {checked} · Подходят для доски: {matched}')
+
         cards = bugzilla.search_board_bugs(config['url'], project, board, employees, login=login, password=password,
-                                          summary=summary, deadline_zone=deadline_zone)
-        linked = store.board_linked_bug_ids(board_id)
-        missing = {number for number in linked
-                   if not bugzilla.is_closed(summary.get(number, {}))
-                   and (not bugzilla.valid_deadline(cards.get(number, {}).get(bugzilla.DEADLINE_FIELD))
-                        or cards.get(number, {}).get('cf_cr_num') is None)}
+                                          summary=summary, deadline_zone=deadline_zone, linked_details=linked_details,
+                                          progress=page_received if progress is not None else None)
         deadlines, ti_refs, warning = {}, {}, ''
+        missing = set()
+        for number in store.board_linked_bug_ids(board_id):
+            details = linked_details.get(number)
+            if details is None:
+                details = cards.get(number, summary.get(number, {}))
+            if bugzilla.is_closed(details):
+                continue
+            deadline = bugzilla.valid_deadline(details.get(bugzilla.DEADLINE_FIELD), deadline_zone)
+            if deadline:
+                deadlines[number] = deadline
+            reference = details.get('cf_cr_num')
+            if bugzilla.ti_reference_keys(reference):
+                ti_refs[number] = reference
+            if bugzilla.DEADLINE_FIELD not in details or 'cf_cr_num' not in details:
+                missing.add(number)
         if missing:
+            if progress is not None:
+                progress(f'Загрузка сроков и привязок · Связанных багов: {len(missing)}')
             try:
-                deadlines = bugzilla.read_linked_deadlines(config['url'], missing, login=login, password=password,
-                                                           deadline_zone=deadline_zone, ti_references=ti_refs)
+                deadlines.update(bugzilla.read_linked_deadlines(config['url'], missing, login=login, password=password,
+                                                                 deadline_zone=deadline_zone, ti_references=ti_refs))
             except bugzilla.BugzillaAuthError:
                 raise
             except (ValueError, OSError):
                 deadlines = ti_refs = None
                 warning = 'Не удалось обновить часть сроков и привязок по связанным багам.'
+        if progress is not None:
+            progress(f'Сохранение на доске · Багов: {len(cards)}')
         store.save_bugzilla_cards(board_id, config, cards, replace=True,
                                   revision=shared['revision'] if shared else None, board_name=f'{project} / {board}',
                                   summary=summary, linked_deadlines=deadlines, linked_ti_refs=ti_refs)

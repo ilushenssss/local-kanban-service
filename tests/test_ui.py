@@ -5,7 +5,7 @@ from pathlib import Path
 import tempfile
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import ANY, patch
 from PyQt5 import sip
 from PyQt5.QtCore import Qt, QDate, QPoint, QSettings, QThreadPool
 from PyQt5.QtTest import QTest
@@ -2127,6 +2127,80 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
         self.assertEqual([entry.args[0] for entry in load.call_args_list], ['Inter-Bold.ttf', 'Inter-Regular.ttf'])
         self.assertIn('Inter-Bold.ttf', log.output[0])
 
+    def test_bugzilla_bulk_pages_keep_the_workspace_responsive_and_save_only_complete_exports(self):
+        from threading import Event
+        from kanban import bugzilla
+
+        config = {'url': 'https://bugs.example.test', 'domain': 'example.test'}
+        self.store.set_connection_settings(bugzilla_config=config)
+        board = self.store.board_action('Проект / Версия', column_names=['Проект ТИ'])
+        self.store.link_redmine_issue(board, 7, 'ТИ', 'Проект ТИ', 'Проект ТИ',
+                                      issue_references={'bugs': ['101, 190']})
+        self.store.save_bugzilla_cards(board, config, {'99': {'id': 99, 'summary': 'Прежняя выгрузка'}})
+        with patch('kanban.ui.Store', return_value=self.store):
+            window = MainWindow(str(self.store.folder))
+            self.windows.append(window)
+            window.show()
+            wait_for(lambda: not window.loading and board in window.board_items)
+        window.select_tree_board(window.board_items[board], 0)
+        wait_for(lambda: window.project_sections_board == board and not window.loading)
+        window.project_sections.setCurrentWidget(window.bugzilla_page)
+        wait_for(lambda: len(window.bugzilla_page.snapshot) == 1)
+
+        records = [{'id': number, 'product': 'Проект', 'version': 'Версия', 'assigned_to': 'anna@example.test',
+                    'summary': f'Баг {number}', 'cf_cr_num': 'ТИ-7', 'cf_time_limit': '2026-12-15'}
+                   for number in range(101, 173)]
+        waiting, release = Event(), Event()
+        extra_ids = []
+        fail = False
+
+        def respond(_parts, method, params, *_args, **_kwargs):
+            if method == 'Product.get_accessible_products':
+                return {'ids': [1]}
+            if method == 'Product.get':
+                return {'products': [{'name': 'Проект', 'versions': [{'name': 'Версия'}]}]}
+            if method == 'Bug.get':
+                extra_ids.extend(params['ids'])
+                return {'bugs': [{'id': 190, 'cf_time_limit': '2026-12-18'}]}
+            self.assertEqual(method, 'Bug.search')
+            start = params['offset']
+            if start == bugzilla.BOARD_PAGE_SIZE:
+                if fail:
+                    raise bugzilla.BugzillaError('Тестовый сбой второй страницы')
+                waiting.set()
+                if not release.wait(5):
+                    raise TimeoutError('Bugzilla test request was not released')
+            return {'bugs': records[start:start + params['limit']]}
+
+        with patch.object(window, 'prompt_bugzilla_export', return_value=(None, 'sample', False)), \
+                patch('kanban.installation.load_bugzilla_employees', return_value=['anna']), \
+                patch('kanban.bugzilla.xml_request', side_effect=respond):
+            window.bugzilla_page.refresh_button.click()
+            try:
+                wait_for(waiting.is_set)
+                wait_for(lambda: 'Проверено в Bugzilla: 25' in window.bugzilla_page.progress.text())
+                self.assertTrue(window.workspace_page.isEnabled())
+                self.assertFalse(window.loading_overlay.isVisible())
+                window.search.setFocus()
+                QTest.keyClicks(window.search, '101')
+                self.assertEqual(window.search.text(), '101')
+                self.assertEqual(set(self.store.bugzilla_board_snapshot(board)['cards']), {'99'})
+                window.search.clear()
+            finally:
+                release.set()
+            wait_for(lambda: not window.bugzilla_loading)
+            complete = self.store.bugzilla_board_snapshot(board)
+            self.assertEqual(len(window.bugzilla_page.snapshot), 72)
+            self.assertEqual(len(complete['cards']), 72)
+            self.assertEqual(extra_ids, ['190'])
+            self.assertEqual(complete['linked_deadlines'], {'190': '2026-12-18'})
+
+            fail = True
+            window.bugzilla_page.refresh_button.click()
+            wait_for(lambda: not window.bugzilla_loading)
+            self.assertEqual(self.store.bugzilla_board_snapshot(board), complete)
+            self.assertIn('Тестовый сбой второй страницы', window.status.text())
+
     def test_bugzilla_empty_json_is_reported_without_opening_a_save_dialog(self):
         from types import SimpleNamespace
 
@@ -2253,7 +2327,8 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
             prompt.assert_not_called()
         search.assert_called_once_with(url, 'Разработка', 'Версия 1', roster,
                                        login='redmine-user@example.test', password='пример-пароля', summary={},
-                                       deadline_zone=deadline_zone)
+                                       deadline_zone=deadline_zone, linked_details={'42': None, '142': None},
+                                       progress=ANY)
         deadlines.assert_called_once_with(url, {'42', '142'}, login='redmine-user@example.test', password='пример-пароля',
                                           deadline_zone=deadline_zone, ti_references={'142': 'ТИ-9'})
         window.refresh()
@@ -2341,7 +2416,8 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
         prompt.assert_called_once_with('colleague@example.test', None, 'bulk')
         refresh.assert_called_once_with(url, 'Разработка', 'Версия 1', roster,
                                         login='colleague@example.test', password='пример-пароля', summary={},
-                                        deadline_zone=deadline_zone)
+                                        deadline_zone=deadline_zone, linked_details={'4': None, '42': None, '142': None},
+                                        progress=ANY)
         self.assertEqual(reopened.bugzilla_page.snapshot, tuple(updated.values()))
         self.assertEqual(reopened.bugzilla_page.mine.topLevelItemCount(), 0)
         from PyQt5.QtGui import QDesktopServices

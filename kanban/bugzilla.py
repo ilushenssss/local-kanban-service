@@ -36,6 +36,7 @@ class BugzillaFault(BugzillaError):
 CONNECT_TIMEOUT = 10
 BULK_RESPONSE_TIMEOUT = 60
 RESPONSE_LIMIT_MIB = 12
+BOARD_PAGE_SIZE = 25
 DEADLINE_FIELD = 'cf_time_limit'
 
 
@@ -632,8 +633,8 @@ def read_linked_deadlines(url, numbers, *, login, password, deadline_zone=None, 
     parts = parse_url(url)
     numbers = sorted({bug_number(number) for number in numbers}, key=int)
     deadlines = {}
-    for offset in range(0, len(numbers), 100):
-        batch = numbers[offset:offset + 100]
+    for offset in range(0, len(numbers), BOARD_PAGE_SIZE):
+        batch = numbers[offset:offset + BOARD_PAGE_SIZE]
         requested = set(batch)
         fields = ['id', 'status', DEADLINE_FIELD]
         if ti_references is not None:
@@ -672,7 +673,8 @@ def require_deadline_confirmation(expected, response, current, *, deadline_zone=
         raise BugzillaError('Bugzilla не подтвердила новый срок. Проверьте дату на странице бага перед повтором.')
 
 
-def search_board_bugs(url, project, board, employees, *, login, password, summary=None, deadline_zone=None):
+def search_board_bugs(url, project, board, employees, *, login, password, summary=None, deadline_zone=None,
+                      linked_details=None, progress=None):
     names, excluded = employee_scope(employees)
     if not names:
         if excluded:
@@ -688,29 +690,45 @@ def search_board_bugs(url, project, board, employees, *, login, password, summar
     catalog = xml_request(parts, 'Product.get', {'ids': ids, 'include_fields': ['name', 'versions.name']}, login, password,
                           response_timeout=BULK_RESPONSE_TIMEOUT)
     cards = {}
+    checked = 0
     for item in response_list(catalog, 'products'):
         if project_key not in item['name'].casefold():
             continue
-        for release in response_list(item, 'versions'):
-            version = release['name']
+        for version in dict.fromkeys(release['name'] for release in response_list(item, 'versions')):
             if board_key not in version.casefold():
                 continue
-            params = {'product': item['name'], 'version': version, 'limit': 0,
+            params = {'product': item['name'], 'version': version, 'limit': BOARD_PAGE_SIZE,
                       'include_fields': ['id', 'product', 'version', 'assigned_to', 'assigned_to.real_name', 'status',
                                          'creation_time', 'last_change_time', 'assigned_to_detail',
                                          'summary', 'cf_event_1', 'cf_cr_num', DEADLINE_FIELD]}
-            result = xml_request(parts, 'Bug.search', params, login, password, response_timeout=BULK_RESPONSE_TIMEOUT)
-            for bug in response_list(result, 'bugs'):
-                if (project_key not in str(bug.get('product') or '').casefold()
-                        or board_key not in str(bug.get('version') or '').casefold()):
-                    continue
-                number = bug_number(bug['id'])
-                if excluded_assignee(str(bug.get('assigned_to') or ''), excluded):
-                    continue
-                if summary is not None:
-                    summary[number] = summary_fields(bug)
-                if not is_closed(bug) and matches_employee(bug, names):
-                    cards[number] = card_fields(bug, deadline_zone=deadline_zone)
+            offset, seen = 0, set()
+            while True:
+                result = xml_request(parts, 'Bug.search', dict(params, offset=offset), login, password,
+                                     response_timeout=BULK_RESPONSE_TIMEOUT)
+                page = [(bug_number(bug['id']), bug) for bug in response_list(result, 'bugs')]
+                if not page:
+                    break
+                numbers = {number for number, _ in page}
+                new_numbers = numbers - seen
+                if not new_numbers:
+                    raise BugzillaError('Bugzilla повторила страницу поиска. Сохранённые баги не изменены.')
+                checked += len(new_numbers)
+                seen.update(numbers)
+                for number, bug in page:
+                    if (project_key not in str(bug.get('product') or '').casefold()
+                            or board_key not in str(bug.get('version') or '').casefold()):
+                        continue
+                    if linked_details is not None and number in linked_details:
+                        linked_details[number] = bug
+                    if excluded_assignee(str(bug.get('assigned_to') or ''), excluded):
+                        continue
+                    if summary is not None:
+                        summary[number] = summary_fields(bug)
+                    if not is_closed(bug) and matches_employee(bug, names):
+                        cards[number] = card_fields(bug, deadline_zone=deadline_zone)
+                if progress is not None:
+                    progress(checked, len(cards))
+                offset += len(page)
     return dict(sorted(cards.items(), key=lambda item: (len(item[0]), item[0])))
 
 

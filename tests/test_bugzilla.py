@@ -29,6 +29,7 @@ class BugzillaTest(unittest.TestCase):
             {'ids': [1]},
             {'products': [{'name': 'Проект', 'versions': [{'name': '2.0'}]}]},
             {'bugs': [regular, assigned_only]},
+            {'bugs': []},
             {'fields': [{'name': 'cf_event_1', 'values': []}]},
             {'users': [{'name': 'anna.team@example.test'}, {'name': 'anna.transfer@example.test'}]},
             {'bugs': [regular, assigned_only]},
@@ -42,7 +43,7 @@ class BugzillaTest(unittest.TestCase):
         self.assertEqual(set(bugzilla.refresh_board_bugs(url, ['42', '43'], roster, **auth)), {'42'})
         all_excluded = bugzilla.BugzillaEmployees((), ('anna.transfer',))
         self.assertEqual(bugzilla.search_board_bugs(url, 'Проект', '2.0', all_excluded, **auth), {})
-        self.assertEqual(request.call_count, 6)
+        self.assertEqual(request.call_count, 7)
 
     @patch('kanban.bugzilla.HTTPSConnection')
     def test_response_limit_is_twelve_mib_for_plain_and_gzip_responses(self, connection):
@@ -332,8 +333,10 @@ class BugzillaTest(unittest.TestCase):
             {'bugs': [bug, dict(bug, id=43, product='Другая система'), dict(bug, id=44, version='2.0-219'),
                       dict(bug, id=45, assigned_to=''),
                       dict(bug, id=47, status='закрыто', creation_time='2026-01-31T21:00:00Z')]},
+            {'bugs': []},
             {'bugs': [dict(bug, id=46, version='2.0-218 И-02', assigned_to='bob@example.test',
                            cf_time_limit='2026-12-27T20:59:59Z')]},
+            {'bugs': []},
         ]
         response.read.side_effect = [client.dumps((reply,), methodresponse=True, encoding='utf-8').encode()
                                      for reply in replies]
@@ -355,21 +358,58 @@ class BugzillaTest(unittest.TestCase):
             (params,), method = client.loads(request.kwargs['body'])
             calls.append((method, params))
         self.assertEqual([method for method, _ in calls],
-                         ['Product.get_accessible_products', 'Product.get', 'Bug.search', 'Bug.search'])
+                         ['Product.get_accessible_products', 'Product.get'] + ['Bug.search'] * 4)
         self.assertEqual(calls[1][1]['ids'], [1, 2])
         versions = []
         for _, params in calls[2:]:
             self.assertEqual(params['product'], 'Система ПРОЕКТ')
-            self.assertEqual(params['limit'], 0)
+            self.assertEqual(params['limit'], bugzilla.BOARD_PAGE_SIZE)
             self.assertIn('cf_cr_num', params['include_fields'])
             self.assertIn('status', params['include_fields'])
             self.assertIn('creation_time', params['include_fields'])
             self.assertIn('assigned_to.real_name', params['include_fields'])
             self.assertIn('cf_time_limit', params['include_fields'])
             versions.append(params['version'])
-        self.assertEqual(versions, ['2.0-218 И-01', '2.0-218 И-02'])
+        self.assertEqual(versions, ['2.0-218 И-01'] * 2 + ['2.0-218 И-02'] * 2)
+        self.assertEqual([params['offset'] for _, params in calls[2:]], [0, 5, 0, 1])
         self.assertEqual(connect.return_value.connect.call_count, len(replies))
         self.assertEqual([call.args for call in connect.return_value.sock.settimeout.call_args_list], [(60,)] * len(replies))
+
+    @patch('kanban.bugzilla.xml_request')
+    def test_bulk_search_reads_short_server_pages_to_completion_and_detects_repeats(self, request):
+        project, version = 'Проект', '2.0'
+        rows = [{'id': i, 'product': project, 'version': version,
+                 'assigned_to': 'anna@example.test' if i != 30 else 'outside@example.test',
+                 'status': 'Закрыто' if i == 31 else 'Открыто', 'cf_cr_num': 'ТИ-5'}
+                for i in range(1, 84)]
+        offsets = []
+        repeat = False
+
+        def respond(_parts, method, params, *_args, **_kwargs):
+            if method == 'Product.get_accessible_products':
+                return {'ids': [1]}
+            if method == 'Product.get':
+                return {'products': [{'name': project, 'versions': [{'name': version}]}]}
+            self.assertEqual(method, 'Bug.search')
+            self.assertEqual(params['limit'], bugzilla.BOARD_PAGE_SIZE)
+            offsets.append(params['offset'])
+            start = 0 if repeat else params['offset']
+            return {'bugs': rows[start:start + 17]}
+
+        request.side_effect = respond
+        args = ('https://bugs.example.test', project, version, ['anna'])
+        auth = {'login': 'user', 'password': 'sample'}
+        updates, summary, linked = [], {}, {'30': None, '31': None, '90': None}
+        cards = bugzilla.search_board_bugs(*args, **auth, summary=summary, linked_details=linked,
+                                           progress=lambda *pair: updates.append(pair))
+        self.assertEqual(offsets, [0, 17, 34, 51, 68, 83])
+        self.assertEqual(updates[-1], (83, 81))
+        self.assertEqual(set(cards), {str(i) for i in range(1, 84)} - {'30', '31'})
+        self.assertEqual(len(summary), 83)
+        self.assertEqual(linked, {'30': rows[29], '31': rows[30], '90': None})
+        repeat = True
+        with self.assertRaisesRegex(bugzilla.BugzillaError, 'повторила страницу'):
+            bugzilla.search_board_bugs(*args, **auth)
 
     @patch('kanban.bugzilla.HTTPSConnection')
     def test_bulk_timeout_reports_request_and_phase(self, connect):
