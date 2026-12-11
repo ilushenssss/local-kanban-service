@@ -2139,7 +2139,7 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
         self.assertEqual([entry.args[0] for entry in load.call_args_list], ['Inter-Bold.ttf', 'Inter-Regular.ttf'])
         self.assertIn('Inter-Bold.ttf', log.output[0])
 
-    def test_bugzilla_bulk_pages_keep_the_workspace_responsive_and_save_only_complete_exports(self):
+    def test_bugzilla_bulk_pages_keep_the_overlay_animated_and_save_only_complete_exports(self):
         from threading import Event
         from kanban import bugzilla
 
@@ -2158,6 +2158,9 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
         wait_for(lambda: window.project_sections_board == board and not window.loading)
         window.project_sections.setCurrentWidget(window.bugzilla_page)
         wait_for(lambda: len(window.bugzilla_page.snapshot) == 1)
+        other_window = QDialog(window)
+        other_edit = QLineEdit(other_window)
+        other_window.show()
 
         records = [{'id': number, 'product': 'Проект', 'version': 'Версия', 'assigned_to': 'anna@example.test',
                     'summary': f'Баг {number}', 'cf_cr_num': 'ТИ-7', 'cf_time_limit': '2026-12-15'}
@@ -2190,17 +2193,21 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
             window.bugzilla_page.refresh_button.click()
             try:
                 wait_for(waiting.is_set)
-                wait_for(lambda: 'Проверено в Bugzilla: 25' in window.bugzilla_page.progress.text())
-                self.assertTrue(window.workspace_page.isEnabled())
-                self.assertFalse(window.loading_overlay.isVisible())
-                window.search.setFocus()
+                wait_for(lambda: 'Проверено в Bugzilla: 25' in window.loading_overlay.accessibleName())
+                self.assertTrue(window.loading_overlay.isVisible())
+                self.assertTrue(window.loading_overlay.timer.isActive())
+                self.assertFalse(window.workspace_page.isEnabled())
                 QTest.keyClicks(window.search, '101')
-                self.assertEqual(window.search.text(), '101')
+                QTest.keyClicks(other_edit, '101')
+                self.assertEqual(window.search.text(), '')
+                self.assertEqual(other_edit.text(), '')
                 self.assertEqual(set(self.store.bugzilla_board_snapshot(board)['cards']), {'99'})
-                window.search.clear()
             finally:
                 release.set()
             wait_for(lambda: not window.bugzilla_loading)
+            self.assertFalse(window.loading_overlay.isVisible())
+            self.assertFalse(window.loading_overlay.timer.isActive())
+            self.assertTrue(window.workspace_page.isEnabled())
             complete = self.store.bugzilla_board_snapshot(board)
             self.assertEqual(len(window.bugzilla_page.snapshot), 72)
             self.assertEqual(len(complete['cards']), 72)
@@ -2210,8 +2217,11 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
             fail = True
             window.bugzilla_page.refresh_button.click()
             wait_for(lambda: not window.bugzilla_loading)
+            self.assertFalse(window.loading_overlay.isVisible())
+            self.assertTrue(window.workspace_page.isEnabled())
             self.assertEqual(self.store.bugzilla_board_snapshot(board), complete)
             self.assertIn('Тестовый сбой второй страницы', window.status.text())
+        other_window.close()
 
     def test_bugzilla_empty_json_is_reported_without_opening_a_save_dialog(self):
         from types import SimpleNamespace

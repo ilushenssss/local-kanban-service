@@ -373,7 +373,8 @@ class BugzillaTest(unittest.TestCase):
         self.assertEqual(versions, ['2.0-218 И-01'] * 2 + ['2.0-218 И-02'] * 2)
         self.assertEqual([params['offset'] for _, params in calls[2:]], [0, 5, 0, 1])
         self.assertEqual(connect.return_value.connect.call_count, len(replies))
-        self.assertEqual([call.args for call in connect.return_value.sock.settimeout.call_args_list], [(60,)] * len(replies))
+        self.assertEqual([call.args for call in connect.return_value.sock.settimeout.call_args_list],
+                         [(60,)] * 2 + [(bugzilla.BOARD_PAGE_TIMEOUT,)] * 4)
 
     @patch('kanban.bugzilla.xml_request')
     def test_bulk_search_reads_short_server_pages_to_completion_and_detects_repeats(self, request):
@@ -410,6 +411,39 @@ class BugzillaTest(unittest.TestCase):
         repeat = True
         with self.assertRaisesRegex(bugzilla.BugzillaError, 'повторила страницу'):
             bugzilla.search_board_bugs(*args, **auth)
+
+    @patch('kanban.bugzilla.xml_request')
+    def test_board_search_retries_a_slow_page_at_the_same_offset_with_fewer_bugs(self, request):
+        project, version = 'Проект', '2.0'
+        rows = [{'id': i, 'product': project, 'version': version, 'assigned_to': 'anna@example.test'}
+                for i in range(1, 49)]
+        pages = []
+        slow_offset = bugzilla.BOARD_PAGE_SIZE
+        fail_retry = False
+
+        def respond(_parts, method, params, *_args, response_timeout):
+            if method == 'Product.get_accessible_products':
+                return {'ids': [1]}
+            if method == 'Product.get':
+                return {'products': [{'name': project, 'versions': [{'name': version}]}]}
+            offset, limit = params['offset'], params['limit']
+            self.assertEqual(response_timeout, bugzilla.BOARD_PAGE_TIMEOUT)
+            pages.append((offset, limit))
+            if offset == slow_offset and (limit == bugzilla.BOARD_PAGE_SIZE or fail_retry):
+                raise bugzilla.BugzillaTimeout(response_timeout, method, 'ожидание ответа')
+            return {'bugs': rows[offset:offset + limit]}
+
+        request.side_effect = respond
+        cards = bugzilla.search_board_bugs('https://bugs.example.test', project, version, ['anna'],
+                                           login='user', password='sample')
+        self.assertEqual(pages, [(0, 25), (25, 25), (25, 10), (35, 10), (45, 10), (48, 10)])
+        self.assertEqual(list(cards), [str(i) for i in range(1, 49)])
+        fail_retry = True
+        pages.clear()
+        with self.assertRaises(bugzilla.BugzillaTimeout):
+            bugzilla.search_board_bugs('https://bugs.example.test', project, version, ['anna'],
+                                       login='user', password='sample')
+        self.assertEqual(pages, [(0, 25), (25, 25), (25, 10)])
 
     @patch('kanban.bugzilla.HTTPSConnection')
     def test_bulk_timeout_reports_request_and_phase(self, connect):

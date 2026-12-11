@@ -105,6 +105,14 @@ class LoadingOverlay(QWidget):
             self.timer.stop()
             self.hide()
 
+    def set_message(self, token, message):
+        if token not in self.operations:
+            return
+        self.operations[token] = message
+        if token is next(reversed(self.operations)):
+            self.setAccessibleName(message)
+            self.update()
+
     def paintEvent(self, event):
         if not self.operations:
             return

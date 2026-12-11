@@ -2135,7 +2135,7 @@ class MainWindow(QMainWindow, Async):
         dialog.setWindowModality(Qt.NonModal)
         dialog.show()
 
-    def work_with_loading(self, fn, callback, message, *, owner=None):
+    def work_with_loading(self, fn, callback, message, *, owner=None, progress=None):
         target = self if owner is None or sip.isdeleted(owner) else owner
         overlay = getattr(target, 'loading_overlay', None)
         if overlay is None:
@@ -2144,7 +2144,16 @@ class MainWindow(QMainWindow, Async):
         if target is self:
             self.workspace_page.setEnabled(False)
 
+        def advance(text):
+            if not sip.isdeleted(overlay):
+                overlay.set_message(token, text)
+
+        if progress is not None:
+            progress.connect(advance, Qt.QueuedConnection)
+
         def done(result, error):
+            if progress is not None:
+                progress.disconnect(advance)
             if not sip.isdeleted(overlay):
                 overlay.end(token)
                 if target is self and not overlay.operations:
@@ -2161,7 +2170,14 @@ class MainWindow(QMainWindow, Async):
             widget = watched
             while widget is not None and not isinstance(widget, QWidget):
                 widget = widget.parent()
-            overlay = getattr(QWidget.window(widget), 'loading_overlay', None) if widget is not None else None
+            window = QWidget.window(widget) if widget is not None else None
+            overlay = getattr(window, 'loading_overlay', None)
+            if self.bugzilla_loading and self.loading_overlay.operations:
+                owner = window
+                while owner is not None and owner is not self:
+                    owner = owner.parentWidget()
+                if owner is self:
+                    overlay = self.loading_overlay
             if overlay is not None and overlay.operations:
                 event.accept()
                 return True
@@ -2805,10 +2821,8 @@ class MainWindow(QMainWindow, Async):
         self.bugzilla_loading = True
         self.bugzilla_page.set_loading(True)
         self.status.setText('Запрос к Bugzilla…' if mode != 'single' else f'Загрузка бага #{number} из Bugzilla…')
-        if mode == 'single':
-            self.work_with_loading(load, done, self.status.text())
-        else:
-            self.work(load, done)
+        self.work_with_loading(load, done, self.status.text(),
+                               progress=self.bugzilla_progress if mode != 'single' else None)
 
     @staticmethod
     def bugzilla_deadline_zone(store):

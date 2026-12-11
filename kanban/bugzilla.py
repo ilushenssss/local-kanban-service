@@ -23,6 +23,12 @@ class BugzillaAuthError(BugzillaError):
     pass
 
 
+class BugzillaTimeout(BugzillaError):
+    def __init__(self, timeout, operation, phase):
+        self.phase = phase
+        super().__init__(f'Превышено время ожидания Bugzilla ({timeout} с). Запрос {operation}, этап «{phase}».')
+
+
 class BugzillaFieldPermissionError(BugzillaError):
     pass
 
@@ -37,6 +43,8 @@ CONNECT_TIMEOUT = 10
 BULK_RESPONSE_TIMEOUT = 60
 RESPONSE_LIMIT_MIB = 12
 BOARD_PAGE_SIZE = 25
+BOARD_RETRY_PAGE_SIZE = 10
+BOARD_PAGE_TIMEOUT = 20
 DEADLINE_FIELD = 'cf_time_limit'
 
 
@@ -316,7 +324,7 @@ def request(parts, method, suffix, headers, body=None, *, operation=None, respon
                     raw = response.read(limit + 1)
     except (TimeoutError, SocketTimeout):
         name = operation or f'{method} {suffix}'
-        raise BugzillaError(f'Превышено время ожидания Bugzilla ({timeout} с). Запрос {name}, этап «{phase}».') from None
+        raise BugzillaTimeout(timeout, name, phase) from None
     except (OSError, HTTPException, EOFError, zlib.error):
         raise BugzillaError('Не удалось получить ответ от Bugzilla. Проверьте соединение и адрес сервера.') from None
     if len(raw) > limit:
@@ -691,20 +699,27 @@ def search_board_bugs(url, project, board, employees, *, login, password, summar
                           response_timeout=BULK_RESPONSE_TIMEOUT)
     cards = {}
     checked = 0
+    page_size = BOARD_PAGE_SIZE
     for item in response_list(catalog, 'products'):
         if project_key not in item['name'].casefold():
             continue
         for version in dict.fromkeys(release['name'] for release in response_list(item, 'versions')):
             if board_key not in version.casefold():
                 continue
-            params = {'product': item['name'], 'version': version, 'limit': BOARD_PAGE_SIZE,
+            params = {'product': item['name'], 'version': version,
                       'include_fields': ['id', 'product', 'version', 'assigned_to', 'assigned_to.real_name', 'status',
                                          'creation_time', 'last_change_time', 'assigned_to_detail',
                                          'summary', 'cf_event_1', 'cf_cr_num', DEADLINE_FIELD]}
             offset, seen = 0, set()
             while True:
-                result = xml_request(parts, 'Bug.search', dict(params, offset=offset), login, password,
-                                     response_timeout=BULK_RESPONSE_TIMEOUT)
+                try:
+                    result = xml_request(parts, 'Bug.search', dict(params, offset=offset, limit=page_size),
+                                         login, password, response_timeout=BOARD_PAGE_TIMEOUT)
+                except BugzillaTimeout as error:
+                    if error.phase != 'ожидание ответа' or page_size == BOARD_RETRY_PAGE_SIZE:
+                        raise
+                    page_size = BOARD_RETRY_PAGE_SIZE
+                    continue
                 page = [(bug_number(bug['id']), bug) for bug in response_list(result, 'bugs')]
                 if not page:
                     break
