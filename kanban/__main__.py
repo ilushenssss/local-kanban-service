@@ -2,13 +2,15 @@ import logging
 from pathlib import Path
 import sys
 import tempfile
+import time
 from PyQt5.QtWidgets import QApplication, QMessageBox
-from PyQt5.QtCore import QLocale, QTranslator, QLibraryInfo, QLockFile, QStandardPaths, QThreadPool
+from PyQt5.QtCore import QLocale, QTranslator, QLibraryInfo, QLockFile, QProcess, QStandardPaths, QThreadPool
 from .ui import MainWindow
 from .theme import apply_theme, theme_settings
 
 
 def main():
+    started_at = time.time()
     logging.basicConfig(filename=str(Path(tempfile.gettempdir()) / 'kanban-errors.log'), level=logging.ERROR)
     def exception_hook(kind, value, traceback):
         logging.error('Unhandled exception', exc_info=(kind, value, traceback))
@@ -44,12 +46,20 @@ def main():
     try:
         app.setStyle('Fusion')
         apply_theme(app, theme_settings().value('dark', False, type=bool))
-        window = MainWindow(None, installation_base=base)
+        window = MainWindow(None, installation_base=base, restart_started_at=started_at)
         window.showMaximized()
-        return app.exec_()
+        result = app.exec_()
     finally:
         QThreadPool.globalInstance().waitForDone()
         instance.unlock()
+
+    if window.restart_requested is True:
+        started, _ = QProcess.startDetached(sys.executable, [str(base / 'main.pyw')], str(base))
+        if not started:
+            logging.error('Could not launch TeamSync after restart from %s', base)
+            QMessageBox.critical(None, 'TeamSync', 'Не удалось снова запустить TeamSync. Откройте приложение вручную.')
+            return 1
+    return result
 
 
 if __name__ == '__main__':

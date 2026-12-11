@@ -5,8 +5,8 @@ from PyQt5.QtCore import (QEasingCurve, QPersistentModelIndex, QPointF, QRect, Q
 from PyQt5.QtGui import QColor, QFont, QFontMetrics, QPainterPath, QPen, QTextDocument, QDrag
 from PyQt5.QtWidgets import QStyledItemDelegate, QStyle, QApplication, QListWidget, QListWidgetItem
 from .avatars import avatar_image
-from .redmine import (APPROVAL_COLORS, CHECK_SHEET_FIELD, basis_number, issue_label, kris_coding_count, kris_coding_deadline,
-                      kris_coding_lines, kris_progress_text, status_key)
+from .redmine import (APPROVAL_COLORS, CHECK_SHEET_FIELD, basis_number, basis_tone, issue_label, kris_coding_count,
+                      kris_coding_deadline, kris_coding_lines, kris_progress_text, status_key)
 from .theme import TOKENS, STICKERS, avatar_color, card_refresh_rect, paint_card_refresh, symbol_icon
 from .bugzilla import reference_ids
 from .presentation import date_text
@@ -484,8 +484,8 @@ class CardDelegate(QStyledItemDelegate):
             text('Основание', x, y, width)
             y += REFERENCE_LABEL_HEIGHT
         for value, rect, text_width in basis_chips:
-            status = statuses.get(value)
-            palette = STICKERS[DEPARTMENT_PALETTE['green' if status_key(status) == 'ти утверждено' else 'red']] if status else None
+            tone = basis_tone(statuses.get(value))
+            palette = STICKERS[DEPARTMENT_PALETTE[tone]] if tone in DEPARTMENT_PALETTE else None
             chip(value, rect.translated(x, y), palette=palette, text_width=text_width)
         y += basis_height
         if task.get('show_ti_details', True):

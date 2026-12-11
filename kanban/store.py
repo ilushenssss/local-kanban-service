@@ -24,6 +24,7 @@ ACTIVITY_INTERVAL_SECONDS = 60
 CHAT_TYPING_SECONDS = 7
 BOARD_TASK_EDITOR = 'task_editor'
 RESTRICTED_SCREEN_TEXT = 'Доступ в TeamSync ограничен администратором'
+RESTART_DELAY_SECONDS = 60
 
 
 TASK_NOTICE_UNREAD = " AND NOT EXISTS (SELECT 1 FROM settings WHERE key='notice_read:task:' || :uid || ':' || n.id)"
@@ -649,7 +650,7 @@ class Store:
         self.actor(c)
         if operation in ('role', 'user', 'timezone', 'user_restricted', 'redmine_settings', 'redmine_basis_project',
                          'redmine_sppi_project', 'connection_settings', 'standard_sticker', 'stickers_restricted',
-                         'uot_project', 'uot_excluded_users', 'uot_sector_head', 'auto_refresh'):
+                         'uot_project', 'uot_excluded_users', 'uot_sector_head', 'auto_refresh', 'client_restart'):
             self.require(c, 'admin')
         elif operation == 'uot_refresh':
             self.require(c, 'sync_integrations')
@@ -1259,6 +1260,29 @@ class Store:
             self.audit_access(c, 'timezone', name)
             return name
         return self.write('timezone', name, apply)
+
+    def request_client_restart(self, request_id=None):
+        def apply(c, _uid):
+            requested_at = time.time()
+            previous = c.execute("SELECT value FROM settings WHERE key='client_restart'").fetchone()
+            if previous and float(previous[0]) + RESTART_DELAY_SECONDS > requested_at:
+                return float(previous[0])
+            c.execute("INSERT OR REPLACE INTO settings VALUES('client_restart',?)", (str(requested_at),))
+            self.audit_access(c, 'client_restart', requested_at)
+            return requested_at
+
+        return self.write('client_restart', [], apply, request_id)
+
+    @staticmethod
+    def read_client_restart(folder):
+        database = Path(folder) / 'kanban.db'
+        if not database.is_file():
+            return None
+        # A running session can receive the restart even while its access is restricted.
+        with contextlib.closing(sqlite3.connect(str(database), timeout=1)) as c:
+            c.execute('PRAGMA query_only=ON')
+            row = c.execute("SELECT value FROM settings WHERE key='client_restart'").fetchone()
+            return float(row[0]) if row else None
 
     def connection(self):
         c = sqlite3.connect(str(self.db), timeout=self.timeout)

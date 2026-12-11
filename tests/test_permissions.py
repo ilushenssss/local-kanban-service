@@ -208,6 +208,19 @@ class PermissionsTest(unittest.TestCase):
         with self.assertRaises(AccessDenied):
             self.employee.save_ti_bug_links(board, 42, linked['revision'], ['8'], '', 'forbidden')
 
+    def test_restart_request_is_admin_only_and_repeated_click_keeps_the_countdown(self):
+        self.assertIsNone(Store.read_client_restart(self.admin.folder))
+        for client in (self.manager, self.employee):
+            with self.assertRaises(AccessDenied):
+                client.request_client_restart()
+        issued = self.admin.request_client_restart('restart')
+        self.assertEqual(self.admin.request_client_restart('restart'), issued)
+        self.assertEqual(self.admin.request_client_restart(), issued)
+        self.admin.set_user_restricted(self.eid, True)
+        self.assertEqual(Store.read_client_restart(self.employee.folder), issued)
+        with self.admin.connection() as c:
+            self.assertEqual(c.execute("SELECT COUNT(*) FROM access_history WHERE operation='client_restart'").fetchone()[0], 1)
+
     def test_restrict_and_restore_app_access(self):
         tid = self.task['id']
         admin_id = self.admin.profile()['id']

@@ -339,6 +339,42 @@ app.processEvents()
                                 text=True, timeout=20)
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_restart_countdown_closes_the_client_and_ignores_commands_older_than_startup(self):
+        with patch('kanban.ui.Store', return_value=self.store):
+            window = MainWindow(str(self.store.folder), restart_started_at=time.time() - 10)
+            self.windows.append(window)
+            window.show()
+            wait_for(lambda: not window.loading and window.permissions.get('admin', False))
+
+        with patch.object(QMessageBox, 'question', return_value=QMessageBox.Yes):
+            window.request_workspace_restart()
+        wait_for(lambda: not window.mutating)
+        issued = self.store.read_client_restart(self.store.folder)
+        with patch('kanban.ui.Store', return_value=self.store):
+            newer = MainWindow(str(self.store.folder), restart_started_at=issued + 0.1)
+            self.windows.append(newer)
+            newer.show()
+            wait_for(lambda: not newer.loading)
+        newer.restart_monitor.poll()
+        wait_for(lambda: not newer.restart_monitor.reading)
+        self.assertIsNone(newer.restart_monitor.notice)
+
+        monitor = window.restart_monitor
+        monitor.poll()
+        wait_for(lambda: monitor.notice is not None and monitor.notice.isVisible())
+        self.assertIn('TeamSync перезапустится через', monitor.remaining.text())
+        remaining = monitor.deadline - time.monotonic()
+        self.assertGreater(remaining, 0)
+        self.assertLessEqual(remaining, 60)
+        with patch.object(QApplication, 'exit') as exit_app:
+            monitor.deadline = time.monotonic() - 1
+            monitor.tick()
+        exit_app.assert_called_once_with()
+        self.assertTrue(window.restart_requested)
+        self.assertFalse(window.isVisible())
+        self.assertIsNone(monitor.notice)
+        self.assertFalse(monitor.countdown.isActive())
+
     def test_second_launch_warns_and_relaunch_works_after_a_crash(self):
         import subprocess
         import sys
@@ -359,9 +395,18 @@ def event_loop():
         sys.stdin.read()
     return 0
 
+def start_detached(program, args, working_dir):
+    assert not (folder / 'instance.lock').exists()
+    assert program == sys.executable
+    assert args == [str(Path(working_dir) / 'main.pyw')]
+    print('new version launched')
+    return True, 123
+
 with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(folder)), patch.object(
-        startup, 'MainWindow'), patch.object(startup.QApplication, 'exec_', side_effect=event_loop), patch.object(
+        startup, 'MainWindow') as window, patch.object(startup.QApplication, 'exec_', side_effect=event_loop), patch.object(
+        startup.QProcess, 'startDetached', side_effect=start_detached), patch.object(
         startup.QMessageBox, 'information', side_effect=lambda _, title, message: print(message)):
+    window.return_value.restart_requested = sys.argv[2] == 'restart'
     run_path('main.pyw', run_name='__main__')
 """
         folder = Path(self.tmp.name) / 'local-app-data'
@@ -383,6 +428,10 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
         restarted = subprocess.run([*command, 'exit'], cwd=root, capture_output=True, encoding='utf-8', timeout=20)
         self.assertEqual(restarted.returncode, 0, restarted.stderr)
         self.assertEqual(restarted.stdout.strip(), 'window opened')
+        self.assertFalse(lock.exists())
+        automatic = subprocess.run([*command, 'restart'], cwd=root, capture_output=True, encoding='utf-8', timeout=20)
+        self.assertEqual(automatic.returncode, 0, automatic.stderr)
+        self.assertEqual(automatic.stdout.splitlines(), ['window opened', 'new version launched'])
         self.assertFalse(lock.exists())
 
     def setUp(self):
@@ -1576,6 +1625,7 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
             if dialog.parent() is admin:
                 expected.extend(('Администрирование', 'История создания КРИС ТИ'))
                 self.assertIn('Роли сотрудников', controls['Администрирование'])
+                self.assertIn('Перезапустить у всех', controls['Администрирование'])
                 self.assertIn('Колонки доски', controls['Доска'])
                 self.assertIn('Проект СППИ…', controls['Интеграции'])
             else:
@@ -5991,6 +6041,43 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
             self.assertEqual(rect.height(), labels['48316'][0].height())
             self.assertEqual(rect.height(), labels['ОСП'][0].height())
         traced.scale.assert_called_once()
+
+    def test_ti_details_basis_chips_use_the_board_colors_in_both_themes(self):
+        from PyQt5.QtGui import QColor
+        from kanban.cards import DEPARTMENT_PALETTE
+        from kanban.theme import DARK, STICKERS, TOKENS, apply_theme
+
+        self.addCleanup(apply_theme, APP, TOKENS['background'] == DARK['background'])
+        board = self.store.board_action('Проект / Версия', column_names=['Проект ТИ'])
+        self.store.set_redmine_basis_project(board, 'Основания')
+        approved, pending, missing = ('ТИ(200)-1234-01', 'ТИ(200)-1234-02', 'ТИ(200)-1234-03')
+        self.store.link_redmine_issue(board, 42, 'Задача ТИ', 'Проект ТИ', 'Проект ТИ', issue_references={
+            'basis': [approved, pending, missing, 'СП-27'], 'basis_project': 'Основания',
+            'basis_statuses': {approved: 'ТИ утверждено', pending: 'На согласовании'},
+        })
+        with patch('kanban.ui.Store', return_value=self.store):
+            window = MainWindow(str(self.store.folder))
+            self.windows.append(window)
+            window.show()
+            wait_for(lambda: not window.loading and board in window.board_items)
+        key = ('ti', board, 42)
+        window.show_redmine_task({'board_id': board, 'redmine_id': 42})
+        wait_for(lambda: key in window.detail_windows and window.detail_windows[key].isVisible())
+        dialog = window.detail_windows[key]
+        chips = {chip.text(): chip for chip in dialog.findChildren(QPushButton, 'TiBasisChip')}
+        self.assertEqual(set(chips), {approved, pending, missing})
+        text_only = next(label for label in dialog.findChildren(QLabel, 'FactChip') if label.text() == 'СП-27')
+
+        for dark in (False, True):
+            apply_theme(APP, dark)
+            APP.processEvents()
+            for chip, background in ((chips[approved], STICKERS[DEPARTMENT_PALETTE['green']][1]),
+                                     (chips[pending], STICKERS[DEPARTMENT_PALETTE['red']][1]),
+                                     (chips[missing], TOKENS['hover']), (text_only, TOKENS['hover'])):
+                ratio = chip.devicePixelRatioF()
+                rendered = chip.grab().toImage()
+                self.assertEqual(rendered.pixelColor(round(5 * ratio), round(chip.height() * ratio / 2)),
+                                 QColor(background))
 
     def test_two_line_card_title_leaves_space_for_badges(self):
         from PyQt5.QtCore import QRect

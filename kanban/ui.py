@@ -27,6 +27,7 @@ from .presentation import history_html, date_text, comments_html
 from .cards import (Cards, EXPANDED_ROLE, DETAILS_ROLE, BUG_ALERT_INTERVAL_MS, bug_deadline_text, bug_mismatch_text,
                     set_card_notice, update_cards)
 from .chat_typing import TypingLabel, TypingPublisher
+from .client_restart import ClientRestart
 from .loading import LoadingOverlay, LoadingSphere
 from .identification import IdentificationPage
 from .bugzilla_page import BugEditDialog, BugzillaPage, TiBugBatchDialog
@@ -1575,7 +1576,7 @@ class MainWindow(QMainWindow, Async):
     redmine_progress = pyqtSignal(str)
     write_wait_changed = pyqtSignal(object, bool)
 
-    def __init__(self, folder, redmine_url='', redmine_statuses=None, installation_base=None):
+    def __init__(self, folder, redmine_url='', redmine_statuses=None, installation_base=None, restart_started_at=None):
         super().__init__()
         self.init_async()
         self.folder = folder
@@ -2126,6 +2127,8 @@ class MainWindow(QMainWindow, Async):
         self.notifications = Notifications(self)
         self.private_chats.incoming_message.connect(self.notifications.observe_private)
         self.loading_overlay = LoadingOverlay(self)
+        self.restart_requested = False
+        self.restart_monitor = ClientRestart(self, restart_started_at) if restart_started_at is not None else None
         QApplication.instance().installEventFilter(self)
         self.connect_store()
 
@@ -2472,7 +2475,8 @@ class MainWindow(QMainWindow, Async):
                 continue
             text = action.text()
             if text in ('Роли сотрудников', 'Набор стандартных стикеров…', 'Резервная копия', 'Часовой пояс…', 'Проект поиска оснований…',
-                        'Проект СППИ…', 'Проект УОТ…', 'Исключения выгрузки УОТ…', 'Автообновление досок…'):
+                        'Проект СППИ…', 'Проект УОТ…', 'Исключения выгрузки УОТ…', 'Автообновление досок…',
+                        'Перезапустить у всех'):
                 action.setEnabled(permissions.get('admin', False))
             elif text == 'Выгрузить баг из Bugzilla…':
                 action.setEnabled(self.store is not None and not self.access_restricted and not self.bugzilla_loading)
@@ -2566,7 +2570,8 @@ class MainWindow(QMainWindow, Async):
                 ('Сотрудники', (action('Роли сотрудников', lambda: self.open_access()),)),
                 ('Рабочее пространство', (action('Часовой пояс…', self.change_timezone),
                                           action('Набор стандартных стикеров…', self.open_sticker_pack),
-                                          action('Резервная копия', self.backup))),
+                                          action('Резервная копия', self.backup),
+                                          action('Перезапустить у всех', self.request_workspace_restart))),
             )),
             ('История создания КРИС ТИ', (
                 ('', (kris_delegation, kris_login)),
@@ -5027,16 +5032,20 @@ class MainWindow(QMainWindow, Async):
             basis_panel = ti_panel(overview.records, 'Основания')
             for value in references.get('basis', ()):
                 number = redmine.basis_number(value)
+                status = references.get('basis_statuses', {}).get(value)
                 if number:
-                    status = references.get('basis_statuses', {}).get(value)
                     def basis(_=False, entry=number):
                         self.follow_ti_relation('basis', entry, current)
                     chip = button(number, basis, basis_panel, 'chip')
+                    chip.setObjectName('TiBasisChip')
+                    chip.setProperty('tone', redmine.basis_tone(status))
                     chip.setToolTip(status or 'Задача не найдена')
                     basis_panel.setAlignment(chip, Qt.AlignLeft)
                     basis_panel.addWidget(ti_text(status or 'Задача не найдена', 'Muted'))
                 else:
-                    basis_panel.addWidget(ti_text(value))
+                    chip = ti_text(value, 'FactChip')
+                    chip.setProperty('tone', redmine.basis_tone(status))
+                    basis_panel.addWidget(chip, alignment=Qt.AlignLeft)
             if not references.get('basis'):
                 basis_panel.addWidget(ti_text('Нет оснований', 'Muted'))
 
@@ -7955,6 +7964,25 @@ class MainWindow(QMainWindow, Async):
         if folder:
             self.mutate(lambda rid: self.store.backup(folder), 'Проверенная резервная копия создана')
 
+    def request_workspace_restart(self):
+        store = self.store
+        if not store or self.access_restricted or not self.permissions.get('admin', False):
+            return
+        if QMessageBox.question(
+                self, 'Перезапустить у всех',
+                'Файлы новой версии уже скопированы? Запущенные клиенты перезапустятся через 60 секунд.',
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+            return
+        self.mutate(store.request_client_restart, 'Команда перезапуска отправлена', refresh_board=False)
+
+    def exit_for_restart(self):
+        self.restart_requested = True
+        self.stop_for_exit()
+        for dialog in self.findChildren(QDialog):
+            dialog.hide()
+        self.hide()
+        QApplication.instance().exit()
+
     def closeEvent(self, event):
         if self.notifications.background() and not self.notifications.exiting:
             self.hide()
@@ -7979,6 +8007,12 @@ class MainWindow(QMainWindow, Async):
             if dialog.isVisible():
                 event.ignore()
                 return
+        self.stop_for_exit()
+        event.accept()
+
+    def stop_for_exit(self):
+        if self.restart_monitor is not None:
+            self.restart_monitor.stop()
         QApplication.instance().removeEventFilter(self)
         self.debounce.stop()
         self.timer.stop()
@@ -7992,4 +8026,3 @@ class MainWindow(QMainWindow, Async):
         self.redmine_login = None
         self.bugzilla_session = None
         self.bugzilla_cards.clear()
-        event.accept()

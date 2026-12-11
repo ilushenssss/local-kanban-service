@@ -209,10 +209,10 @@ QPushButton[variant="settings"] { text-align: left; padding: 8px 10px; }
 QMenu { background: %(background)s; border: 1px solid %(border)s; padding: 4px; }
 QMenu::item { padding: 6px 18px; }
 QMenu::item:selected { background: %(selection)s; color: %(selected_text)s; }
-QLabel#FactChip[tone="green"] { color: %(green_text)s; background: %(green_surface)s; }
+QLabel#FactChip[tone="green"], QPushButton#TiBasisChip[tone="green"] { color: %(green_text)s; background: %(green_surface)s; }
 QLabel#FactChip[tone="yellow"] { color: %(yellow_text)s; background: %(yellow_surface)s; }
-QLabel#FactChip[tone="red"] { color: %(red_text)s; background: %(red_surface)s; }
-QLabel#FactChip[tone="neutral"] { color: %(secondary)s; background: %(hover)s; }
+QLabel#FactChip[tone="red"], QPushButton#TiBasisChip[tone="red"] { color: %(red_text)s; background: %(red_surface)s; }
+QLabel#FactChip[tone="neutral"], QPushButton#TiBasisChip[tone="neutral"] { color: %(secondary)s; background: %(hover)s; }
 QPlainTextEdit#UotDescription { background: %(background)s; border-color: transparent; padding: 2px; }
 QPlainTextEdit#UotDescription:focus { border-color: %(accent)s; }
 QLabel#UotTimelineHeader { background: %(column)s; color: %(muted)s; padding-left: 9px; font-weight: 600; }

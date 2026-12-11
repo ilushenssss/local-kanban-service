@@ -88,6 +88,12 @@ def basis_number(value):
     return match.group().upper() if match else None
 
 
+def basis_tone(status):
+    if not status:
+        return 'neutral'
+    return 'green' if status_key(status) == 'ти утверждено' else 'red'
+
+
 CHECK_SHEET_FIELD = 'Лист проверки оформлен?'
 BUG_REFERENCE_SEPARATOR = re.compile(r'[,，﹐、､،\r\n\x85\u2028\u2029]+')
 SINGLE_BUG_REFERENCE = re.compile(r'(?:(?:bz|bug|баг)\s*)?\s*[#№]?\s*[0-9]+', re.IGNORECASE)
