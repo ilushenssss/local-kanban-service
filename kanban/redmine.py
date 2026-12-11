@@ -923,6 +923,8 @@ def change_kris_fields(client, ti_id, issue_id, parent_id, role, *, status=None,
 
 KRIS_NEW_STATUS = 'новая задача'
 KRIS_CODING_STATUS = 'кодирование'
+TI_CODING_COLUMNS = {'согласовано с рп', 'ти открыто'}
+KRIS_CODING_TRACKER = 'КРИС_КОД_Р'
 
 
 def is_manager_transition(source, target):
@@ -944,7 +946,8 @@ def kris_delegated_status_choices(client, statuses):
         raise RedmineError('Не удалось получить список статусов из Redmine.') from None
 
 
-def change_kris_as_manager(client, ti_id, issue_id, parent_id, project_id, action, target_id, *, due_date=None):
+def change_kris_as_manager(client, ti_id, issue_id, parent_id, project_id, action, target_id, *,
+                           due_date=None, ti_coding=False):
     from redminelib.exceptions import AuthError, ForbiddenError, ResourceNotFoundError, ValidationError
 
     try:
@@ -956,6 +959,8 @@ def change_kris_as_manager(client, ti_id, issue_id, parent_id, project_id, actio
         require_kris_subtask(client, issue, issue_id, parent_id, 'manager', 'Подзадачу')
         if (issue.get('project') or {}).get('id') != project_id:
             raise RedmineError('Подзадача больше не относится к проекту КРИС_ТИ.')
+        if ti_coding and status_key((issue.get('tracker') or {}).get('name') or '') != status_key(KRIS_CODING_TRACKER):
+            raise RedmineError('Подзадача больше не относится к трекеру КРИС_КОД_Р.')
         changes = {}
         if action == 'status':
             current = issue.get('status') or {}
@@ -969,11 +974,13 @@ def change_kris_as_manager(client, ti_id, issue_id, parent_id, project_id, actio
                 if status != KRIS_NEW_STATUS and target_status != KRIS_CODING_STATUS:
                     raise RedmineError('Через менеджера разрешены только переходы из «Новая задача» или в «Кодирование».')
                 changes['status_id'] = target_id
+            if ti_coding and target_status != KRIS_CODING_STATUS:
+                raise RedmineError('Заявка на кодирование допускает только статус «Кодирование».')
             if target_status == KRIS_CODING_STATUS:
                 if not due_date:
                     raise RedmineError('Укажите срок завершения для перехода в «Кодирование».')
                 due_date = date.fromisoformat(due_date).isoformat()
-                if 'status_id' in changes:
+                if 'status_id' in changes or ti_coding and issue.get('due_date') != due_date:
                     changes['due_date'] = due_date
                 elif issue.get('due_date') != due_date:
                     raise RedmineError('Подзадача уже в «Кодировании». Срок можно изменить обычным способом.')

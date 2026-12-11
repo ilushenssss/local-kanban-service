@@ -1,12 +1,13 @@
+from datetime import date
 import json
 import tempfile
 import unittest
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, call, patch
 
 from support import add_active_user
 from kanban.kris_queue import KrisQueue
-from kanban import redmine
+from kanban import bugzilla, redmine, ti_coding
 from kanban.store import AccessDenied, Busy, SCHEMA_VERSION, Store
 
 
@@ -221,6 +222,118 @@ class KrisQueueTest(unittest.TestCase):
         self.assertEqual(entry['edit']['target_name'], 'Участник')
         self.assertIn('manager-rm', entry['message'])
         self.assertEqual(entry['manager'], 'Менеджер')
+
+    def test_coding_updates_all_linked_bugs_then_queues_only_coding_trackers(self):
+        from PyQt5.QtCore import QTimeZone
+
+        store = self.admin.store
+        board = store.board_action('Проект / ТИ', column_names=['Согласовано с РП', 'ТИ открыто'])
+        column = 'Согласовано с РП'
+        config = {'url': 'https://bugs.example.test', 'domain': 'example.test'}
+        references = {'ti_number': 'ТИ-0028р4', 'bugs': ['12, 14', '#12']}
+        store.set_connection_settings(bugzilla_config=config)
+        store.link_redmine_issue(board, 42, 'Редакция документации', column, column,
+                                 issue_references=references)
+        progress = {'parent_id': 72, 'subtasks': [{'id': uid} for uid in (81, 82, 83)], 'done': 0, 'total': 3}
+        store.save_kris_progress(board, 42, 1, progress)
+        store.set_board_access(board, [self.employee_id], store.profile()['id'])
+        task, = store.redmine_tasks(board, issue_id=42)
+        base = store.folder
+        (base / 'all_project.json').write_text(json.dumps({'Проект': 49}), encoding='utf-8')
+        redmine_client = Mock()
+        redmine_client.issue.get.return_value.raw.return_value = {
+            'project': {'id': 49}, 'custom_fields': [{'name': 'Расположение ТИ', 'value': '#42'}],
+            'children': [{'id': uid, 'tracker': {'name': tracker}, 'status': {'name': 'Новая задача'},
+                          'custom_fields': [{'name': 'Приложение', 'value': point}],
+                          'assigned_to': {'id': assignee}}
+                         for uid, tracker, point, assignee in (
+                             (83, 'КРИС_КОД_Р', '10', 31), (82, 'КРИС_КОД_В', 1, 25), (81, 'КРИС_КОД_Р', '1', 29))]}
+        redmine_client.issue_status.all.return_value = [SimpleNamespace(id=7, name='Кодирование')]
+        redmine_client.user.get.return_value.raw.return_value = {
+            'firstname': 'Анна', 'lastname': 'Смирнова', 'login': 'smirnova'}
+        bugs = {number: {'id': int(number), 'status': 'Открыто', 'assigned_to': 'old@example.test',
+                         'cf_time_limit': due}
+                for number, due in (('12', '2099-12-19'), ('14', '2099-12-20'))}
+        auth = {'login': 'employee@example.test', 'password': 'local'}
+        comments = {}
+
+        def update_bug(url, number, fields, *, comment, **_):
+            bugs[number].update(fields)
+            comments[number] = [{'creator': auth['login'], 'text': comment}]
+            return {}
+
+        def send(column_name, request_id):
+            employee_store = self.employee.store
+            with employee_store.write_priority.operation():
+                return ti_coding.send(employee_store, redmine_client, base, task, column_name, self.url, config, auth,
+                                      QTimeZone.utc(), request_id, lambda _: None)
+
+        with patch('kanban.redmine.read_issue', return_value={'title': task['title'], 'issue_references': references}), \
+                patch('kanban.bugzilla.xml_request', return_value={'users': [
+                    {'name': 'smirnova@example.test', 'real_name': 'Смирнова Анна'}]}) as users, \
+                patch('kanban.bugzilla.read_bug_details', side_effect=lambda url, number, **_: dict(bugs[number])), \
+                patch('kanban.bugzilla.read_bug_comments', side_effect=lambda url, number, **_: comments.get(number, [])), \
+                patch('kanban.bugzilla.add_bug_comment') as add_comment, \
+                patch('kanban.bugzilla.common_bug_statuses', return_value={'Кодирование': {'resolutions': ()}}), \
+                patch('kanban.bugzilla.update_bug_fields') as update:
+            with self.assertRaises(AccessDenied):
+                send(column, 'denied')
+            self.admin.configure(self.manager_id, [self.employee_id])
+            with self.assertRaisesRegex(ValueError, 'доступен в колонках'):
+                send('ТИ открыто', 'wrong-column')
+            update.assert_not_called()
+            def partial(url, number, fields, **options):
+                if number == '14':
+                    raise bugzilla.BugzillaError('Ошибка перехода')
+                return update_bug(url, number, fields, **options)
+
+            update.side_effect = partial
+            result, errors = send(column, 'partial')
+            self.assertIsNone(result)
+            self.assertIn('Обработано багов: 1 из 2', errors[-1])
+            self.assertEqual(self.employee.history(own=True), [])
+            update.side_effect = update_bug
+            result, errors = send(column, 'complete')
+            self.assertEqual(errors, [])
+            processed, request, due = result
+            self.assertEqual((processed, due), (2, '2099-12-20'))
+            for entry in users.call_args_list:
+                self.assertIn('smirnova@example.test', entry.args[2]['match'])
+            self.assertEqual(update.call_args_list, [
+                call(config['url'], number, {'status': 'Кодирование', 'assigned_to': 'smirnova@example.test'},
+                     comment='ТИ-0028р4 Согласовано с РП', **auth) for number in ('12', '14', '14')])
+            self.assertEqual(send(column, 'repeated'), (result, []))
+            self.assertEqual(update.call_count, 3)
+            add_comment.assert_not_called()
+            self.assertTrue(redmine_client.user.get.call_args_list)
+            self.assertTrue(all(entry == call(29) for entry in redmine_client.user.get.call_args_list))
+        entry, = self.employee.history(own=True)
+        self.assertEqual((entry['id'], entry['edit']['issue_ids'], entry['edit']['due_date']),
+                         (request, [81, 83], '2099-12-20'))
+        self.assertIsNone(self.admin.claim(self.url))
+        with patch('kanban.kris_queue.redmine.connect', return_value=redmine_client), \
+                patch('kanban.kris_queue.redmine.change_kris_as_manager') as change, \
+                patch('kanban.kris_queue.redmine.read_kris_children', return_value=progress):
+            self.manager.process_one(self.url, ('manager-rm', 'local'), base)
+            self.assertEqual(change.call_args_list, [
+                call(redmine_client, 42, uid, 72, 49, 'status', 7, due_date=due, ti_coding=True) for uid in (81, 83)])
+        self.assertEqual(self.employee.history(own=True)[0]['state'], 'done')
+        today = date(2026, 12, 31)
+        self.assertEqual(ti_coding.deadline_for_coding(['2026-12-30'], today), '2027-01-01')
+        self.assertEqual(ti_coding.deadline_for_coding(['2026-12-31'], today), '2026-12-31')
+        self.assertEqual(ti_coding.deadline_for_coding([], today), '2027-01-01')
+
+    def test_coding_assignee_uses_exact_point_and_requires_a_unique_assigned_task(self):
+        parent = 'Документ п.1 Описание'
+        first = {'subject': f'{parent} п. 1 Код', 'assigned_to': {'id': 29}}
+        tenth = {'subject': f'{parent} п.10 Код', 'assigned_to': {'id': 31}}
+        self.assertEqual(ti_coding.point_one_assignee(parent, [tenth, first]), {'id': 29})
+        with self.assertRaisesRegex(ValueError, 'однозначно'):
+            ti_coding.point_one_assignee(parent, [first, first])
+        with self.assertRaisesRegex(ValueError, 'однозначно'):
+            ti_coding.point_one_assignee(parent, [tenth])
+        with self.assertRaisesRegex(ValueError, 'не назначен'):
+            ti_coding.point_one_assignee(parent, [dict(first, assigned_to=None)])
 
     def test_legacy_manager_cannot_claim_edits_after_migration_or_retry(self):
         board = self.admin.store.board_action('Проект / ТИ', column_names=['Проект ТИ'])

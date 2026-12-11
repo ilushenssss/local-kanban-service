@@ -1,8 +1,12 @@
+from concurrent.futures import ThreadPoolExecutor, TimeoutError
+import os
 from pathlib import Path
 import sqlite3
 import subprocess
 import sys
 import tempfile
+from threading import Event
+import time
 import unittest
 from support import add_active_user
 from kanban.store import Store, SCHEMA, SCHEMA_VERSION, AccessDenied, AccessRestricted
@@ -44,6 +48,101 @@ class PermissionsTest(unittest.TestCase):
                     self.fail('Duplicate KRIS TI creation was allowed')
         with self.admin.reserve_kris_parent(49, 42):
             self.assertEqual(self.admin.kris_creation_context(board, 42), expected)
+
+    def test_admin_refresh_takes_priority_over_manager_and_pending_personal_task(self):
+        private_board = self.employee.board_action('Личная очередь', personal=True)
+        column = self.employee.columns(private_board)[0]['id']
+        manager_column = self.manager.columns(self.bid)[0]['id']
+        project = self.admin.board_action('Проект / Версия', column_names=['ТИ открыто'])
+        first_write = Event()
+        finish_first = Event()
+        manager_started = Event()
+        manager_saved = Event()
+        finish_manager = Event()
+        admin_started = Event()
+        admin_saved = Event()
+        finish_admin = Event()
+        employee_waiting = Event()
+        notices = []
+        order = []
+
+        def notify_wait(waiting):
+            notices.append(waiting)
+            if waiting:
+                employee_waiting.set()
+
+        self.employee.write_priority.on_wait = notify_wait
+        self.employee.timeout = 0.1
+
+        def save_task(title):
+            return self.employee.save_task({'board_id': private_board, 'column_id': column, 'title': title})
+
+        def employee():
+            def running_write(c, uid):
+                first_write.set()
+                self.assertTrue(finish_first.wait(5))
+                order.append('employee-first-save')
+            self.employee.write('test_running_write', [], running_write)
+            save_task('Следующая задача')
+            order.append('employee-resumed')
+
+        def manager():
+            with self.manager.write_priority.operation():
+                manager_started.set()
+                self.manager.save_task(dict(board_id=self.bid, column_id=manager_column, title='Задача менеджера'))
+                order.append('manager')
+                manager_saved.set()
+                self.assertTrue(finish_manager.wait(5))
+
+        def admin():
+            with self.admin.write_priority.operation():
+                admin_started.set()
+                self.admin.link_redmine_issue(project, 42, 'ТИ', 'ТИ открыто', 'ТИ открыто')
+                order.append('admin')
+                admin_saved.set()
+                self.assertTrue(finish_admin.wait(5))
+
+        with ThreadPoolExecutor(max_workers=3) as executor:
+            worker = executor.submit(employee)
+            try:
+                self.assertTrue(first_write.wait(5))
+                manager_action = executor.submit(manager)
+                self.assertTrue(manager_started.wait(5))
+                admin_action = executor.submit(admin)
+                self.assertTrue(admin_started.wait(5))
+                self.assertFalse(admin_saved.is_set())
+                finish_first.set()
+                self.assertTrue(admin_saved.wait(5))
+                self.assertTrue(employee_waiting.wait(5))
+                self.assertFalse(manager_saved.is_set())
+                with self.assertRaises(TimeoutError):
+                    worker.result(timeout=0.2)
+                finish_admin.set()
+                self.assertTrue(manager_saved.wait(5))
+                self.assertFalse(worker.done())
+            finally:
+                finish_first.set()
+                finish_admin.set()
+                finish_manager.set()
+            for action in (worker, manager_action, admin_action):
+                action.result(timeout=5)
+
+        self.assertEqual(order, ['employee-first-save', 'admin', 'manager', 'employee-resumed'])
+        self.assertEqual(notices, [True, False])
+
+    def test_expired_priority_is_ignored_and_failed_action_releases_its_lease(self):
+        folder = self.admin.write_priority.folder
+        folder.mkdir(exist_ok=True)
+        expired = folder / '2-interrupted'
+        expired.touch()
+        past = time.time() - 3600
+        os.utime(expired, (past, past))
+        with self.employee.exclusive():
+            self.assertTrue(self.employee.lock.exists())
+        with self.assertRaisesRegex(ValueError, 'Ошибка обновления'):
+            with self.admin.write_priority.operation():
+                raise ValueError('Ошибка обновления')
+        self.assertEqual(list(folder.iterdir()), [expired])
 
     def test_archiving_project_boards_uses_target_board_management_permissions(self):
         own = self.manager.board_action('Проект / Доска менеджера')
@@ -114,18 +213,21 @@ class PermissionsTest(unittest.TestCase):
         admin_id = self.admin.profile()['id']
         for client in (self.employee, self.manager):
             with self.assertRaises(AccessDenied):
-                client.set_user_restricted(self.eid, True)
+                client.set_user_restricted(self.eid, True, message='Текст блокировки')
         with self.assertRaises(ValueError):
             self.admin.set_user_restricted(admin_id, True)
-        self.assertTrue(self.admin.set_user_restricted(self.eid, True, 'restrict'))
-        self.assertTrue(self.admin.set_user_restricted(self.eid, True, 'restrict'))
-        with self.assertRaises(AccessRestricted):
+        note = 'Свяжитесь с администратором.\nДоступ восстанавливается по заявке.'
+        self.assertTrue(self.admin.set_user_restricted(self.eid, True, 'restrict', message=note))
+        self.assertTrue(self.admin.set_user_restricted(self.eid, True, 'restrict', message=note))
+        with self.assertRaises(AccessRestricted) as startup:
             Store(self.admin.folder, 'employee')
+        self.assertEqual(startup.exception.screen_message, note)
         for action in (self.employee.boards, lambda: self.employee.detail(tid),
                        lambda: self.employee.notification_snapshot(0), self.employee.timezone,
                        lambda: self.employee.comment(tid, 'Запись после блокировки')):
-            with self.assertRaises(AccessRestricted):
+            with self.assertRaises(AccessRestricted) as current:
                 action()
+            self.assertEqual(current.exception.screen_message, note)
         with self.assertRaises(ValueError):
             self.admin.set_role(self.eid, 'admin')
         self.assertFalse(self.admin.set_user_restricted(self.eid, False))
@@ -135,6 +237,10 @@ class PermissionsTest(unittest.TestCase):
         with self.admin.connection() as c:
             self.assertEqual(c.execute("SELECT COUNT(*) FROM access_history WHERE operation='user_restricted' "
                                        "AND payload IN (?,?)", (f'[{self.eid}, true]', f'[{self.eid}, false]')).fetchone()[0], 3)
+        self.admin.set_user_restricted(self.eid, True)
+        with self.assertRaises(AccessRestricted) as default:
+            self.employee.boards()
+        self.assertEqual(default.exception.screen_message, 'Доступ в TeamSync ограничен администратором')
 
     def test_employee_task_rights_are_admin_only_and_board_scoped(self):
         task = self.employee.detail(self.task['id'])

@@ -405,6 +405,37 @@ def read_bug_comments(url, bug_id, *, login, password):
     return response_list(bug, 'comments')
 
 
+def has_comment(url, bug_id, text, *, login, password):
+    comments = read_bug_comments(url, bug_id, login=login, password=password)
+    return any((comment.get('creator') or comment.get('author') or '').casefold() == login.casefold()
+               and (comment.get('text') or '').strip() == text for comment in comments)
+
+
+def find_assignee(url, accounts, full_name, *, login, password):
+    def name_key(value):
+        return sorted(re.findall(r'[^\W\d_]+', value.casefold().replace('ё', 'е')))
+
+    words = full_name.split()
+    queries = sorted(accounts | ({full_name, ' '.join(reversed(words))} if words else set()))
+    if not queries:
+        raise BugzillaError('Redmine не вернул имя или логин исполнителя КРИС_КОД_Р.')
+    result = xml_request(parse_url(url), 'User.get', {'match': queries,
+                         'include_fields': ['name', 'email', 'real_name', 'can_login']}, login, password)
+    exact, names = set(), set()
+    for user in response_list(result, 'users'):
+        account = user.get('name') or user.get('email')
+        if not account or not user.get('can_login', True):
+            continue
+        if {account.casefold(), (user.get('email') or '').casefold()} & accounts:
+            exact.add(account)
+        if words and name_key(user.get('real_name') or '') == name_key(full_name):
+            names.add(account)
+    matched = exact or names
+    if len(matched) != 1:
+        raise BugzillaError(f'В Bugzilla не удалось однозначно определить исполнителя КРИС_КОД_Р «{full_name or queries[0]}».')
+    return matched.pop()
+
+
 def department_comments(url, project, employees, domain, start, end, calendar_day, *, login, password):
     """Return individual comments posted by department members, including on closed bugs."""
     from datetime import timedelta

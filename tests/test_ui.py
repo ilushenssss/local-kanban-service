@@ -224,6 +224,27 @@ class UITest(unittest.TestCase):
             self.assertEqual(set(self.store.bugzilla_board_snapshot(board)['cards']), {'60'})
         self.assertEqual(self.store.board_snapshot(None, {}, 'uot')[-1]['tasks'][0]['id'], 50)
 
+    def test_pending_employee_save_shows_priority_wait_and_resumes(self):
+        employee = Store(self.store.folder, 'colleague')
+        self.store.set_role(employee.profile()['id'], 'employee')
+        board = employee.board_action('Личная доска', personal=True)
+        column = employee.columns(board)[0]['id']
+        with patch('kanban.ui.Store', return_value=employee):
+            window = MainWindow(str(self.store.folder))
+            self.windows.append(window)
+            window.show()
+            wait_for(lambda: not window.loading and board in window.board_items)
+        window.timer.stop()
+        with self.store.write_priority.operation():
+            window.mutate(lambda rid: employee.save_task(
+                dict(board_id=board, column_id=column, title='Сохранить после обновления'), rid),
+                show_loading=True, refresh_board=False)
+            wait_for(window.write_wait_label.isVisible)
+            self.assertIn('приоритетом', window.loading_overlay.accessibleName())
+            self.assertTrue(window.mutating)
+        wait_for(lambda: not window.mutating and window.write_wait_label.isHidden())
+        self.assertEqual(window.status.text(), 'Сохранено')
+
     def test_foreground_refresh_blocks_controls_and_releases_them_on_error(self):
         from threading import Event
 
@@ -968,21 +989,20 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
                 self.windows.append(employee)
                 employee.show()
                 wait_for(lambda: employee.restricted_page.isVisible())
+                self.assertEqual(employee.restricted_page.text(), 'Доступ в TeamSync ограничен администратором')
                 w.notifications.poll()
                 wait_for(lambda: toast.called and w.notification_button.text() == '1')
                 self.assertIn('Запрос на доступ', toast.call_args.args[0])
 
-            def approve(dialog):
-                wait_for(lambda: not dialog.jobs)
-                item = dialog.list.currentItem()
-                self.assertEqual(item.data(0, Qt.UserRole)['id'], uid)
-                self.assertEqual(item.checkState(0), Qt.Checked)
-                item.setCheckState(0, Qt.Unchecked)
-                wait_for(lambda: not dialog.jobs)
-                return dialog.result()
-
-            with patch.object(QDialog, 'exec_', new=approve):
-                w.notifications.tray.messageClicked.emit()
+            w.notifications.tray.messageClicked.emit()
+            catalog = w.detail_windows[('catalog', None, 'users')]
+            wait_for(lambda: not catalog.jobs and catalog.list.currentItem() is not None)
+            item = catalog.list.currentItem()
+            self.assertEqual(item.data(0, Qt.UserRole)['id'], uid)
+            self.assertEqual(item.checkState(0), Qt.Checked)
+            item.setCheckState(0, Qt.Unchecked)
+            wait_for(lambda: not catalog.jobs)
+            catalog.close()
             employee.refresh()
             wait_for(lambda: employee.workspace_page.isVisible() and employee.store is not None)
 
@@ -1495,10 +1515,11 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
         wait_for(lambda: w.messenger.sticker is not None)
         w.messenger.remove_sticker()
         dialog.list.setCurrentItem(item)
-        with patch.object(QMessageBox, 'question', return_value=QMessageBox.No):
+        with patch.object(QInputDialog, 'getMultiLineText', return_value=('Черновик', False)):
             QTest.keyClick(dialog.list, Qt.Key_Space)
         self.assertEqual(item.checkState(0), Qt.Unchecked)
-        with patch.object(QMessageBox, 'question', return_value=QMessageBox.Yes):
+        message = 'Свяжитесь с администратором.\nНомер обращения <123>.'
+        with patch.object(QInputDialog, 'getMultiLineText', return_value=(message, True)):
             QTest.keyClick(dialog.list, Qt.Key_Space)
             wait_for(lambda: not dialog.jobs)
         self.assertEqual(item.checkState(0), Qt.Checked)
@@ -1506,7 +1527,8 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
         wait_for(lambda: w.access_restricted)
         self.assertFalse(w.workspace_page.isVisible())
         self.assertTrue(w.restricted_page.isVisible())
-        self.assertEqual(w.restricted_page.text(), 'Доступ в TeamSync ограничен администратором')
+        self.assertEqual(w.restricted_page.text(), message)
+        self.assertEqual(w.restricted_page.textFormat(), Qt.PlainText)
         self.assertEqual(w.restricted_page.alignment(), Qt.AlignCenter)
         self.assertEqual(w.restricted_page.grab().toImage().pixelColor(4, 4).name(), '#ffffff')
         self.assertFalse(task_dialog.isVisible())
@@ -2879,9 +2901,11 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
                 open_url.assert_called_once()
                 self.assertEqual(open_url.call_args.args[0].toString(), url + 'issues/42')
             save = next(button for button in dialog.findChildren(QPushButton) if button.text() == 'Сохранить статус')
+            coding = next(button for button in dialog.findChildren(QPushButton) if button.text() == 'В кодирование')
             self.assertEqual([combo.itemText(i) for i in range(combo.count())], names)
             self.assertEqual(combo.currentText(), names[0])
             self.assertFalse(save.isEnabled())
+            self.assertFalse(coding.isEnabled())
             combo.setCurrentIndex(2)
             save.click()
             wait_for(lambda: combo.isEnabled() and combo.currentIndex() == 0)
@@ -2900,6 +2924,10 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
             save.click()
             wait_for(lambda: combo.isEnabled() and not save.isEnabled())
             self.assertEqual(combo.toolTip(), 'Утверждено')
+            self.assertTrue(coding.isEnabled())
+            with patch.object(window, 'send_ti_to_coding', return_value=False) as send:
+                coding.click()
+                self.assertEqual(send.call_args.args[2], 'ТИ открыто')
             opened.append(True)
             dialog.hide()
             return QDialog.Accepted
@@ -4648,6 +4676,7 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
         } for number in (42, 43, 44)})
         self.grant_all(board)
         employee = Store(self.store.folder, 'colleague')
+        self.store.set_role(employee.profile()['id'], 'employee')
         with patch('kanban.ui.Store', return_value=employee):
             window = MainWindow(str(self.store.folder))
             self.windows.append(window)
@@ -4669,6 +4698,7 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
         def inspect(dialog):
             dialog.show()
             link = next(button for button in dialog.findChildren(QPushButton) if button.text() == 'Привязать баги')
+            self.assertFalse(any(button.text() == 'В кодирование' for button in dialog.findChildren(QPushButton)))
             self.assertTrue(link.isVisible())
             link.click()
             wait_for(lambda: not window.mutating and not link.isVisible())

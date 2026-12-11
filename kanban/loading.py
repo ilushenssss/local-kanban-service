@@ -69,6 +69,7 @@ class LoadingOverlay(QWidget):
     def __init__(self, window):
         super().__init__(window)
         self.operations = {}
+        self.write_wait = ''
         self.clock = QElapsedTimer()
         self.timer = QTimer(self)
         self.timer.setInterval(32)
@@ -86,7 +87,7 @@ class LoadingOverlay(QWidget):
     def begin(self, message):
         token = object()
         self.operations[token] = message
-        self.setAccessibleName(message)
+        self.setAccessibleName(self.write_wait or message)
         self.setGeometry(self.parentWidget().rect())
         self.show()
         self.raise_()
@@ -99,7 +100,7 @@ class LoadingOverlay(QWidget):
     def end(self, token):
         self.operations.pop(token, None)
         if self.operations:
-            self.setAccessibleName(next(reversed(self.operations.values())))
+            self.setAccessibleName(self.write_wait or next(reversed(self.operations.values())))
             self.update()
         else:
             self.timer.stop()
@@ -110,7 +111,13 @@ class LoadingOverlay(QWidget):
             return
         self.operations[token] = message
         if token is next(reversed(self.operations)):
-            self.setAccessibleName(message)
+            self.setAccessibleName(self.write_wait or message)
+            self.update()
+
+    def set_write_wait(self, message):
+        self.write_wait = message
+        if self.operations:
+            self.setAccessibleName(message or next(reversed(self.operations.values())))
             self.update()
 
     def paintEvent(self, event):

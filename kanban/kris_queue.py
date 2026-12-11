@@ -198,7 +198,7 @@ class KrisQueue:
         return name.partition(' / ')[0], revision
 
     def enqueue_manager_edit(self, board_id, ti_id, parent_id, issue_ids, url, action, target_id, *,
-                             target_name='', due_date=None):
+                             target_name='', due_date=None, coding_column=None, request_id=None):
         issue_ids = list(dict.fromkeys(issue_ids))
         if (not issue_ids or action not in ('status', 'assign')
                 or any(type(uid) is not int or uid <= 0 for uid in (parent_id, target_id, *issue_ids))):
@@ -212,18 +212,52 @@ class KrisQueue:
             due_date = date.fromisoformat(due_date).isoformat()
         plan = dict(board_id=board_id, parent_id=parent_id, issue_ids=issue_ids, action=action,
                     target_id=target_id, target_name=target_name, due_date=due_date)
+        if coding_column is not None:
+            if not coding:
+                raise ValueError('Выберите статус «Кодирование».')
+            plan['ti_coding'] = True
 
         def apply(c, uid):
             project, _ = self.manager_edit_context_in(c, uid, board_id, ti_id, parent_id, issue_ids, url)
+            if coding_column is not None:
+                self.require_coding_column_in(c, board_id, ti_id, coding_column)
             manager = self.manager_in(c)
             if manager is None:
                 raise ValueError('Выберите менеджера для выполнения заявок КРИС_ТИ.')
+            encoded = json.dumps(plan, ensure_ascii=False)
+            if coding_column is not None:
+                pending = c.execute("""SELECT id FROM kris_requests WHERE manager_id=? AND issue_id=?
+                    AND requester_id=? AND redmine_url=? AND plan=? AND operation='manager_edit'
+                    AND state IN ('queued','running') ORDER BY id LIMIT 1""",
+                                    (manager['id'], ti_id, uid, url, encoded)).fetchone()
+                if pending:
+                    return pending['id']
             return c.execute("""INSERT INTO kris_requests(requester_id,manager_id,project,issue_id,
                 redmine_url,plan,state,created_at,operation,next_attempt,edit_next_attempt)
                 VALUES(?,?,?,?,?,?,'queued',?,'manager_edit',?,0)""",
-                             (uid, manager['id'], project, ti_id, url, json.dumps(plan, ensure_ascii=False), now(), float('inf'))).lastrowid
+                             (uid, manager['id'], project, ti_id, url, encoded, now(), float('inf'))).lastrowid
 
-        return self.store.write('kris_manager_edit_enqueue', [ti_id, url, plan], apply)
+        return self.store.write('kris_manager_edit_enqueue', [ti_id, url, plan], apply, request_id)
+
+    def require_coding_column_in(self, c, board_id, ti_id, expected):
+        row = self.store.ti_editable_link_in(c, board_id, ti_id)
+        column = c.execute('SELECT name FROM columns WHERE board_id=? AND id=?',
+                           (board_id, row['column_id'])).fetchone()
+        if not column or column['name'] != expected or redmine.status_key(expected) not in redmine.TI_CODING_COLUMNS:
+            raise ValueError('Перевод в кодирование доступен в колонках «Согласовано с РП» и «ТИ открыто».')
+        return row
+
+    def coding_context(self, board_id, ti_id, parent_id, issue_ids, url, column, config):
+        with self.store.connection() as c:
+            c.execute('BEGIN')
+            requester = self.store.actor(c)
+            project, _ = self.manager_edit_context_in(c, requester['id'], board_id, ti_id, parent_id, issue_ids, url)
+            row = self.require_coding_column_in(c, board_id, ti_id, column)
+            if self.manager_in(c) is None:
+                raise ValueError('Выберите менеджера для выполнения заявок КРИС_ТИ.')
+            if self.store.bugzilla_settings_in(c) != config:
+                raise ValueError('Настройки Bugzilla изменились.')
+            return project, self.store.linked_bug_ids([row]) - {''}
 
     def claim(self, url):
         with self.store.connection() as c:
@@ -403,11 +437,13 @@ class KrisQueue:
             if target not in members:
                 raise ValueError('Исполнитель больше не входит в проект КРИС_ТИ.')
         saved, errors = [], []
+        options = {'ti_coding': True} if plan.get('ti_coding') else {}
         for issue in issues:
             try:
                 if recheck((issue,))[0] != project:
                     raise ValueError('Проект доски изменился.')
-                redmine.change_kris_as_manager(client, ti_id, issue, parent, project_id, action, target, due_date=due_date)
+                redmine.change_kris_as_manager(client, ti_id, issue, parent, project_id, action, target,
+                                               due_date=due_date, **options)
             except ValueError as error:
                 errors.append(f'#{issue} · {error}')
                 if isinstance(error, (AccessDenied, redmine.RedmineAuthError)):

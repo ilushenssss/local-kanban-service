@@ -678,11 +678,17 @@ class RedmineTest(unittest.TestCase):
         redmine.change_kris_as_manager(*args, 'status', 2, due_date='2026-12-20')
         with self.assertRaisesRegex(redmine.RedmineError, 'уже'):
             redmine.change_kris_as_manager(*args, 'status', 2, due_date='2026-12-21')
+        issue['tracker'] = {'name': 'КРИС_КОД_В'}
+        with self.assertRaisesRegex(redmine.RedmineError, 'трекеру КРИС_КОД_Р'):
+            redmine.change_kris_as_manager(*args, 'status', 2, due_date='2026-12-21', ti_coding=True)
+        issue['tracker'] = {'name': 'КРИС_КОД_Р'}
+        redmine.change_kris_as_manager(*args, 'status', 2, due_date='2026-12-21', ti_coding=True)
         redmine.change_kris_as_manager(*args, 'assign', 17)
         with self.assertRaisesRegex(redmine.RedmineError, 'Недопустимое'):
             redmine.change_kris_as_manager(*args, 'due', 17)
         self.assertEqual(client.issue.update.call_args_list, [
-            call(81, status_id=3), call(81, status_id=2, due_date='2026-12-20'), call(81, assigned_to_id=17)])
+            call(81, status_id=3), call(81, status_id=2, due_date='2026-12-20'),
+            call(81, due_date='2026-12-21'), call(81, assigned_to_id=17)])
 
     @unittest.skipUnless(find_spec('redminelib'), 'python-redmine is optional')
     def test_kris_combined_edit_does_not_change_status_if_due_date_conflicts(self):

@@ -19,8 +19,9 @@ from PyQt5.QtWidgets import (QApplication, QMainWindow, QWidget, QHBoxLayout, QV
     QCheckBox, QDialog, QDialogButtonBox, QFormLayout, QFrame, QGridLayout, QMessageBox, QInputDialog,
     QScrollArea, QFileDialog, QTabWidget, QTableWidget, QTableWidgetItem, QHeaderView, QMenu, QWidgetAction, QTabBar, QSplitter, QSpinBox,
     QStackedWidget, QTreeWidget, QTreeWidgetItem, QSizePolicy)
-from .store import Store, Busy, Conflict, AccessDenied, AccessRestricted, DatabaseTooNew, ACTIVITY_INTERVAL_SECONDS
-from . import bugzilla, installation, kris_creation, redmine
+from .store import (Store, Busy, Conflict, AccessDenied, AccessRestricted, DatabaseTooNew,
+                    ACTIVITY_INTERVAL_SECONDS, RESTRICTED_SCREEN_TEXT)
+from . import bugzilla, installation, kris_creation, redmine, ti_coding
 from .widgets import RegistrySelection, DateField, DeadlineCalendar, ChecklistEditor, PriorityCombo, PrioritySelector, MessageEdit, FitComboBox, ElidedLabel
 from .presentation import history_html, date_text, comments_html
 from .cards import (Cards, EXPANDED_ROLE, DETAILS_ROLE, BUG_ALERT_INTERVAL_MS, bug_deadline_text, bug_mismatch_text,
@@ -480,11 +481,14 @@ class CatalogDialog(QDialog, Async):
         if self.jobs or self.retry:
             apply_check(row[field])
             return
-        if column == 0 and restricted and QMessageBox.question(
-                self, 'Ограничить доступ', 'Ограничить доступ к TeamSync для «{}»?'.format(row['display_name']),
-                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
-            apply_check(row[field])
-            return
+        message = None
+        if column == 0 and restricted:
+            message, accepted = QInputDialog.getMultiLineText(
+                self, f'Ограничить доступ · {row["display_name"]}',
+                'Сообщение на экране блокировки. Оставьте поле пустым для стандартного текста.')
+            if not accepted:
+                apply_check(row[field])
+                return
         self.list.setEnabled(False)
         self.save_button.setEnabled(False)
         self.edit_button.setEnabled(False)
@@ -508,7 +512,8 @@ class CatalogDialog(QDialog, Async):
 
         setter = {0: self.store.set_user_restricted, 2: self.store.set_stickers_restricted,
                   3: self.store.set_uot_sector_head}[column]
-        self.work(lambda: setter(row['id'], restricted), done)
+        options = {'message': message} if column == 0 and restricted else {}
+        self.work(lambda: setter(row['id'], restricted, **options), done)
 
     def edit_entry(self):
         if not self.can_manage or self.jobs or self.retry or self.delete_retry or not self.list.currentItem():
@@ -1568,6 +1573,7 @@ class MainWindow(QMainWindow, Async):
     auto_refresh_started = pyqtSignal()
     bugzilla_progress = pyqtSignal(str)
     redmine_progress = pyqtSignal(str)
+    write_wait_changed = pyqtSignal(object, bool)
 
     def __init__(self, folder, redmine_url='', redmine_statuses=None, installation_base=None):
         super().__init__()
@@ -1623,7 +1629,7 @@ class MainWindow(QMainWindow, Async):
         central = self.workspace_page = QWidget()
         self.window_pages = QStackedWidget()
         self.window_pages.addWidget(central)
-        self.restricted_page = QLabel('Доступ в TeamSync ограничен администратором')
+        self.restricted_page = QLabel(RESTRICTED_SCREEN_TEXT)
         self.restricted_page.setTextFormat(Qt.PlainText)
         self.restricted_page.setAlignment(Qt.AlignCenter)
         self.restricted_page.setWordWrap(True)
@@ -2073,6 +2079,13 @@ class MainWindow(QMainWindow, Async):
         self.status.setTextFormat(Qt.PlainText)
         self.status.setWordWrap(True)
         status_layout.addWidget(self.status, 1)
+        self.write_wait_label = QLabel('Ожидание операции с более высоким приоритетом…')
+        self.write_wait_label.setObjectName('WorkspaceFooterStatus')
+        self.write_wait_label.setWordWrap(True)
+        self.write_wait_label.hide()
+        status_layout.addWidget(self.write_wait_label, 1)
+        self.waiting_writes = 0
+        self.write_wait_changed.connect(self.show_write_wait, Qt.QueuedConnection)
         self.workspace_status.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Preferred)
         status_layout.addStretch()
         self.board_chat_button = icon_button('chat', 'Чат доски', lambda: self.messenger.open_chat(),
@@ -2178,6 +2191,13 @@ class MainWindow(QMainWindow, Async):
             callback(result, error)
 
         self.work(fn, done)
+
+    def show_write_wait(self, store, waiting):
+        if self.store is store:
+            self.waiting_writes += 1 if waiting else -1
+            active = self.waiting_writes > 0
+            self.write_wait_label.setVisible(active)
+            self.loading_overlay.set_write_wait(self.write_wait_label.text() if active else '')
 
     def eventFilter(self, watched, event):
         if event.type() in (
@@ -2333,7 +2353,7 @@ class MainWindow(QMainWindow, Async):
                     or self.board_id != board_id or self.access_restricted):
                 return
             if isinstance(error, AccessRestricted):
-                self.set_access_restricted(True)
+                self.set_access_restricted(True, error.screen_message)
             elif error:
                 page.fail(error_text(error))
             else:
@@ -2390,7 +2410,7 @@ class MainWindow(QMainWindow, Async):
                     if isinstance(error, bugzilla.BugzillaAuthError):
                         self.reject_bugzilla_password(scope, password)
                     if isinstance(error, AccessRestricted):
-                        self.set_access_restricted(True)
+                        self.set_access_restricted(True, error.screen_message)
                         return
                     if isinstance(error, AccessDenied):
                         dialog.set_results([], start, end, 'UTC')
@@ -2488,7 +2508,7 @@ class MainWindow(QMainWindow, Async):
             if self.store is not store or self.access_restricted:
                 return
             if isinstance(error, AccessRestricted):
-                self.set_access_restricted(True)
+                self.set_access_restricted(True, error.screen_message)
             elif error:
                 self.status.setText('Не удалось подготовить HTML. ' + error_text(error))
             elif QDesktopServices.openUrl(QUrl.fromLocalFile(str(output))):
@@ -2698,7 +2718,7 @@ class MainWindow(QMainWindow, Async):
                 if self.store is not store:
                     return
                 if isinstance(error, AccessRestricted):
-                    self.set_access_restricted(True)
+                    self.set_access_restricted(True, error.screen_message)
                     return
                 if saving and error is None:
                     self.update_profile_button(self.profile_snapshot[0] if self.profile_snapshot else store.login, result)
@@ -2791,7 +2811,7 @@ class MainWindow(QMainWindow, Async):
                 if isinstance(error, bugzilla.BugzillaAuthError):
                     self.reject_bugzilla_password(scope, used_password)
                 elif isinstance(error, AccessRestricted):
-                    self.set_access_restricted(True)
+                    self.set_access_restricted(True, error.screen_message)
                 self.status.setText(error_text(error))
                 return
             self.bugzilla_session = (*scope, used_password)
@@ -2838,7 +2858,7 @@ class MainWindow(QMainWindow, Async):
         self.bugzilla_loading = True
         self.bugzilla_page.set_loading(True)
         self.status.setText('Запрос к Bugzilla…' if mode != 'single' else f'Загрузка бага #{number} из Bugzilla…')
-        self.work_with_loading(load, done, self.status.text(),
+        self.work_with_loading(lambda: store.write_priority.run(load), done, self.status.text(),
                                progress=self.bugzilla_progress if mode != 'single' else None)
 
     @staticmethod
@@ -2967,7 +2987,7 @@ class MainWindow(QMainWindow, Async):
             if isinstance(error, bugzilla.BugzillaAuthError):
                 self.reject_bugzilla_password(scope, password)
             elif isinstance(error, AccessRestricted):
-                self.set_access_restricted(True)
+                self.set_access_restricted(True, error.screen_message)
 
         def read_comments(dialog):
             if not same_session():
@@ -2990,7 +3010,7 @@ class MainWindow(QMainWindow, Async):
                     dialog.read_comments_button.show()
                     dialog.set_discussion_state('Не удалось загрузить комментарии. ' + error_text(error))
                     if isinstance(error, AccessRestricted):
-                        self.set_access_restricted(True)
+                        self.set_access_restricted(True, error.screen_message)
                     return
                 dialog.read_comments_button.hide()
                 dialog.show_comment_history(comments)
@@ -3068,7 +3088,8 @@ class MainWindow(QMainWindow, Async):
                 if not dialog.comment.toPlainText():
                     dialog.accept()
 
-            self.work_with_loading(submit, done, 'Сохранение в Bugzilla…', owner=dialog)
+            self.work_with_loading(lambda: store.write_priority.run(submit), done,
+                                   'Сохранение в Bugzilla…', owner=dialog)
 
         def send_comment(dialog):
             nonlocal password
@@ -3098,7 +3119,7 @@ class MainWindow(QMainWindow, Async):
                     if isinstance(error, bugzilla.BugzillaAuthError):
                         self.reject_bugzilla_password(scope, password)
                     elif isinstance(error, AccessRestricted):
-                        self.set_access_restricted(True)
+                        self.set_access_restricted(True, error.screen_message)
                     return
                 warning = ''
                 if same_session():
@@ -3201,7 +3222,7 @@ class MainWindow(QMainWindow, Async):
             if isinstance(error, bugzilla.BugzillaAuthError):
                 self.reject_bugzilla_password(scope, password)
             if isinstance(error, AccessRestricted):
-                self.set_access_restricted(True)
+                self.set_access_restricted(True, error.screen_message)
             return error_text(error)
 
         def load():
@@ -3296,6 +3317,7 @@ class MainWindow(QMainWindow, Async):
                         results.append(f'#{number} · Не отправлено')
                         continue
                     try:
+                        store.write_priority.wait()
                         if number not in store.ti_bug_targets(board_id, issue_id, config):
                             raise AccessDenied('Баг больше не связан с этой ТИ.')
                         current = read(number)
@@ -3378,7 +3400,8 @@ class MainWindow(QMainWindow, Async):
                 dialog.status.setText(message + warning)
                 self.status.setText(message + warning)
 
-            self.work_with_loading(send, sent, 'Отправка изменений в Bugzilla…', owner=dialog)
+            self.work_with_loading(lambda: store.write_priority.run(send), sent,
+                                   'Отправка изменений в Bugzilla…', owner=dialog)
 
         dialog.submit.clicked.connect(submit)
         dialog.set_ready(False, pending=True)
@@ -4080,7 +4103,9 @@ class MainWindow(QMainWindow, Async):
             return
         self.open_task({'board_id': self.board_id, 'column_id': column_id, 'title': ''})
 
-    def set_access_restricted(self, restricted):
+    def set_access_restricted(self, restricted, message=''):
+        if restricted:
+            self.restricted_page.setText(message or RESTRICTED_SCREEN_TEXT)
         if restricted == self.access_restricted:
             return
         self.access_restricted = restricted
@@ -4130,7 +4155,7 @@ class MainWindow(QMainWindow, Async):
         def done(store, error):
             self.loading = False
             if isinstance(error, AccessRestricted):
-                self.set_access_restricted(True)
+                self.set_access_restricted(True, error.screen_message)
                 return
             if isinstance(error, DatabaseTooNew):
                 self.status.setText(str(error))
@@ -4140,6 +4165,15 @@ class MainWindow(QMainWindow, Async):
                 return
             self.uot_snapshot = None
             self.store = store
+            self.waiting_writes = 0
+            self.write_wait_label.hide()
+            self.loading_overlay.set_write_wait('')
+
+            def notify_wait(waiting):
+                if not sip.isdeleted(self):
+                    self.write_wait_changed.emit(store, waiting)
+
+            store.write_priority.on_wait = notify_wait
             self.displayed_boards.clear()
             self.last_snapshot = None
             self.project_sync.clear()
@@ -4342,7 +4376,7 @@ class MainWindow(QMainWindow, Async):
                 self.debounce.start(1)
                 return
             if isinstance(error, AccessRestricted):
-                self.set_access_restricted(True)
+                self.set_access_restricted(True, error.screen_message)
                 return
             if error:
                 self.show_board_loading('Не удалось загрузить доску. Повторите обновление.')
@@ -4893,6 +4927,9 @@ class MainWindow(QMainWindow, Async):
             context = 'Карточка ТИ' + (f'  /  {board_item.text(0)}' if board_item is not None else '')
             window_bar = QHBoxLayout()
             window_bar.addWidget(ti_text(context, 'Muted'), 1)
+            coding_button = None
+            if not current['archived'] and (card_permissions['sync_integrations'] or card_permissions['kris_delegated']):
+                coding_button = button('В кодирование', lambda: send_to_coding(), window_bar, 'primary')
             close_top = button('×', dialog.reject, window_bar, 'chip')
             close_top.setAccessibleName('Закрыть карточку ТИ')
             close_top.setFixedSize(32, 32)
@@ -5100,6 +5137,16 @@ class MainWindow(QMainWindow, Async):
                     status_save.setEnabled(status_combo.isEnabled() and target is not None and target != current['column_id'])
                     status_combo.setToolTip(current['status'] if target == current['column_id'] else status_combo.currentText())
 
+            def coding_column():
+                return next((entry['name'] for entry in columns if entry['id'] == current['column_id']), '')
+
+            def update_coding_button(busy=False):
+                if coding_button is not None:
+                    coding_button.setEnabled(not busy and redmine.status_key(coding_column()) in redmine.TI_CODING_COLUMNS)
+                    coding_button.setToolTip('Перевести баги и отправить заявку на кодирование КРИС ТИ'
+                                             if coding_button.isEnabled() else
+                                             'Доступно в колонках «Согласовано с РП» и «ТИ открыто»')
+
             def set_busy(busy):
                 if status_combo is not None:
                     status_combo.setEnabled(not busy)
@@ -5107,6 +5154,7 @@ class MainWindow(QMainWindow, Async):
                     update_status_button()
                 if link_bugs_button is not None:
                     link_bugs_button.setEnabled(not busy)
+                update_coding_button(busy)
                 for row, subtask in enumerate(subtasks):
                     enabled = bool(parent_id and subtask.get('id') and not busy)
                     table.cellWidget(row, 2).setEnabled(enabled)
@@ -5222,6 +5270,27 @@ class MainWindow(QMainWindow, Async):
 
                 if not self.save_ti_approval(dialog, current, saved):
                     saved(None, self.status.text())
+
+            def send_to_coding():
+                column = coding_column()
+                set_busy(True)
+                message.setText('Подготовка перевода в кодирование…')
+
+                def sent(result, error):
+                    if not dialog_open or self.access_restricted:
+                        return
+                    set_busy(False)
+                    if result is None:
+                        message.setText(error)
+                        return
+                    count, request_id, due = result
+                    text = f'Багов обработано: {count}. Заявка #{request_id} отправлена менеджеру КРИС ТИ. Срок: {date_text(due)}.'
+                    message.setText('\n'.join(filter(None, (text, error))))
+                    self.poll_kris_queue()
+
+                if not self.send_ti_to_coding(dialog, current, column, sent):
+                    set_busy(False)
+                    message.setText(self.status.text())
 
             def link_bugs():
                 numbers = tuple(current.get('unlinked_bugs', ()))
@@ -5768,6 +5837,7 @@ class MainWindow(QMainWindow, Async):
             footer.setSpacing(8)
             footer.addWidget(message, 1)
             footer.addStretch(1)
+            update_coding_button()
             footer.addWidget(kris_save)
             tabs.currentChanged.connect(lambda index: kris_save.setVisible(index == 1 and bool(subtasks)))
             kris_save.setVisible(tabs.currentIndex() == 1 and bool(subtasks))
@@ -5843,6 +5913,51 @@ class MainWindow(QMainWindow, Async):
 
         return self.redmine_operation(apply, 'Баги привязаны', completed=completed,
                                       busy_message='Привязка багов в Redmine…', owner=dialog)
+
+    def send_ti_to_coding(self, dialog, task, column, completed):
+        store, redmine_url = self.store, self.redmine_url
+        if not (task.get('kris_progress') or {}).get('parent_id'):
+            self.status.setText('Сначала привяжите КРИС_ТИ к карточке.')
+            return False
+        config = self.bugzilla_config.copy()
+        login = password = None
+        remember = False
+        scope = config['url'], self.bugzilla_login_for(config)
+        epoch = self.password_epochs['bugzilla']
+        if task['issue_references'].get('bugs'):
+            if not all(config.values()):
+                self.status.setText('Укажите адрес и домен Bugzilla в настройках подключения.')
+                return False
+            credentials = self.prompt_bugzilla_export(scope[1], self.bugzilla_password(scope), 'comment', owner=dialog)
+            if credentials is None or self.store is not store or self.access_restricted:
+                return False
+            _, password, remember = credentials
+            login = scope[1]
+        base = self.redmine_config_base()
+        rejected = False
+
+        def send(client, rid, _statuses):
+            nonlocal rejected
+            try:
+                return ti_coding.send(store, client, base, task, column, redmine_url, config,
+                                      {'login': login, 'password': password}, self.bugzilla_deadline_zone(store),
+                                      rid, self.redmine_progress.emit)
+            except bugzilla.BugzillaAuthError:
+                rejected = True
+                raise
+
+        def done(result, error):
+            if self.store is store and self.bugzilla_config == config and not self.access_restricted:
+                if rejected:
+                    self.reject_bugzilla_password(scope, password)
+                elif result is not None and login:
+                    self.bugzilla_session = (*scope, password)
+                    if remember:
+                        error += self.remember_password('bugzilla', epoch, *scope, password)
+            completed(result, error)
+
+        return self.redmine_operation(send, 'Заявка на кодирование отправлена', completed=done, owner=dialog,
+                                      busy_message='Перевод ТИ в кодирование…')
 
     def choose_kris_coding_due(self, parent):
         dialog = QDialog(parent)
@@ -6828,7 +6943,7 @@ class MainWindow(QMainWindow, Async):
             if self.store is not store or self.access_restricted or self.activate_detail_window(key) is not None:
                 return
             if isinstance(error, AccessRestricted):
-                self.set_access_restricted(True)
+                self.set_access_restricted(True, error.screen_message)
                 return
             if error:
                 self.status.setText(error_text(error))
@@ -7149,7 +7264,7 @@ class MainWindow(QMainWindow, Async):
                 self.auto_refresh_started.emit()
                 try:
                     boards = [board for board in store.boards() if store.project_board(board)]
-                    warnings.extend(sync(boards))
+                    warnings.extend(store.write_priority.run(lambda: sync(boards)))
                     completed.append(service)
                 except (redmine.RedmineAuthError, bugzilla.BugzillaAuthError) as error:
                     rejected.append(service)
@@ -7168,7 +7283,7 @@ class MainWindow(QMainWindow, Async):
             if self.store is not store or self.access_restricted:
                 return
             if isinstance(error, AccessRestricted):
-                self.set_access_restricted(True)
+                self.set_access_restricted(True, error.screen_message)
                 return
             if error:
                 self.status.setText('Автообновление: ' + error_text(error))
@@ -7529,6 +7644,11 @@ class MainWindow(QMainWindow, Async):
         self.mutating = True
         self.update_board_controls()
         self.status.setText(busy_message)
+        store = self.store
+
+        def run():
+            return store.write_priority.run(lambda: fn(rid))
+
         def done(result, error):
             self.mutating = False
             live_sppi = self.sppi_view_board is not None
@@ -7581,9 +7701,9 @@ class MainWindow(QMainWindow, Async):
                     self.load_project_summary()
             self.update_board_controls()
         if show_loading:
-            self.work_with_loading(lambda: fn(rid), done, busy_message, owner=loading_owner, progress=loading_progress)
+            self.work_with_loading(run, done, busy_message, owner=loading_owner, progress=loading_progress)
         else:
-            self.work(lambda: fn(rid), done)
+            self.work(run, done)
 
     def retry_mutation(self):
         if self.pending_action:

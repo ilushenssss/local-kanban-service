@@ -196,7 +196,7 @@ class Notifications(QObject):
                 if self.inbox is not None:
                     self.inbox.window().reject()
                 if hasattr(self.window, 'set_access_restricted'):
-                    self.window.set_access_restricted(True)
+                    self.window.set_access_restricted(True, error.screen_message)
                 self.pending.clear()
                 self.task_pending.clear()
                 return

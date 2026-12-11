@@ -16,12 +16,14 @@ import uuid
 from . import bugzilla
 from .redmine import (TI_NUMBER, basis_number, bug_reference_values, issue_label, status_key, ti_bug_deadline_tone, ti_column_name, ti_numbers,
                       ti_sort_key, uot_cancelled, uot_name_key, validate_url)
+from .write_priority import WritePriority
 
 
 SCHEMA_VERSION = 20
 ACTIVITY_INTERVAL_SECONDS = 60
 CHAT_TYPING_SECONDS = 7
 BOARD_TASK_EDITOR = 'task_editor'
+RESTRICTED_SCREEN_TEXT = 'Доступ в TeamSync ограничен администратором'
 
 
 TASK_NOTICE_UNREAD = " AND NOT EXISTS (SELECT 1 FROM settings WHERE key='notice_read:task:' || :uid || ':' || n.id)"
@@ -58,8 +60,9 @@ class AccessDenied(ValueError):
 
 
 class AccessRestricted(AccessDenied):
-    def __init__(self):
-        super().__init__('Доступ к TeamSync ограничен администратором.')
+    def __init__(self, message=''):
+        self.screen_message = message or RESTRICTED_SCREEN_TEXT
+        super().__init__(message or 'Доступ к TeamSync ограничен администратором.')
 
 class StickerRestricted(AccessDenied):
     def __init__(self):
@@ -132,7 +135,8 @@ class Store:
         (self.folder / 'attachments').mkdir(exist_ok=True)
         self.db = self.folder / 'kanban.db'
         self.lock = self.folder / 'kanban.lock'
-        with self.exclusive():
+        self.write_priority = WritePriority(self.folder / 'write-priority', self.write_role)
+        with self._exclusive():
             with self.connection() as c:
                 version = c.execute('PRAGMA user_version').fetchone()[0]
                 if version > SCHEMA_VERSION:
@@ -272,7 +276,12 @@ class Store:
                     self.record_join_in(c, uid, 'user_access_requested')
                 c.commit()
                 if restricted and has_admin:
-                    raise AccessRestricted()
+                    raise self.access_restriction_in(c, uid)
+
+    @staticmethod
+    def access_restriction_in(c, user_id):
+        row = c.execute('SELECT value FROM settings WHERE key=?', (f'access_restriction_message:{user_id}',)).fetchone()
+        return AccessRestricted(row[0] if row else '')
 
     def actor(self, c):
         if not c.execute("SELECT 1 FROM users WHERE role='admin'").fetchone():
@@ -281,7 +290,7 @@ class Store:
         if not row:
             raise AccessDenied('Пользователь не зарегистрирован')
         if row['restricted']:
-            raise AccessRestricted()
+            raise self.access_restriction_in(c, row['id'])
         return row
 
     def visible_boards(self, c, actor=None):
@@ -416,7 +425,7 @@ class Store:
         stamp = now()
         cutoff = (dt.datetime.fromisoformat(stamp.replace('Z', '+00:00'))
                   - dt.timedelta(seconds=ACTIVITY_INTERVAL_SECONDS)).isoformat().replace('+00:00', 'Z')
-        with self.exclusive(), self.connection() as c:
+        with self._exclusive(), self.connection() as c:
             c.execute('BEGIN IMMEDIATE')
             actor = self.actor(c)
             uid = actor['id']
@@ -444,7 +453,8 @@ class Store:
             return dict(row)
 
     def publish_private_chat(self, endpoint, *, renew=False):
-        with self.exclusive(), self.connection() as c:
+        # Presence must stay current while another user runs a long refresh.
+        with self._exclusive(), self.connection() as c:
             c.execute('BEGIN IMMEDIATE')
             user_id = self.actor(c)['id']
             key = f'private_chat:{user_id}'
@@ -472,7 +482,7 @@ class Store:
             raise ValueError('Сотрудник сейчас недоступен для личной переписки.')
 
     def clear_private_chat(self, session):
-        with self.exclusive(), self.connection() as c:
+        with self._exclusive(), self.connection() as c:
             c.execute('BEGIN IMMEDIATE')
             row = c.execute("SELECT s.key,s.value FROM settings s JOIN users u ON s.key='private_chat:' || u.id "
                             'WHERE u.login=?', (self.login,)).fetchone()
@@ -524,19 +534,35 @@ class Store:
             return True
         return self.write('role', [user_id, role], apply, request_id)
 
-    def set_user_restricted(self, user_id, restricted, request_id=None):
+    def set_user_restricted(self, user_id, restricted, request_id=None, *, message=None):
         restricted = bool(restricted)
+        if message is not None:
+            message = message.strip()
+
         def apply(c, uid):
             target = c.execute('SELECT role,restricted FROM users WHERE id=?', (user_id,)).fetchone()
             if not target:
                 raise ValueError('Сотрудник не найден')
             if target['role'] == 'admin':
                 raise ValueError('Нельзя ограничить доступ действующему администратору')
-            if bool(target['restricted']) != restricted:
+            changed = bool(target['restricted']) != restricted
+            if changed:
                 c.execute('UPDATE users SET restricted=? WHERE id=?', (restricted, user_id))
+            key = f'access_restriction_message:{user_id}'
+            if restricted and message:
+                updated = c.execute('''INSERT OR REPLACE INTO settings(key,value) SELECT :key,:message
+                    WHERE NOT EXISTS(SELECT 1 FROM settings WHERE key=:key AND value=:message)''',
+                                    {'key': key, 'message': message}).rowcount
+            elif not restricted or message == '':
+                updated = c.execute('DELETE FROM settings WHERE key=?', (key,)).rowcount
+            else:
+                updated = 0
+            if changed or updated:
                 self.audit_access(c, 'user_restricted', [user_id, restricted])
             return restricted
-        return self.write('user_restricted', [user_id, restricted], apply, request_id)
+
+        payload = [user_id, restricted] if message is None else [user_id, restricted, message]
+        return self.write('user_restricted', payload, apply, request_id)
 
     def set_stickers_restricted(self, user_id, restricted, request_id=None):
         restricted = bool(restricted)
@@ -1244,23 +1270,38 @@ class Store:
 
     @contextlib.contextmanager
     def exclusive(self):
+        with self.write_priority.operation(), self._exclusive(self.write_priority):
+            yield
+
+    def write_role(self):
+        with self.connection() as c:
+            row = c.execute('SELECT role FROM users WHERE login=? AND restricted=0', (self.login,)).fetchone()
+            return row['role'] if row else 'employee'
+
+    @contextlib.contextmanager
+    def _exclusive(self, priority=None):
         started = time.monotonic()
         token = uuid.uuid4().hex
         while True:
+            if priority is not None and priority.wait():
+                started = time.monotonic()
             try:
                 fd = os.open(str(self.lock), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
                 with os.fdopen(fd, 'w', encoding='utf-8') as f:
                     json.dump({'token': token, 'user': self.login, 'host': socket.gethostname(), 'pid': os.getpid(), 'time': now()}, f)
-                break
             except FileExistsError:
                 if time.monotonic() - started >= self.timeout:
                     raise Busy('Общая база занята. Повторите позже. После аварии блокировку снимает администратор при закрытых клиентах.')
                 time.sleep(.1)
-        try:
-            yield
-        finally:
-            if json.loads(self.lock.read_text(encoding='utf-8')).get('token') == token:
-                self.lock.unlink()
+                continue
+            try:
+                if priority is not None and priority.higher_pending():
+                    continue
+                yield
+                return
+            finally:
+                if json.loads(self.lock.read_text(encoding='utf-8')).get('token') == token:
+                    self.lock.unlink()
 
     def user(self, c, name, *, joining=False):
         name = name.strip()
@@ -1599,7 +1640,7 @@ class Store:
         if scope not in ('board', 'task') or not isinstance(chat_id, int) or not re.fullmatch(r'[0-9a-f]{32}', session):
             raise ValueError('Неизвестный чат.')
         prefix = f'chat_typing:{scope}:{chat_id}:'
-        with self.exclusive(), self.connection() as c:
+        with self._exclusive(), self.connection() as c:
             c.execute('BEGIN IMMEDIATE')
             board = self.chat_board(c, chat_id) if scope == 'board' else self.task_row(c, chat_id)['board_id']
             if scope == 'task':
@@ -2357,7 +2398,7 @@ class Store:
             yield
         finally:
             try:
-                with self.exclusive(), self.connection() as c:
+                with self._exclusive(), self.connection() as c:
                     c.execute('DELETE FROM settings WHERE key=? AND value=?', (key, value))
                     c.commit()
             except (OSError, sqlite3.Error, Busy):
