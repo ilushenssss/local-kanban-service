@@ -5531,6 +5531,8 @@ class MainWindow(QMainWindow, Async):
                             and self.store is store and self.redmine_url == card_redmine_url)
 
                 def context():
+                    if append_component:
+                        return KrisQueue(store).append_context(current['board_id'], current['issue_id'], append_parent)
                     return store.kris_creation_context(current['board_id'], current['issue_id'])
 
                 def submit_plan(owner, rows, points, reviewed, completed):
@@ -5630,7 +5632,9 @@ class MainWindow(QMainWindow, Async):
             active_only = QCheckBox('Только активные')
             toolbar.addWidget(active_only)
             toolbar.addStretch()
-            if self.permissions.get('sync_integrations', False) and not current['archived']:
+            can_create_from_card = card_permissions['sync_integrations']
+            can_append_kris = bool(parent_id and card_permissions['kris_delegated'])
+            if not current['archived'] and (can_create_from_card or can_append_kris):
                 kris_create = button('Создать КРИС_ТИ', lambda: add_kris_group() if parent_id else preview_kris(),
                                      toolbar, 'primary')
                 if not card_redmine_url:
@@ -5729,7 +5733,7 @@ class MainWindow(QMainWindow, Async):
             archive = menu.addAction(
                 'Восстановить' if current['archived'] else 'Архивировать',
                 lambda: self.archive_ti(current, dialog, columns=columns, permissions=card_permissions))
-            if kris_create is not None:
+            if can_create_from_card and kris_create is not None:
                 kris_manual = menu.addAction('Создать КРИС_ТИ вручную…', create_kris)
                 kris_manual.setEnabled(bool(card_redmine_url))
                 kris_plan = menu.addAction('План подзадач КРИС_ТИ…', preview_kris)

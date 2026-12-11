@@ -108,6 +108,29 @@ class KrisQueue:
                 raise ValueError('Проект TeamSync больше недоступен.')
             return {'project': project}
 
+    def append_context(self, board_id, issue_id, parent_id):
+        with self.store.connection() as c:
+            c.execute('BEGIN')
+            requester = self.store.actor(c)
+            if self.manager_in(c) is None:
+                raise ValueError('Администратору нужно выбрать менеджера для выполнения заявок КРИС_ТИ.')
+            return self.append_context_in(c, requester['id'], board_id, issue_id, parent_id)
+
+    def require_requester_board_in(self, c, requester_id, board_id):
+        requester = c.execute('SELECT role FROM users WHERE id=?', (requester_id,)).fetchone()
+        if not self.allowed_in(c, requester_id) or not c.execute(
+                'SELECT 1 FROM boards b WHERE b.id=:board AND b.archived=0 AND (' +
+                self.store.board_visibility() + ')',
+                {'board': board_id, 'uid': requester_id, 'role': requester['role']}).fetchone():
+            raise AccessDenied('Нет разрешения на работу с подзадачами КРИС_ТИ на этой доске.')
+
+    def append_context_in(self, c, requester_id, board_id, issue_id, parent_id, *, include_people=False):
+        self.require_requester_board_in(c, requester_id, board_id)
+        context = self.store.kris_card_context_in(c, board_id, issue_id, include_people=include_people)
+        if type(parent_id) is not int or parent_id <= 0 or context['parent_id'] != parent_id:
+            raise ValueError('Связь с КРИС_ТИ изменилась. Откройте карточку ТИ заново.')
+        return context
+
     def enqueue(self, project, issue_id, url, rows, points, *, board_id=None, manual=None, append_parent=None):
         if type(issue_id) is not int or not 0 < issue_id <= 2**63 - 1 or (not rows and manual is None):
             raise ValueError('Укажите ID ТИ и заполните план подзадач.')
@@ -130,11 +153,11 @@ class KrisQueue:
             if not self.allowed_in(c, uid):
                 raise AccessDenied('Делегированное создание КРИС_ТИ недоступно.')
             target = project
-            if board_id is not None:
+            if append_parent is not None:
+                target = self.append_context_in(c, uid, board_id, issue_id, append_parent)['project']
+            elif board_id is not None:
                 context = self.store.kris_creation_context_in(c, board_id, issue_id)
                 target = context['project']
-                if append_parent is not None and context['parent_id'] != append_parent:
-                    raise ValueError('Связь с КРИС_ТИ изменилась. Откройте карточку заново.')
             if target not in self.store.kris_projects_in(c):
                 raise ValueError('Проект TeamSync больше недоступен.')
             if (self.store.redmine_settings_in(c) or {}).get('url') != url:
@@ -166,12 +189,7 @@ class KrisQueue:
         return manager is not None and manager['id'] == actor['id']
 
     def manager_edit_context_in(self, c, requester_id, board_id, ti_id, parent_id, issue_ids, url):
-        requester = c.execute('SELECT role FROM users WHERE id=?', (requester_id,)).fetchone()
-        if not self.allowed_in(c, requester_id) or not c.execute(
-                'SELECT 1 FROM boards b WHERE b.id=:board AND b.archived=0 AND (' +
-                self.store.board_visibility() + ')',
-                {'board': board_id, 'uid': requester_id, 'role': requester['role']}).fetchone():
-            raise AccessDenied('Нет разрешения на изменение подзадач КРИС_ТИ на этой доске.')
+        self.require_requester_board_in(c, requester_id, board_id)
         self.store.ti_editable_link_in(c, board_id, ti_id)
         if (self.store.redmine_settings_in(c) or {}).get('url') != url:
             raise ValueError('Адрес Redmine изменился.')
@@ -252,7 +270,7 @@ class KrisQueue:
             c.commit()
             return result
 
-    def validate(self, request, board_id=None):
+    def validate(self, request, board_id=None, *, append_parent=None):
         with self.store.connection() as c:
             c.execute('BEGIN')
             actor = self.store.actor(c)
@@ -266,12 +284,16 @@ class KrisQueue:
                 raise ValueError('Адрес Redmine изменился.')
             if request['project'] not in self.store.kris_projects_in(c):
                 raise ValueError('Проект TeamSync больше недоступен.')
-            if board_id is None:
+            if append_parent is not None:
+                context = self.append_context_in(c, request['requester_id'], board_id, request['issue_id'],
+                                                 append_parent, include_people=True)
+            elif board_id is None:
                 return {'board_name': '', 'people': self.store.kris_people_in(c)}
-            requester = c.execute('SELECT role FROM users WHERE id=?', (request['requester_id'],)).fetchone()
-            if requester['role'] not in ('admin', 'manager'):
-                raise AccessDenied('У отправителя больше нет прав на создание КРИС_ТИ из карточки.')
-            context = self.store.kris_creation_context_in(c, board_id, request['issue_id'], include_people=True)
+            else:
+                requester = c.execute('SELECT role FROM users WHERE id=?', (request['requester_id'],)).fetchone()
+                if requester['role'] not in ('admin', 'manager'):
+                    raise AccessDenied('У отправителя больше нет прав на создание КРИС_ТИ из карточки.')
+                context = self.store.kris_creation_context_in(c, board_id, request['issue_id'], include_people=True)
             if context['project'] != request['project']:
                 raise ValueError('Проект доски изменился. Отправьте заявку заново.')
             return context
@@ -431,7 +453,10 @@ class KrisQueue:
                 raise ValueError('В заявке на создание КРИС_ТИ отсутствует план подзадач. Отправьте её заново.')
             rows, points, manual = plan['rows'], plan['points'], plan.get('manual')
             board_id = plan.get('board_id')
-            context = self.validate(request, board_id)
+            append_parent = plan.get('append_parent')
+            if manual is not None and append_parent is not None:
+                raise ValueError('Заявка на добавление должна содержать комплект подзадач.')
+            context = self.validate(request, board_id, append_parent=append_parent)
             project_id = installation.load_redmine_project_id(base, request['project'])
             active = {person['id']: person for person in context['people']}
             created_issue = None
@@ -454,17 +479,14 @@ class KrisQueue:
                         parent_id=parent or known, add_child=bool(parent))
                     count, error = int(bool(created_issue and created_issue != root_id)), ''
                 else:
-                    append_parent = plan.get('append_parent')
                     options = {}
                     if append_parent is not None:
-                        if context['parent_id'] != append_parent:
-                            raise ValueError('Связь с КРИС_ТИ изменилась. Откройте карточку заново.')
                         options['append_parent'] = append_parent
                         rows = [dict(row, description=f'{row["component"]}\n\nЗаявка TeamSync #{request["id"]}.')
                                 for row in rows]
                     args = (client, project_id, context['board_name'], request['issue_id'], url, rows, points)
                     reviewed = kris_creation.review_plan(*args, **options)
-                    self.validate(request, board_id)
+                    self.validate(request, board_id, append_parent=append_parent)
                     root_id, count, error = kris_creation.create_plan(*args, reviewed=reviewed, **options)
         except redmine.RedmineAuthError:
             finish('interrupted', 'Сеанс Redmine прерван. Проверьте уже созданные задачи.')

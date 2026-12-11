@@ -256,7 +256,7 @@ class KrisQueueTest(unittest.TestCase):
             c.commit()
         self.assertEqual(manager.claim(self.url)['id'], request_id)
 
-    def test_append_queue_uses_existing_parent_and_records_new_group(self):
+    def test_delegated_employee_appends_only_to_the_existing_parent_on_an_accessible_board(self):
         board = self.admin.store.board_action('Проект / Интеграция', column_names=['Проект ТИ'])
         self.admin.store.link_redmine_issue(board, 42, 'ТИ', 'Проект ТИ', 'Проект ТИ')
         self.admin.store.save_kris_progress(board, 42, 1, {
@@ -264,7 +264,27 @@ class KrisQueueTest(unittest.TestCase):
         self.admin.configure(self.manager_id, [])
         rows = [dict(self.rows[0], login='#82', employee_id=None, tracker=tracker)
                 for tracker in ('КРИС_КОД_Р', 'КРИС_КОД_В')]
-        request = self.admin.enqueue(None, 42, self.url, rows, self.points, board_id=board, append_parent=72)
+        with self.assertRaises(AccessDenied):
+            self.employee.append_context(board, 42, 72)
+        self.admin.configure(self.manager_id, [self.employee_id])
+        args = (None, 42, self.url, rows, self.points)
+        with self.assertRaises(AccessDenied):
+            self.employee.enqueue(*args, board_id=board, append_parent=72)
+        owner = self.admin.store.profile()['id']
+        self.admin.store.set_board_access(board, [self.employee_id], owner)
+        self.assertEqual(self.employee.append_context(board, 42, 72)['project'], 'Проект')
+        with self.assertRaisesRegex(ValueError, 'Связь с КРИС_ТИ изменилась'):
+            self.employee.enqueue(*args, board_id=board, append_parent=73)
+        with self.assertRaises(AccessDenied):
+            self.employee.enqueue(*args, board_id=board)
+        self.employee.enqueue(*args, board_id=board, append_parent=72)
+        self.admin.store.set_board_access(board, [], owner)
+        with patch('kanban.kris_queue.redmine.connect'), patch('kanban.kris_queue.kris_creation.create_plan') as create:
+            self.manager.process_one(self.url, ('manager', 'local-secret'), '.')
+            create.assert_not_called()
+        self.assertIn('этой доске', self.employee.history(own=True)[0]['message'])
+        self.admin.store.set_board_access(board, [self.employee_id], owner)
+        request = self.employee.enqueue(*args, board_id=board, append_parent=72)
         progress = {'parent_id': 72, 'subtasks': [], 'done': 0, 'total': 2}
         with patch('kanban.kris_queue.redmine.connect') as connect, \
                 patch('kanban.kris_queue.installation.load_redmine_project_id', return_value=49), \
@@ -279,6 +299,7 @@ class KrisQueueTest(unittest.TestCase):
         self.assertTrue(all(f'Заявка TeamSync #{request}.' in row['description'] for row in create.call_args.args[5]))
         saved = self.admin.store.redmine_tasks(board)[0]['kris_progress']
         self.assertEqual(saved['total'], 2)
+        self.assertEqual(self.employee.history(own=True)[0]['state'], 'done')
 
     def test_migrates_a_version_sixteen_database(self):
         with self.admin.store.connection() as c:

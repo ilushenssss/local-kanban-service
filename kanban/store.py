@@ -2326,6 +2326,9 @@ class Store:
 
     def kris_creation_context_in(self, c, board_id, issue_id, *, include_people=False):
         self.require(c, 'sync_integrations', board_id)
+        return self.kris_card_context_in(c, board_id, issue_id, include_people=include_people)
+
+    def kris_card_context_in(self, c, board_id, issue_id, *, include_people=False):
         row = self.ti_editable_link_in(c, board_id, issue_id)
         name = c.execute('SELECT name FROM boards WHERE id=?', (board_id,)).fetchone()[0]
         parent_id = (json.loads(row['kris_progress']) or {}).get('parent_id')

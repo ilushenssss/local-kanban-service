@@ -3095,7 +3095,10 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
         board = self.store.board_action('Проект / Версия', column_names=['Проект ТИ'])
         self.store.set_redmine_settings('https://redmine.example.test', {})
         manager = Store(self.store.folder, 'colleague')
-        KrisQueue(self.store).configure(manager.profile()['id'], [])
+        employee_id = add_active_user(self.store, 'kris-append', 'Сотрудник КРИС ТИ')
+        employee = Store(self.store.folder, 'kris-append')
+        self.store.set_board_access(board, [employee_id], self.store.profile()['id'])
+        KrisQueue(self.store).configure(manager.profile()['id'], [employee_id])
         groups = [(42, 72, 'Приложение', ['КРИС_ДОК_Р', 'КРИС_ДОК_В', 'КРИС_КОД_Р', 'КРИС_КОД_В']),
                   (43, 73, 'БД ПИВ', ['КРИС_КОД_Р', 'КРИС_КОД_В'])]
         for issue, parent_id, _, _ in groups:
@@ -3103,7 +3106,7 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
             self.store.save_kris_progress(board, issue, 1, {
                 'parent_id': parent_id, 'subtasks': [], 'done': 0, 'total': 0})
 
-        with patch('kanban.ui.Store', return_value=self.store):
+        with patch('kanban.ui.Store', return_value=employee):
             window = MainWindow(str(self.store.folder))
             self.windows.append(window)
             window.show()
@@ -3146,7 +3149,8 @@ with patch.object(startup.QStandardPaths, 'writableLocation', return_value=str(f
                 wait_for(lambda: issue in finished and not window.jobs)
             self.assertEqual(choose.call_args.args[3], ['Приложение', 'БД ПИВ'])
             with self.store.connection() as c:
-                data = c.execute('SELECT plan FROM kris_requests WHERE issue_id=?', (issue,)).fetchone()
+                data = c.execute('SELECT requester_id,plan FROM kris_requests WHERE issue_id=?', (issue,)).fetchone()
+            self.assertEqual(data['requester_id'], employee_id)
             plan = json.loads(data['plan'])
             self.assertEqual(plan['append_parent'], parent_id)
             self.assertEqual([row['login'] for row in plan['rows']], ['#100'] * len(trackers))
